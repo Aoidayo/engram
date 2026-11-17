@@ -2,11 +2,11 @@
   import { getContext, onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { ROAM_FOCUS, type SetRoamFocus } from '../components/shell/roam-focus';
-  import { ChevronLeft, ChevronRight, Compass, Layers, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
+  import { ChevronLeft, ChevronRight, Compass, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag } from '../api';
   import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
-  import { formatNumber } from '../format';
+  import { formatNumber, htmlToText } from '../format';
   import { localeStore, t } from '../i18n';
   import { newRoamSeed, readRoamBookmark, seededRoamDraw, shuffledPositions, type RoamBookmark } from '../roam-order';
   import { roamShortcut, roamShortcutForEvent, type RoamShortcut } from '../roam-shortcuts';
@@ -23,6 +23,8 @@
   import Skeleton from '../components/ui/Skeleton.svelte';
 
   type Order = 'created' | 'random' | 'custom';
+  type QuestionRow = { index: number; card: DeckPreviewCard; summary: string };
+  type RememberedFace = { card: DeckPreviewCard; index: number; ready: boolean };
   const DEFAULT_ORDER: Order = 'custom';
 
   // Cache only a few HTML-heavy pages when shuffle jumps around a large deck.
@@ -47,6 +49,13 @@
   let deckTags = $state<DeckTag[]>([]);
   let draftTags = $state<string[]>([]);
   let tagsRequest = 0;
+  let questionsOpen = $state(false);
+  let questionsLoading = $state(false);
+  let questionsFailed = $state(false);
+  let questionsPage = $state(0);
+  let questionRows = $state<QuestionRow[]>([]);
+  let jumpNumber = $state<number | undefined>();
+  let questionsRequest = 0;
   const maxTags = 50;
   let order = $state<Order>(DEFAULT_ORDER);
   let decksLoading = $state(true);
@@ -57,6 +66,9 @@
   let pendingCard = $state<DeckPreviewCard | null>(null);
   let warmCard = $state<DeckPreviewCard | null>(null);
   let warmReady = false;
+  let recent = $state<RememberedFace | null>(null);
+  let displayedIndex = 0;
+  let pendingKeepPrevious = false;
   let bootstrapOpen = $state(Boolean(get(routeStore).query.deck));
   let bootstrapEpoch = $state(0);
   let bootstrapCardId = $state<string | null>(null);
@@ -77,9 +89,16 @@
   const frameSlots = $derived.by(() => {
     const key = `bootstrap-${bootstrapEpoch}`;
     if (!card) return bootstrapOpen ? [{ key, card: null }] : [];
-    const current = { key: card.card_id === bootstrapCardId ? key : `card-${card.card_id}`, card };
-    const extra = pendingCard ?? warmCard;
-    return extra ? [current, { key: `card-${extra.card_id}`, card: extra }] : [current];
+    const cards = [card, pendingCard ?? warmCard, recent?.card];
+    const unique = new Map<string, DeckPreviewCard>();
+    for (const item of cards) {
+      if (item) {
+        const slot = item.card_id === bootstrapCardId ? key : `card-${item.card_id}`;
+        if (!unique.has(slot)) unique.set(slot, item);
+      }
+    }
+    // Do not move a mounted iframe when a retained card becomes visible again.
+    return [...unique.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, card]) => ({ key, card }));
   });
   const selectedDeck = $derived(decks.find((deck) => deck.id === deckId));
   const deckRole = $derived(selectedDeck?.role);
@@ -87,6 +106,9 @@
     current: formatNumber(total === 0 ? 0 : cursor + 1, $localeStore),
     total: formatNumber(total, $localeStore),
   }));
+  const questionPageCount = $derived(Math.ceil((total ?? 0) / perPage));
+  const validJump = $derived(jumpNumber !== undefined && Number.isInteger(jumpNumber) && jumpNumber >= 1 && jumpNumber <= (total ?? 0));
+  const canOpenQuestions = $derived(!!card && !cardLoading && (total ?? 0) > 0);
   const canEdit = $derived(deckRole === 'owner' || deckRole === 'editor');
   const deckOptions = $derived(decks.map((deck) => ({ value: deck.id, label: deck.name })));
   const orders = $derived([
@@ -123,6 +145,9 @@
     requestToken++;
     clearTimeout(frameFallback);
     pendingCard = null;
+    recent = null;
+    questionsOpen = false;
+    questionsRequest++;
     clearWarmCard();
     pages = new Map();
     sequence = null;
@@ -290,8 +315,15 @@
     warmReady = false;
   }
 
+  function canStage(face: DeckPreviewCard['front']): boolean {
+    // A hidden frame must not run card scripts or keep playing media after a navigation.
+    return !face.av_tags?.length &&
+      !/<(?:script|audio|video|iframe|object|embed|svg)\b|\son[\w:-]+\s*=|javascript:|\[sound:|data-av-/i.test(face.html);
+  }
+
   async function prepareNext(): Promise<void> {
     if (disposed || cardLoading || !cardShown || warmCard || total === null || cursor + 1 >= total) return;
+    if (recent?.index === cursor + 1) return;
     const token = requestToken;
     const offset = position(cursor + 1, total, order);
     if (offset === undefined) return;
@@ -299,10 +331,7 @@
       const page = await readPage(deckId, order, selectedTags, Math.floor(offset / perPage) + 1, pages);
       if (disposed || token !== requestToken || page.total !== total || warmCard) return;
       const next = page.cards[offset % perPage];
-      // Fetch the next page early, but do not run card scripts or start media in a hidden frame.
-      if (!next || next.card_id === card?.card_id ||
-        /<(?:script|audio|video|iframe|object|embed|svg)\b|\son[\w:-]+\s*=|javascript:|\[sound:|data-av-/i.test(next.front.html) ||
-        next.front.av_tags?.length) return;
+      if (!next || next.card_id === card?.card_id || !canStage(next.front)) return;
       warmCard = next;
       warmReady = false;
     } catch {
@@ -310,11 +339,80 @@
     }
   }
 
+  function openQuestions(): void {
+    if (!canOpenQuestions) return;
+    questionsOpen = true;
+    jumpNumber = cursor + 1;
+    void loadQuestions(Math.floor(cursor / perPage));
+  }
+
+  async function loadQuestions(page: number): Promise<void> {
+    const count = total;
+    if (count === null || count <= 0 || page < 0 || page >= Math.ceil(count / perPage)) return;
+    const token = ++questionsRequest;
+    const deck = deckId;
+    const mode = order;
+    const tags = selectedTags;
+    const cache = pages;
+    const start = page * perPage;
+    questionsPage = page;
+    questionsLoading = true;
+    questionsFailed = false;
+    questionRows = [];
+
+    const groups = new Map<number, { index: number; offset: number }[]>();
+    for (let index = start; index < Math.min(start + perPage, count); index++) {
+      const offset = position(index, count, mode);
+      if (offset === undefined) continue;
+      const batch = Math.floor(offset / perPage) + 1;
+      const entries = groups.get(batch) ?? [];
+      entries.push({ index, offset });
+      groups.set(batch, entries);
+    }
+    const current = () => !disposed && questionsOpen && token === questionsRequest && cache === pages;
+    try {
+      const rows: QuestionRow[] = [];
+      const batches = [...groups.entries()];
+      // Random order can scatter one preview page across the deck. Read isolated cards
+      // individually where possible instead of downloading an entire batch for each.
+      for (let start = 0; start < batches.length; start += 4) {
+        await Promise.all(batches.slice(start, start + 4).map(async ([batch, entries]) => {
+          const offset = entries[0]!.offset;
+          let single = mode === 'random' && entries.length === 1 &&
+            !cache.has(batch) && !inFlightPages.get(cache)?.has(batch)
+            ? await readSingle(deck, mode, tags, offset)
+            : null;
+          if (single && single.page !== offset + 1) single = null;
+          if (!current()) return;
+          const result = single ?? await readPage(deck, mode, tags, batch, cache);
+          if (!current()) return;
+          if (result.total !== count) throw new Error('Roaming question scope changed');
+          for (const entry of entries) {
+            const card = result.cards[single ? 0 : entry.offset % perPage];
+            if (!card) throw new Error('Missing roaming question');
+            rows.push({ index: entry.index, card, summary: htmlToText(card.front.html).slice(0, 240) });
+          }
+        }));
+        if (!current()) return;
+      }
+      questionRows = rows.sort((a, b) => a.index - b.index);
+    } catch {
+      if (current()) questionsFailed = true;
+    } finally {
+      if (current()) questionsLoading = false;
+    }
+  }
+
+  function jumpToQuestion(index: number, previewCard?: DeckPreviewCard): void {
+    questionsOpen = false;
+    goTo(index, previewCard);
+  }
+
   function currentBookmark(index = cursor): RoamBookmark {
     return { index, seed: randomSeed, pool: shufflePool, card: returnCard };
   }
 
-  async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>): Promise<void> {
+  async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>, previewCard?: DeckPreviewCard): Promise<void> {
     const token = ++requestToken;
     const deck = deckId;
     const mode = order;
@@ -323,6 +421,7 @@
     cardLoading = true;
     cardFailed = false;
     const retainCard = retainedProgress !== null;
+    const rememberOutgoing = retainCard && total !== null;
     if (!retainCard) {
       card = null;
       cardShown = false;
@@ -338,6 +437,7 @@
       total = count;
       if (count === 0) {
         bootstrapOpen = false;
+        recent = null;
         clearWarmCard();
         card = null;
         cardShown = false;
@@ -360,7 +460,8 @@
         return { card: page.cards[at % perPage], total: page.total };
       }
 
-      const result = await readAt(offset);
+      const known = previewCard ?? (recent?.index === index ? recent.card : undefined);
+      const result = known && !first ? { card: known, total: count } : await readAt(offset);
       if (token !== requestToken) return;
       // If a card was added or removed during navigation, the old positions no longer address the same deck.
       if (result.total !== count) {
@@ -393,11 +494,14 @@
       }
       if (!selected) throw new Error('Missing roam card');
       returnCard = undefined;
+      const remembered = recent?.card.card_id === selected.card_id ? recent : null;
       const warmed = warmCard?.card_id === selected.card_id ? warmCard : null;
-      const preRendered = warmed !== null && warmReady;
+      const nextFace = remembered?.card ?? warmed ?? selected;
+      const preRendered = remembered?.ready ?? (warmed !== null && warmReady);
       if (retainCard && card?.card_id !== selected.card_id && !preRendered) {
         // A separate frame prevents scripts on one card from surviving into the next.
-        pendingCard = warmed ?? selected;
+        pendingKeepPrevious = rememberOutgoing;
+        pendingCard = nextFace;
         const next = pendingCard;
         frameFallback = setTimeout(() => revealPendingCard(next, false), 2000);
       } else {
@@ -405,9 +509,7 @@
           bootstrapCardId = selected.card_id;
           bootstrapOpen = false;
         }
-        cardShown = preRendered;
-        card = warmed ?? selected;
-        back = false;
+        activateCard(nextFace, index, preRendered, rememberOutgoing);
       }
       clearWarmCard();
       cursor = index;
@@ -415,6 +517,7 @@
     } catch {
       if (token === requestToken) {
         bootstrapOpen = false;
+        recent = null;
         clearWarmCard();
         card = null;
         cardShown = false;
@@ -429,6 +532,19 @@
     }
   }
 
+  function activateCard(next: DeckPreviewCard, index: number, shown: boolean, rememberOutgoing: boolean): void {
+    const previous = card;
+    if (previous && previous.card_id !== next.card_id) {
+      recent = rememberOutgoing && cardShown && canStage(previous.front) && (!back || canStage(previous.back))
+        ? { card: previous, index: displayedIndex, ready: !back }
+        : null;
+    }
+    card = next;
+    displayedIndex = index;
+    cardShown = shown;
+    back = false;
+  }
+
   function frameShown(rendered: DeckPreviewCard): void {
     if (rendered === pendingCard) {
       revealPendingCard(rendered, true);
@@ -437,28 +553,34 @@
     } else if (rendered === card) {
       cardShown = true;
       void prepareNext();
+    } else if (rendered === recent?.card) {
+      recent.ready = true;
     }
   }
 
   function revealPendingCard(rendered: DeckPreviewCard, shown: boolean): void {
     if (disposed || pendingCard !== rendered) return;
     clearTimeout(frameFallback);
-    card = pendingCard;
-    cardShown = shown;
+    activateCard(rendered, cursor, shown, pendingKeepPrevious);
     pendingCard = null;
-    back = false;
     retainedProgress = null;
     cardLoading = false;
     void prepareNext();
   }
 
-  function move(delta: number): void {
-    const next = cursor + delta;
-    if (!cardLoading && total !== null && next >= 0 && next < total) {
-      window.scrollTo({ top: 0 });
-      if (card) retainedProgress = progressLabel;
-      void show(next);
+  function goTo(index: number, previewCard?: DeckPreviewCard): void {
+    if (cardLoading || total === null || index < 0 || index >= total) return;
+    if (index === cursor) {
+      if (back) flipCard();
+      return;
     }
+    window.scrollTo({ top: 0 });
+    if (card) retainedProgress = progressLabel;
+    void show(index, true, undefined, previewCard);
+  }
+
+  function move(delta: number): void {
+    goTo(cursor + delta);
   }
 
   function flipCard(): void {
@@ -486,7 +608,7 @@
   }
 
   function onWindowKey(event: KeyboardEvent): void {
-    if (tagsOpen) return;
+    if (tagsOpen || questionsOpen) return;
     if (focusMode && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing
       && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault();
@@ -501,7 +623,7 @@
   }
 
   function onFrameKey(message: CardFrameKey): void {
-    if (!card || cardLoading || message.alt || message.ctrl || message.meta || message.shift) return;
+    if (!card || cardLoading || questionsOpen || message.alt || message.ctrl || message.meta || message.shift) return;
     const focused = document.activeElement;
     // Untrusted card scripts can send messages even when their iframe does not have the keyboard.
     if (!(focused instanceof HTMLIFrameElement) || !focused.hasAttribute('data-card-frame')) return;
@@ -544,6 +666,11 @@
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
           data-testid="roam-focus-progress">{progressLabel}</p>
       {/if}
+      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} testId="roam-questions"
+        label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
+        <List class="size-4" aria-hidden="true" />
+        <span class="hidden sm:inline">{$t('roam.questions.open')}</span>
+      </Button>
       <Button type="button" variant="outline" size="sm" testId="roam-focus-exit" label={$t('roam.focus.exit')} title={$t('roam.focus.exit')}
         onclick={() => setFocusMode(false)}>
         <Minimize2 class="size-4" aria-hidden="true" />
@@ -581,6 +708,10 @@
             onValueChange={selectOrder}
           />
           {#if card}
+            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} testId="roam-questions" onclick={openQuestions}>
+              <List class="size-4" aria-hidden="true" />
+              {$t('roam.questions.open')}
+            </Button>
             <Button type="button" variant="outline" size="md" disabled={cardLoading} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
               <Maximize2 class="size-4" aria-hidden="true" />
               {$t('roam.focus.enter')}
@@ -715,4 +846,48 @@
     <Button variant="outline" onclick={() => (tagsOpen = false)}>{$t('common.cancel')}</Button>
     <Button onclick={applyTags} testId="roam-tags-apply">{$t('common.confirm')}</Button>
   </div>
+</Dialog>
+
+<Dialog bind:open={questionsOpen} title={$t('roam.questions.open')} description={$t('roam.questions.hint')} testId="roam-questions-dialog">
+  <form class="mb-3 flex flex-wrap items-center gap-2" onsubmit={(event) => {
+    event.preventDefault();
+    if (validJump && jumpNumber !== undefined) jumpToQuestion(jumpNumber - 1);
+  }}>
+    <label class="text-sm text-muted-foreground" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
+    <input id="roam-question-number" type="number" min="1" max={total ?? 1} step="1"
+      class="field-input w-24 tabular-nums" bind:value={jumpNumber} data-testid="roam-question-number" />
+    <Button size="sm" type="submit" disabled={!validJump} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
+  </form>
+  {#if questionsLoading}
+    <Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} />
+  {:else if questionsFailed}
+    <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
+    <Button size="sm" variant="outline" onclick={() => void loadQuestions(questionsPage)}>{$t('common.retry')}</Button>
+  {:else}
+    <ul class="max-h-72 divide-y divide-border overflow-y-auto rounded-md border border-border">
+      {#each questionRows as row (row.index)}
+        <li>
+          <button type="button" class="flex w-full items-start gap-3 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-selected focus-visible:outline-none aria-[current=true]:bg-selected"
+            data-testid={`roam-question-${row.index + 1}`} aria-current={row.index === cursor ? 'true' : undefined}
+            onclick={() => jumpToQuestion(row.index, row.card)}>
+            <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{formatNumber(row.index + 1, $localeStore)}</span>
+            <span class="min-w-0 break-words line-clamp-2" data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+  {#if questionPageCount > 1}
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <Button size="sm" variant="outline" disabled={questionsPage === 0} testId="roam-question-prev-page" onclick={() => void loadQuestions(questionsPage - 1)}>
+        <ChevronLeft class="size-4" aria-hidden="true" />{$t('notes.prev_page')}
+      </Button>
+      <span class="text-xs tabular-nums text-muted-foreground">
+        {$t('deck.preview.position', { current: formatNumber(questionsPage + 1, $localeStore), total: formatNumber(questionPageCount, $localeStore) })}
+      </span>
+      <Button size="sm" variant="outline" disabled={questionsPage + 1 >= questionPageCount} testId="roam-question-next-page" onclick={() => void loadQuestions(questionsPage + 1)}>
+        {$t('notes.next_page')}<ChevronRight class="size-4" aria-hidden="true" />
+      </Button>
+    </div>
+  {/if}
 </Dialog>

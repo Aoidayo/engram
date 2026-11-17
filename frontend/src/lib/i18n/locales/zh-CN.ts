@@ -2097,4 +2097,9 @@ export const zhCN: LocaleCatalog = {
   'roam.empty_filtered': '没有匹配所选标签的卡片。',
   'roam.tags.label': '标签',
   'roam.tags.clear': '清空选择',
+  'roam.questions.open': '题目预览',
+  'roam.questions.hint': '按当前漫游顺序查看题目摘要。点击题目或输入序号即可跳转。',
+  'roam.questions.jump': '跳转',
+  'roam.questions.failed': '题目加载失败。',
+  'roam.questions.no_text': '无文字预览',
 };

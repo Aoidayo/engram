@@ -458,9 +458,13 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   resets the visible face. The client boots an empty sandbox while requesting the first card.
   On a deep link it requests that card in parallel with the deck picker data.
   After that card is rendered, the client fetches the next batch if needed and prepares
-  at most one next face in its own sandbox. Pre-rendering
-  skips cards that can run scripts or play media. The page never reads the study queue or submits ratings. Space flips
-  the card and the arrow keys change cards. Owners and editors can open the editor with E or the
+  at most one next face in its own sandbox. The most recently left face can remain in
+  a separate sandbox for an immediate return. Background pre-rendering and retention exclude
+  faces with scripts or media controls.
+  The question picker pages through plain-text front summaries in the current session order.
+  Selecting a summary or entering a position jumps without touching review state.
+  The page never reads the study queue or submits ratings. Space flips the card and the arrow
+  keys change cards. Owners and editors can open the editor with E or the
   toolbar button. Flipping a roaming card does not jump to the answer.
   The card frame's optional `roamShortcuts` flag forwards keys without scrolling the frame or
   overriding focused controls. Full-screen roaming hides the shell navigation without remounting

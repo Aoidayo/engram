@@ -2098,4 +2098,9 @@ export const en: LocaleCatalog = {
   'roam.empty_filtered': 'No cards match the selected tags.',
   'roam.tags.label': 'Tags',
   'roam.tags.clear': 'Clear selection',
+  'roam.questions.open': 'Question preview',
+  'roam.questions.hint': 'Browse question text in the current roaming order. Choose a question or enter a card number to jump.',
+  'roam.questions.jump': 'Jump',
+  'roam.questions.failed': 'Could not load questions.',
+  'roam.questions.no_text': 'No text preview',
 };

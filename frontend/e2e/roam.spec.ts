@@ -54,6 +54,9 @@ test('the independent roam entry flips and browses one deck without review write
   await expect(page.getByTestId('roam-controls').getByRole('button')).toHaveCount(3);
   await expect(previous).toBeDisabled();
   await expect(question).toHaveText('Second');
+  const outgoing = await frame.elementHandle();
+  const outgoingFrame = await outgoing!.contentFrame();
+  await outgoingFrame!.evaluate(() => { document.documentElement.dataset.roamFrameProbe = 'retained'; });
   const warm = page.getByTestId('roam-warm-frame').locator('iframe');
   await expect(warm.contentFrame().locator('#qa')).toHaveText('First', { timeout: 3500 });
   const warmedFrame = await warm.elementHandle();
@@ -65,6 +68,10 @@ test('the independent roam entry flips and browses one deck without review write
   expect(await warmedFrame!.evaluate((element) => element.isConnected && getComputedStyle(element).visibility === 'visible')).toBe(true);
   await previous.click();
   await expect(question).toHaveText('Second');
+  expect(await outgoing!.evaluate((element) => element.isConnected && getComputedStyle(element).visibility === 'visible')).toBe(true);
+  expect(await outgoing!.contentFrame()).toBe(outgoingFrame);
+  expect(await outgoingFrame!.evaluate(() => document.documentElement.dataset.roamFrameProbe)).toBe('retained');
+  await expect(page.getByTestId('roam-card-loading')).toBeHidden();
 
   await page.getByTestId('roam-order').click();
   await page.getByRole('option', { name: /^(Sequential|顺序)$/ }).click();
@@ -98,6 +105,16 @@ test('the independent roam entry flips and browses one deck without review write
   await expect(next).toBeDisabled();
   await previous.click();
   await expect(question).toHaveText(seen[1]!);
+  await page.getByTestId('roam-questions').click();
+  const questions = page.getByTestId('roam-questions-dialog');
+  await expect(questions.getByTestId('roam-question-summary')).toHaveText(seen);
+  await questions.getByTestId('roam-question-1').click();
+  await expect(question).toHaveText(seen[0]!);
+  await page.getByTestId('roam-questions').click();
+  await questions.getByTestId('roam-question-number').fill('3');
+  await questions.getByTestId('roam-question-jump').click();
+  await expect(question).toHaveText(seen[2]!);
+  await expect(page).toHaveURL((url) => url.searchParams.get('order') === 'random' && url.searchParams.get('at') === '3');
   await page.goto(`/decks/${deckId}?sort=custom`);
   await page.getByTestId('deck-roam-open').click();
   await expect(page).toHaveURL(new RegExp(`/roam\\?deck=${deckId}$`));
@@ -575,4 +592,34 @@ test('roaming starts the sandbox in parallel and shows one card before the backg
     releaseFirst();
     releaseBatch();
   }
+});
+
+
+test('question previews page through the selected deck and jump without rendering answers in the dialog', async ({ page }) => {
+  await signIn(page);
+  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Question preview deck' });
+  expect(created.status).toBe(201);
+  const { id } = created.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: Array.from({ length: 24 }, (_, i) => ({
+      note_type: (type.json as { id: string }).id,
+      fields: { front: `<strong>Question ${i + 1}</strong>`, back: `Hidden answer ${i + 1}` },
+      tags: i === 0 ? [] : ['included'],
+    })),
+  });
+  expect(notes.json).toMatchObject({ created: 24 });
+  await page.goto(`/roam?deck=${id}&tag=included&order=created`);
+  await page.getByTestId('roam-questions').click({ timeout: 4000 });
+  const picker = page.getByTestId('roam-questions-dialog');
+  await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 2');
+  await expect(picker.getByTestId('roam-question-prev-page')).toBeDisabled();
+  await expect(picker).not.toContainText('Hidden answer');
+  await expect(picker.locator('strong, iframe')).toHaveCount(0);
+  await picker.getByTestId('roam-question-next-page').click();
+  await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 22');
+  await picker.getByTestId('roam-question-22').click();
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 23');
+  await expect(page).toHaveURL((url) => url.searchParams.get('tag') === 'included' && url.searchParams.get('at') === '22');
 });
