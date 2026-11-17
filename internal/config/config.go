@@ -26,6 +26,7 @@ type Key string
 
 const (
 	KeyHTTPAddr            Key = "http_addr"
+	KeyDevGzip             Key = "dev_gzip"
 	KeyBaseURL             Key = "base_url"
 	KeyDBDriver            Key = "db_driver"
 	KeyDBDSN               Key = "db_dsn"
@@ -52,6 +53,7 @@ type field struct {
 // fields is the single registry of settings: adding one requires changing both this list and .env.example (a unit test enforces the sync).
 var fields = map[Key]field{
 	KeyHTTPAddr:            {env: "HTTP_ADDR", def: "127.0.0.1:8080"},
+	KeyDevGzip:             {env: "ENGRAM_DEV_GZIP", def: "0"},
 	KeyBaseURL:             {env: "BASE_URL", def: "http://localhost:8080"},
 	KeyDBDriver:            {env: "DB_DRIVER", required: true},
 	KeyDBDSN:               {env: "DB_DSN", required: true},

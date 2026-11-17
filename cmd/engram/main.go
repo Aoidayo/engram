@@ -364,8 +364,9 @@ func newWebServer(ctx context.Context, cfg *config.Config, db *gorm.DB, logger *
 		return nil, err
 	}
 	webSrv, err := web.New(cfg.Get(config.KeyHTTPAddr).Value, web.Deps{
-		DB:     db,
-		Logger: logger,
+		DevGzip: parseBool(cfg.Get(config.KeyDevGzip).Value),
+		DB:      db,
+		Logger:  logger,
 		SchemaVersion: func(ctx context.Context) (int, error) {
 			return store.CurrentVersion(ctx, db)
 		},

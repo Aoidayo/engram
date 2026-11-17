@@ -32,6 +32,7 @@ case "${1-serve}" in
     set -a
     source ./.env.local
     set +a
+    export ENGRAM_DEV_GZIP="${ENGRAM_DEV_GZIP:-1}"
     exec go run ./cmd/engram serve
     ;;
   *)

@@ -95,6 +95,10 @@ tools/dev.sh
 After editing the frontend, run `tools/dev.sh build` and restart the server. After editing
 Go code, restart the server without rebuilding the frontend.
 
+`tools/dev.sh` enables gzip for JavaScript, CSS, and JSON reads. Set
+`ENGRAM_DEV_GZIP=0` in `.env.local` to compare with uncompressed responses. Set
+`ENGRAM_DEV_GZIP=1` when launching the Go server directly in a debugger.
+
 For breakpoints, build the frontend first. Configure the debugger to launch the
 `cmd/engram` package with the argument `serve`, the checkout root as its working directory,
 and `.env.local` as its environment file. Load the file in the debugger configuration, not

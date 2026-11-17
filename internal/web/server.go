@@ -29,8 +29,10 @@ import (
 
 // Deps holds the explicitly wired dependencies (AGENTS.md §2.4: explicit wiring at the entry point, no container).
 type Deps struct {
-	DB     *gorm.DB
-	Logger *slog.Logger
+	// DevGzip enables opt-in compression without a development reverse proxy.
+	DevGzip bool
+	DB      *gorm.DB
+	Logger  *slog.Logger
 	// SchemaVersion returns the applied schema version, for /healthz to report.
 	SchemaVersion func(ctx context.Context) (int, error)
 	// Assets is the list of embedded static resources; when empty, New loads it from embed.
@@ -102,10 +104,10 @@ type Deps struct {
 
 // Server holds the routes and the listen address.
 type Server struct {
-	addr   string
-	logger *slog.Logger
-	router *gin.Engine
-	db     *gorm.DB
+	addr    string
+	logger  *slog.Logger
+	handler http.Handler
+	db      *gorm.DB
 	// schemaVersion is injected by main, so web does not depend back on store's concrete implementation.
 	schemaVersion func(ctx context.Context) (int, error)
 	assets        *Assets
@@ -421,12 +423,15 @@ func New(addr string, deps Deps) (*Server, error) {
 		g.GET("/mcp", s.mcpEndpoint)
 		g.DELETE("/mcp", s.mcpEndpoint)
 	}
-	s.router = router
+	s.handler = router
+	if deps.DevGzip {
+		s.handler = devGzip(s.handler)
+	}
 	return s, nil
 }
 
 // Handler returns the underlying handler, so tests can inject requests directly.
-func (s *Server) Handler() http.Handler { return s.router }
+func (s *Server) Handler() http.Handler { return s.handler }
 
 // Mail returns the mail outbox; cmd/engram uses it to start and gracefully stop its background worker.
 // nil when not wired.
@@ -490,7 +495,7 @@ func newHTTPServer(addr string, h http.Handler) *http.Server {
 
 // Run starts the HTTP service and shuts down gracefully when ctx is cancelled: it stops accepting new requests and waits at most 2 seconds.
 func (s *Server) Run(ctx context.Context) error {
-	srv := newHTTPServer(s.addr, s.router)
+	srv := newHTTPServer(s.addr, s.handler)
 	errCh := make(chan error, 1)
 	go func() {
 		s.logger.Info("http server listening", "addr", s.addr)
