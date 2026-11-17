@@ -470,7 +470,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   The card frame's optional `roamShortcuts` flag forwards keys without scrolling the frame or
   overriding focused controls. Full-screen roaming hides the shell navigation without remounting
   the card, and its top bar displays the deck and cursor. The address retains the mode across
-  editor visits and reloads.
+  editor visits and reloads. An image preview request comes from the visible sandbox and
+  opens an image-only dialog. The parent accepts signed frame-media URLs and external
+  HTTPS image URLs. It never inserts card markup into the dialog.
 - `frontend/src/lib/format.ts` is the only place numbers, percentages, byte counts, dates and raw field
   values become text; components pass the current locale. Dates and times are shown in the account's timezone, which
   the session payload carries and `timeZoneStore` (`frontend/src/lib/auth`) exposes, never in the browser's; an empty

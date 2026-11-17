@@ -2103,4 +2103,10 @@ export const en: LocaleCatalog = {
   'roam.questions.jump': 'Jump',
   'roam.questions.failed': 'Could not load questions.',
   'roam.questions.no_text': 'No text preview',
+  'roam.image.title': 'Image preview',
+  'roam.image.zoom_in': 'Zoom in',
+  'roam.image.zoom_out': 'Zoom out',
+  'roam.image.reset': 'Reset zoom',
+  'roam.image.failed': 'Could not load the image.',
+  'roam.image.close': 'Close',
 };

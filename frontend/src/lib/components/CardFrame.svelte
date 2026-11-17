@@ -28,6 +28,7 @@
    * frame may report anything a card's script asks it to.
    */
   import { tick } from 'svelte';
+  import { cardImageURL, type CardImage } from '../card-image';
   import { appVersion } from '../version';
 
   interface Props {
@@ -53,6 +54,8 @@
     ordinal?: number;
     /** Receives every key press the frame reports; the view maps it onto its own shortcuts. */
     onkey?: (message: CardFrameKey) => void;
+    /** Enables image preview requests from the card face. */
+    onimage?: (image: CardImage) => void;
     /** Capture unmodified roam shortcuts on the card surface without scrolling the frame. */
     roamShortcuts?: boolean;
     /** Receives the answer value a control posted (`answer {value}`). */
@@ -88,6 +91,7 @@
     avTags = [],
     ordinal = 0,
     onkey,
+    onimage,
     roamShortcuts = false,
     onanswer,
     title = '',
@@ -101,6 +105,7 @@
 
   let iframe = $state<HTMLIFrameElement | null>(null);
   let ready = $state(false);
+  const previewImages = $derived(!!onimage);
   let height = $state(0);
   // The number of the latest show sent. Not state: only the `shown` report compares against it.
   let showSeq = 0;
@@ -127,6 +132,7 @@
         seq: showSeq,
         focus: focusAnswer,
         ...(roamShortcuts ? { roamShortcuts } : {}),
+        ...(previewImages ? { previewImages: true } : {}),
       },
       '*',
     );
@@ -142,7 +148,7 @@
   // One show per face: the first after `ready`, and one after every prop change. The effect reads every prop that `show`
   // carries, so a change to any of them resends the face instead of leaving the frame with a stale one.
   $effect(() => {
-    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, roamShortcuts, ready, iframe];
+    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, roamShortcuts, previewImages, ready, iframe];
     sendShow();
   });
 
@@ -218,6 +224,11 @@
         // The answer control lives in the frame; the shape is the one internal/answer decodes.
         const value = parseAnswer(data.value);
         if (value !== null) onanswer?.(value);
+        return;
+      }
+      case 'image-preview': {
+        const src = cardImageURL(data.src, window.location.origin);
+        if (src) onimage?.({ src, alt: typeof data.alt === 'string' ? data.alt.slice(0, 300) : '' });
         return;
       }
       case 'link':

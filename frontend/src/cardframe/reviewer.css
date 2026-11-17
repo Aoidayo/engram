@@ -32,6 +32,10 @@ body {
   display: flow-root;
 }
 
+#qa img[data-roam-preview-image] {
+  cursor: zoom-in;
+}
+
 /* Card content is a deck's HTML, written for a browser's default styles, but the frame loads app.css and with it
    Tailwind's preflight, which turns images into blocks (so a centred card shows its picture flush left), strips list
    markers and heading sizes, and zeroes the margins of paragraphs, headings and rules. Inside the content root those

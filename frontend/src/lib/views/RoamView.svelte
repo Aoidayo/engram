@@ -5,6 +5,7 @@
   import { ChevronLeft, ChevronRight, Compass, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag } from '../api';
+  import type { CardImage } from '../card-image';
   import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
   import { formatNumber, htmlToText } from '../format';
   import { localeStore, t } from '../i18n';
@@ -19,6 +20,7 @@
   import EmptyState from '../components/ui/EmptyState.svelte';
   import Page from '../components/ui/Page.svelte';
   import PageHeader from '../components/ui/PageHeader.svelte';
+  import RoamImagePreview from '../components/RoamImagePreview.svelte';
   import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
 
@@ -51,6 +53,7 @@
   let draftTags = $state<string[]>([]);
   let tagsRequest = 0;
   let questionsOpen = $state(false);
+  let imagePreview = $state<CardImage | null>(null);
   let questionsLoading = $state(false);
   let questionsFailed = $state(false);
   let questionsPage = $state(0);
@@ -156,6 +159,7 @@
     pendingCard = null;
     recent = null;
     questionsOpen = false;
+    imagePreview = null;
     questionsRequest++;
     clearWarmCard();
     pages = new Map();
@@ -700,7 +704,7 @@
   }
 
   function onWindowKey(event: KeyboardEvent): void {
-    if (tagsOpen || questionsOpen) return;
+    if (tagsOpen || questionsOpen || imagePreview) return;
     if (focusMode && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing
       && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault();
@@ -715,7 +719,7 @@
   }
 
   function onFrameKey(message: CardFrameKey): void {
-    if (!card || cardLoading || questionsOpen || message.alt || message.ctrl || message.meta || message.shift) return;
+    if (!card || cardLoading || questionsOpen || imagePreview || message.alt || message.ctrl || message.meta || message.shift) return;
     const focused = document.activeElement;
     // Untrusted card scripts can send messages even when their iframe does not have the keyboard.
     if (!(focused instanceof HTMLIFrameElement) || !focused.hasAttribute('data-card-frame')) return;
@@ -868,6 +872,9 @@
                 focusAnswer={false}
                 roamShortcuts
                 onkey={onFrameKey}
+                onimage={(image) => {
+                  if (!waiting && !cardLoading && !tagsOpen && !questionsOpen && !imagePreview) imagePreview = image;
+                }}
                 onshown={() => { if (framedCard) (slot.answer ? answerShown : frameShown)(framedCard); }}
               />
             </div>
@@ -985,3 +992,7 @@
     </div>
   {/if}
 </Dialog>
+
+{#if imagePreview}
+  <RoamImagePreview image={imagePreview} onClose={() => (imagePreview = null)} />
+{/if}

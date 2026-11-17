@@ -2102,4 +2102,10 @@ export const zhCN: LocaleCatalog = {
   'roam.questions.jump': '跳转',
   'roam.questions.failed': '题目加载失败。',
   'roam.questions.no_text': '无文字预览',
+  'roam.image.title': '图片预览',
+  'roam.image.zoom_in': '放大',
+  'roam.image.zoom_out': '缩小',
+  'roam.image.reset': '重置缩放',
+  'roam.image.failed': '图片加载失败。',
+  'roam.image.close': '关闭',
 };

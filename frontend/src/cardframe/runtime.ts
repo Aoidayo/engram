@@ -1,3 +1,4 @@
+import { cardImageURL } from '../lib/card-image';
 import { isSupportedLocale, setLocale } from '../lib/i18n';
 import { enhanceShortcodes, playShortcodeSequence } from '../lib/shortcodes';
 import { roamShortcut, roamShortcutForEvent } from '../lib/roam-shortcuts';
@@ -59,6 +60,7 @@ export interface ShowMessage {
    */
   focus: boolean;
   roamShortcuts: boolean;
+  previewImages?: boolean;
 }
 
 export interface FrameRuntime {
@@ -106,7 +108,7 @@ function parseShow(data: Record<string, unknown>): ShowMessage | null {
   const avTags = Array.isArray(data.avTags) ? data.avTags.filter(isAVTag) : [];
   const seq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : 0;
   const focus = typeof data.focus === 'boolean' ? data.focus : true;
-  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus, roamShortcuts: data.roamShortcuts === true };
+  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus, roamShortcuts: data.roamShortcuts === true, previewImages: data.previewImages === true };
 }
 
 function containsMath(html: string): boolean {
@@ -140,6 +142,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   let dark = false;
   let autoplay = false;
   let roamShortcuts = false;
+  let previewImages = false;
   let lastHeight = -1;
   let observer: ResizeObserver | null = null;
   let styleElement: HTMLStyleElement | null = null;
@@ -278,6 +281,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   async function show(message: ShowMessage): Promise<void> {
     autoplay = message.autoplay;
     roamShortcuts = message.roamShortcuts;
+    previewImages = message.previewImages === true;
 
     side = message.side;
     bodyBase = message.bodyClass;
@@ -307,6 +311,13 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     // face leaving the parent DOM must not lose its audio or TTS controls.
     enhanceShortcodes([nextRoot]);
     highlightCodeBlocks(nextRoot);
+    if (previewImages) {
+      for (const image of nextRoot.querySelectorAll('img')) {
+        if (!cardImageURL(image.currentSrc || image.src, win.location.origin)) continue;
+        image.dataset.roamPreviewImage = '';
+        if (!image.hasAttribute('tabindex') && !image.closest('a, button')) image.tabIndex = 0;
+      }
+    }
     if (message.side === 'question' && message.focus) focusAnswer(nextRoot);
     win.onShownHook?.();
     // Autoplay follows the deck setting and starts only the tags this face adds: on the answer side the question's
@@ -411,8 +422,21 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     });
   }
 
+  function previewImage(image: HTMLImageElement): boolean {
+    if (!previewImages || !image.closest('#qa')) return false;
+    const src = cardImageURL(image.currentSrc || image.src, win.location.origin);
+    if (!src) return false;
+    post({ type: 'image-preview', src, alt: image.alt });
+    return true;
+  }
+
   function onKeyDown(event: KeyboardEvent): void {
     const active = doc.activeElement;
+    if (event.isTrusted && !event.repeat && !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
+      (event.key === 'Enter' || event.key === ' ') && active instanceof HTMLImageElement && previewImage(active)) {
+      event.preventDefault();
+      return;
+    }
     if (roamShortcuts && roamShortcut(event.key)) {
       if (roamShortcutForEvent(event, active)) {
         // A key reported with postMessage cannot have its default canceled by the parent.
@@ -461,6 +485,11 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   function onClick(event: MouseEvent): void {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    if (event.isTrusted && !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
+      target instanceof HTMLImageElement && previewImage(target)) {
+      event.preventDefault();
+      return;
+    }
     const anchor = target.closest('a[href]');
     if (!(anchor instanceof HTMLAnchorElement)) return;
     const href = anchor.href;
