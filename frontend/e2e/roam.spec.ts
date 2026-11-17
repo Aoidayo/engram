@@ -623,3 +623,61 @@ test('question previews page through the selected deck and jump without renderin
   await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 23');
   await expect(page).toHaveURL((url) => url.searchParams.get('tag') === 'included' && url.searchParams.get('at') === '22');
 });
+
+test('full-screen switching keeps the toolbar and old card stable while the next sandbox boots', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Stable fullscreen switching' });
+  expect(deck.status).toBe(201);
+  const { id } = deck.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: [
+      { note_type: (type.json as { id: string }).id, fields: { front: 'Current stable face', back: 'Answer' } },
+      { note_type: (type.json as { id: string }).id, fields: { front: '<p>Next stable face</p><video></video>', back: 'Answer' } },
+    ],
+  });
+  expect(notes.json).toMatchObject({ created: 2 });
+
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let block = false;
+  let requestedAt: number | undefined;
+  await page.route((url) => url.pathname.startsWith('/card-frame/'), async (route) => {
+    if (block) {
+      requestedAt ??= Date.now();
+      await hold;
+    }
+    await route.continue();
+  });
+
+  const face = page.frameLocator('iframe[data-card-frame]:visible').locator('#qa');
+  const questions = page.getByTestId('roam-questions');
+  const edit = page.getByTestId('roam-edit');
+  const progress = page.getByTestId('roam-focus-progress');
+  try {
+    await page.goto(`/roam?deck=${id}&focus=1`);
+    await expect(face).toHaveText('Current stable face');
+    await expect(questions).toBeEnabled();
+    await expect(progress).toHaveText('1 / 2');
+    const originalCard = await page.getByTestId('roam-card').boundingBox();
+    block = true;
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => requestedAt).toBeDefined();
+    await expect(questions).toBeDisabled();
+    await expect(edit).toBeDisabled();
+    await expect(questions).toHaveCSS('opacity', '1', { timeout: 800 });
+    await expect(edit).toHaveCSS('opacity', '1', { timeout: 800 });
+    await expect(progress).toHaveText('1 / 2');
+    // The old fallback swapped in the blank frame at two seconds, before it had rendered.
+    await expect.poll(async () => ({ pastOldDeadline: Date.now() - requestedAt! > 2200, front: await face.textContent({ timeout: 400 }).catch(() => '') }), { timeout: 4000 })
+      .toEqual({ pastOldDeadline: true, front: 'Current stable face' });
+    expect(await page.getByTestId('roam-card').boundingBox()).toEqual(originalCard);
+  } finally {
+    release();
+  }
+  await expect(face).toHaveText('Next stable face');
+  await expect(progress).toHaveText('2 / 2');
+  await expect(questions).toBeEnabled();
+});

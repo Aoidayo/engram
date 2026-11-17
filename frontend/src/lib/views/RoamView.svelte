@@ -30,6 +30,7 @@
   // Cache only a few HTML-heavy pages when shuffle jumps around a large deck.
   const perPage = 20;
   const maxCachedPages = 6;
+  const frameRenderTimeoutMs = 15_000;
   let pages = new Map<number, DeckPreviewCardsResponse>();
   const inFlightPages = new WeakMap<typeof pages, Map<number, Promise<DeckPreviewCardsResponse>>>();
   let sequence: Generator<number, void> | null = null;
@@ -68,6 +69,7 @@
   let warmReady = false;
   let recent = $state<RememberedFace | null>(null);
   let displayedIndex = 0;
+  let pendingIndex = 0;
   let pendingKeepPrevious = false;
   let bootstrapOpen = $state(Boolean(get(routeStore).query.deck));
   let bootstrapEpoch = $state(0);
@@ -108,6 +110,7 @@
   }));
   const questionPageCount = $derived(Math.ceil((total ?? 0) / perPage));
   const validJump = $derived(jumpNumber !== undefined && Number.isInteger(jumpNumber) && jumpNumber >= 1 && jumpNumber <= (total ?? 0));
+  const stableLoadingControl = $derived(cardLoading && card ? 'disabled:opacity-100' : undefined);
   const canOpenQuestions = $derived(!!card && !cardLoading && (total ?? 0) > 0);
   const canEdit = $derived(deckRole === 'owner' || deckRole === 'editor');
   const deckOptions = $derived(decks.map((deck) => ({ value: deck.id, label: deck.name })));
@@ -501,19 +504,20 @@
       if (retainCard && card?.card_id !== selected.card_id && !preRendered) {
         // A separate frame prevents scripts on one card from surviving into the next.
         pendingKeepPrevious = rememberOutgoing;
+        pendingIndex = index;
         pendingCard = nextFace;
         const next = pendingCard;
-        frameFallback = setTimeout(() => revealPendingCard(next, false), 2000);
+        frameFallback = setTimeout(() => failPendingCard(next), frameRenderTimeoutMs);
       } else {
         if (bootstrapOpen) {
           bootstrapCardId = selected.card_id;
           bootstrapOpen = false;
         }
         activateCard(nextFace, index, preRendered, rememberOutgoing);
+        cursor = index;
+        writeAddress();
       }
       clearWarmCard();
-      cursor = index;
-      writeAddress();
     } catch {
       if (token === requestToken) {
         bootstrapOpen = false;
@@ -543,11 +547,12 @@
     displayedIndex = index;
     cardShown = shown;
     back = false;
+    if (rememberOutgoing) window.scrollTo({ top: 0 });
   }
 
   function frameShown(rendered: DeckPreviewCard): void {
     if (rendered === pendingCard) {
-      revealPendingCard(rendered, true);
+      revealPendingCard(rendered);
     } else if (rendered === warmCard) {
       warmReady = true;
     } else if (rendered === card) {
@@ -558,14 +563,31 @@
     }
   }
 
-  function revealPendingCard(rendered: DeckPreviewCard, shown: boolean): void {
+  function revealPendingCard(rendered: DeckPreviewCard): void {
     if (disposed || pendingCard !== rendered) return;
     clearTimeout(frameFallback);
-    activateCard(rendered, cursor, shown, pendingKeepPrevious);
+    activateCard(rendered, pendingIndex, true, pendingKeepPrevious);
+    cursor = pendingIndex;
     pendingCard = null;
     retainedProgress = null;
     cardLoading = false;
+    writeAddress();
     void prepareNext();
+  }
+
+  function failPendingCard(rendered: DeckPreviewCard): void {
+    if (disposed || pendingCard !== rendered) return;
+    // An unresponsive sandbox must never replace the visible card with a blank one.
+    // Keep the requested position for the existing retry action.
+    cursor = pendingIndex;
+    pendingCard = null;
+    recent = null;
+    card = null;
+    cardShown = false;
+    retainedProgress = null;
+    cardLoading = false;
+    cardFailed = true;
+    writeAddress();
   }
 
   function goTo(index: number, previewCard?: DeckPreviewCard): void {
@@ -574,7 +596,6 @@
       if (back) flipCard();
       return;
     }
-    window.scrollTo({ top: 0 });
     if (card) retainedProgress = progressLabel;
     void show(index, true, undefined, previewCard);
   }
@@ -662,11 +683,11 @@
         <Layers class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <h1 class="truncate text-sm font-semibold text-foreground" title={selectedDeck?.name}>{selectedDeck?.name ?? $t('nav.roam')}</h1>
       </div>
-      {#if progressLabel}
+      {#if retainedProgress || progressLabel}
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
-          data-testid="roam-focus-progress">{progressLabel}</p>
+          data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
-      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} testId="roam-questions"
+      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions"
         label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
         <List class="size-4" aria-hidden="true" />
         <span class="hidden sm:inline">{$t('roam.questions.open')}</span>
@@ -708,11 +729,11 @@
             onValueChange={selectOrder}
           />
           {#if card}
-            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} testId="roam-questions" onclick={openQuestions}>
+            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions" onclick={openQuestions}>
               <List class="size-4" aria-hidden="true" />
               {$t('roam.questions.open')}
             </Button>
-            <Button type="button" variant="outline" size="md" disabled={cardLoading} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
+            <Button type="button" variant="outline" size="md" disabled={cardLoading} class={stableLoadingControl} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
               <Maximize2 class="size-4" aria-hidden="true" />
               {$t('roam.focus.enter')}
             </Button>
@@ -745,7 +766,7 @@
               {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
             </h2>
             {#if canEdit && card.edit_href}
-              <Button variant="outline" size="xs" disabled={cardLoading} testId="roam-edit" onclick={editCard}>
+              <Button variant="outline" size="xs" disabled={cardLoading} class={stableLoadingControl} testId="roam-edit" onclick={editCard}>
                 <Pencil class="size-3.5" aria-hidden="true" />
                 {$t('review.edit')}
               </Button>
@@ -795,15 +816,15 @@
         <p class="mb-2 text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{retainedProgress ?? progressLabel}</p>
       {/if}
       <div class="flex flex-wrap items-center justify-center gap-2">
-        <Button type="button" variant="outline" size="lg" testId="roam-prev" disabled={cardLoading || cursor === 0} onclick={() => move(-1)}>
+        <Button type="button" variant="outline" size="lg" testId="roam-prev" disabled={cardLoading || cursor === 0} class={cursor > 0 ? stableLoadingControl : undefined} onclick={() => move(-1)}>
           <ChevronLeft class="size-4" aria-hidden="true" />
           {$t('roam.previous')}
         </Button>
-        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading} onclick={flipCard}>
+        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading} class={stableLoadingControl} onclick={flipCard}>
           <RotateCw class="size-4" aria-hidden="true" />
           {$t('roam.flip')}
         </Button>
-        <Button type="button" variant="outline" size="lg" testId="roam-next" disabled={cardLoading || cursor >= (total ?? 0) - 1} onclick={() => move(1)}>
+        <Button type="button" variant="outline" size="lg" testId="roam-next" disabled={cardLoading || cursor >= (total ?? 0) - 1} class={cursor < (total ?? 0) - 1 ? stableLoadingControl : undefined} onclick={() => move(1)}>
           {$t('roam.next')}
           <ChevronRight class="size-4" aria-hidden="true" />
         </Button>
