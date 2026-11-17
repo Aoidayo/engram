@@ -2,7 +2,7 @@
   import { getContext, onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { ROAM_FOCUS, type SetRoamFocus } from '../components/shell/roam-focus';
-  import { ChevronLeft, ChevronRight, Compass, Layers, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
+  import { ChevronLeft, ChevronRight, Compass, Layers, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag } from '../api';
   import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
@@ -29,6 +29,7 @@
   const perPage = 20;
   const maxCachedPages = 6;
   let pages = new Map<number, DeckPreviewCardsResponse>();
+  const inFlightPages = new WeakMap<typeof pages, Map<number, Promise<DeckPreviewCardsResponse>>>();
   let sequence: Generator<number, void> | null = null;
   let visited: number[] = [];
   let randomSeed = 0;
@@ -54,6 +55,9 @@
   // Keep the previous card and footer in place while the next deck is fetched.
   let retainedProgress = $state<string | null>(null);
   let pendingCard = $state<DeckPreviewCard | null>(null);
+  let warmCard = $state<DeckPreviewCard | null>(null);
+  let warmReady = false;
+  let cardShown = $state(false);
   let frameFallback: ReturnType<typeof setTimeout> | undefined;
   let cardFailed = $state(false);
   let card = $state<DeckPreviewCard | null>(null);
@@ -110,6 +114,7 @@
     requestToken++;
     clearTimeout(frameFallback);
     pendingCard = null;
+    clearWarmCard();
     pages = new Map();
     sequence = null;
     visited = [];
@@ -121,6 +126,7 @@
     if (!retainCard) {
       retainedProgress = null;
       card = null;
+      cardShown = false;
       back = false;
     }
     cardFailed = false;
@@ -219,15 +225,50 @@
   async function readPage(deck: string, mode: Order, tags: string[], page: number, cache: Map<number, DeckPreviewCardsResponse>): Promise<DeckPreviewCardsResponse> {
     const saved = cache.get(page);
     if (saved) return saved;
-    const result = await apiClient.deckPreviewCards(deck, {
-      page, perPage, sort: mode === 'custom' ? 'custom' : 'created', tags,
-    }, { frame: true });
-    if (cache.size === maxCachedPages) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
+    let requests = inFlightPages.get(cache);
+    if (!requests) {
+      requests = new Map();
+      inFlightPages.set(cache, requests);
     }
-    cache.set(page, result);
-    return result;
+    const existing = requests.get(page);
+    if (existing) return existing;
+    const request = apiClient.deckPreviewCards(deck, {
+      page, perPage, sort: mode === 'custom' ? 'custom' : 'created', tags,
+    }, { frame: true }).then((result) => {
+      if (cache.size === maxCachedPages) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      cache.set(page, result);
+      return result;
+    }).finally(() => requests.delete(page));
+    requests.set(page, request);
+    return request;
+  }
+
+  function clearWarmCard(): void {
+    warmCard = null;
+    warmReady = false;
+  }
+
+  async function prepareNext(): Promise<void> {
+    if (disposed || cardLoading || !cardShown || warmCard || total === null || cursor + 1 >= total) return;
+    const token = requestToken;
+    const offset = position(cursor + 1, total, order);
+    if (offset === undefined) return;
+    try {
+      const page = await readPage(deckId, order, selectedTags, Math.floor(offset / perPage) + 1, pages);
+      if (disposed || token !== requestToken || page.total !== total || warmCard) return;
+      const next = page.cards[offset % perPage];
+      // Fetch the next page early, but do not run card scripts or start media in a hidden frame.
+      if (!next || next.card_id === card?.card_id ||
+        /<(?:script|audio|video|iframe|object|embed|svg)\b|\son[\w:-]+\s*=|javascript:|\[sound:|data-av-/i.test(next.front.html) ||
+        next.front.av_tags?.length) return;
+      warmCard = next;
+      warmReady = false;
+    } catch {
+      // Prefetch is best effort; navigation still retries the normal request.
+    }
   }
 
   function currentBookmark(index = cursor): RoamBookmark {
@@ -245,6 +286,7 @@
     const retainCard = retainedProgress !== null;
     if (!retainCard) {
       card = null;
+      cardShown = false;
       back = false;
     }
     try {
@@ -252,7 +294,9 @@
       if (token !== requestToken) return;
       total = count;
       if (count === 0) {
+        clearWarmCard();
         card = null;
+        cardShown = false;
         back = false;
         cursor = 0;
         returnCard = undefined;
@@ -295,50 +339,74 @@
       }
       if (!selected) throw new Error('Missing roam card');
       returnCard = undefined;
-      if (retainCard && card?.card_id !== selected.card_id) {
-        // Separate frames keep one card's scripts from surviving into another deck.
-        pendingCard = selected;
+      const warmed = warmCard?.card_id === selected.card_id ? warmCard : null;
+      const preRendered = warmed !== null && warmReady;
+      if (retainCard && card?.card_id !== selected.card_id && !preRendered) {
+        // A separate frame prevents scripts on one card from surviving into the next.
+        pendingCard = warmed ?? selected;
         const next = pendingCard;
-        frameFallback = setTimeout(() => revealPendingCard(next), 2000);
+        frameFallback = setTimeout(() => revealPendingCard(next, false), 2000);
       } else {
-        card = selected;
+        cardShown = preRendered;
+        card = warmed ?? selected;
         back = false;
       }
+      clearWarmCard();
       cursor = index;
       writeAddress();
     } catch {
       if (token === requestToken) {
+        clearWarmCard();
         card = null;
+        cardShown = false;
         cardFailed = true;
       }
     } finally {
       if (token === requestToken && !pendingCard) {
         retainedProgress = null;
         cardLoading = false;
+        void prepareNext();
       }
     }
   }
 
-  function revealPendingCard(rendered: DeckPreviewCard): void {
+  function frameShown(rendered: DeckPreviewCard): void {
+    if (rendered === pendingCard) {
+      revealPendingCard(rendered, true);
+    } else if (rendered === warmCard) {
+      warmReady = true;
+    } else if (rendered === card) {
+      cardShown = true;
+      void prepareNext();
+    }
+  }
+
+  function revealPendingCard(rendered: DeckPreviewCard, shown: boolean): void {
     if (disposed || pendingCard !== rendered) return;
     clearTimeout(frameFallback);
     card = pendingCard;
+    cardShown = shown;
     pendingCard = null;
     back = false;
     retainedProgress = null;
     cardLoading = false;
+    void prepareNext();
   }
 
   function move(delta: number): void {
     const next = cursor + delta;
     if (!cardLoading && total !== null && next >= 0 && next < total) {
       window.scrollTo({ top: 0 });
+      if (card) retainedProgress = progressLabel;
       void show(next);
     }
   }
 
   function flipCard(): void {
-    if (card && !cardLoading) back = !back;
+    if (card && !cardLoading) {
+      cardShown = false;
+      back = !back;
+    }
   }
 
   function editCard(): void {
@@ -477,7 +545,7 @@
     {:else if !deckId}
       <EmptyState testId="roam-pick-deck" icon={Compass} text={$t('roam.select_deck')} />
     {:else if card && face}
-      <div class="rounded-lg border border-border bg-background p-4 sm:p-6" data-testid="roam-card" aria-busy={cardLoading}>
+      <div class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid="roam-card" aria-busy={cardLoading || !cardShown}>
         <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
           <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
             {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
@@ -490,11 +558,12 @@
           {/if}
         </div>
         <div class="relative" inert={cardLoading}>
-          {#each (pendingCard ? [card, pendingCard] : [card]) as framedCard (framedCard.card_id)}
-            {@const waiting = framedCard === pendingCard}
+          {#each (pendingCard ? [card, pendingCard] : warmCard ? [card, warmCard] : [card]) as framedCard (framedCard.card_id)}
+            {@const waiting = framedCard !== card}
             {@const showingBack = !waiting && back}
             {@const framedFace = showingBack ? framedCard.back : framedCard.front}
-            <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''}>
+            <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''} inert={waiting}
+              data-testid={framedCard === warmCard ? 'roam-warm-frame' : undefined}>
               <CardFrame
                 html={framedFace.html}
                 css={faceStyle(showingBack ? REVIEW_BACK_CSS : REVIEW_FRONT_CSS, framedFace.css)}
@@ -508,11 +577,17 @@
                 focusAnswer={false}
                 roamShortcuts
                 onkey={onFrameKey}
-                onshown={() => revealPendingCard(framedCard)}
+                onshown={() => frameShown(framedCard)}
               />
             </div>
           {/each}
         </div>
+        {#if cardLoading || !cardShown}
+          <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
+            <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
+            {$t('common.loading')}
+          </div>
+        {/if}
       </div>
     {:else}
       <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />

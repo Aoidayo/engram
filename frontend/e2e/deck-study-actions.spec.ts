@@ -95,7 +95,7 @@ test('the roaming arrow starts a tag-filtered session that survives changing ord
   await start.click();
   const scoped = (url: URL) => url.pathname === '/roam' && url.searchParams.get('deck') === id && url.searchParams.get('tag') === 'chosen';
   await expect(page).toHaveURL(scoped);
-  const question = page.frameLocator('iframe[data-side="question"]').locator('#qa');
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   await expect(question).toHaveText('Included');
   await expect(page.getByTestId('roam-next')).toBeDisabled();
   await page.getByTestId('roam-order').click();

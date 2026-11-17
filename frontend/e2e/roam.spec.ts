@@ -46,19 +46,23 @@ test('the independent roam entry flips and browses one deck without review write
   await page.getByRole('option', { name: 'Roam deck' }).click();
   await expect(page).toHaveURL(new RegExp(`/roam\\?deck=${deckId}$`));
 
-  const question = page.frameLocator('iframe[data-side="question"]').locator('#qa');
-  const answer = page.frameLocator('iframe[data-side="answer"]').locator('#qa');
-  const frame = page.locator('iframe[data-card-frame]');
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
+  const frame = page.locator('iframe[data-card-frame]:visible');
   const previous = page.getByTestId('roam-prev');
   const next = page.getByTestId('roam-next');
   await expect(page.getByTestId('roam-controls').getByRole('button')).toHaveCount(3);
   await expect(previous).toBeDisabled();
   await expect(question).toHaveText('Second');
+  const warm = page.getByTestId('roam-warm-frame').locator('iframe');
+  await expect(warm.contentFrame().locator('#qa')).toHaveText('First', { timeout: 3500 });
+  const warmedFrame = await warm.elementHandle();
   await page.getByTestId('roam-flip').click();
   await expect(frame).toHaveCount(1);
   await expect(answer).toContainText('Second answer');
   await next.click();
   await expect(question).toHaveText('First');
+  expect(await warmedFrame!.evaluate((element) => element.isConnected && getComputedStyle(element).visibility === 'visible')).toBe(true);
   await previous.click();
   await expect(question).toHaveText('Second');
 
@@ -153,7 +157,7 @@ test('the default Today belongs to roaming and Study Today still runs its own wo
   await roamGroup.locator('a[href="/"]').click();
   await expect(today).toBeVisible();
   await page.getByTestId(`roam-today-deck-${id}`).click();
-  const question = page.frameLocator('iframe[data-side="question"]').locator('#qa');
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   const order = page.getByTestId('roam-order');
   await expect(order).toHaveText(/Custom order|自定义顺序/);
   await expect(question).toHaveText('Today Second');
@@ -202,8 +206,8 @@ test('roaming shortcuts work in the page and card frame and edit the current not
 
   const browsePath = `/roam?deck=${id}&order=custom`;
   await page.goto(browsePath);
-  const question = page.frameLocator('iframe[data-side="question"]').locator('#qa');
-  const answer = page.frameLocator('iframe[data-side="answer"]').locator('#qa');
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
   await expect(question).toHaveText('Shortcut upper');
 
   await page.keyboard.press('Space');
@@ -265,7 +269,7 @@ test('the edit button returns to the same card and reuses the full random sequen
   expect(notes.json).toMatchObject({ created: 5 });
 
   await page.goto(`/roam?deck=${id}&order=random`);
-  const question = page.frameLocator('iframe[data-side="question"]').locator('#qa');
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   const previous = page.getByTestId('roam-prev');
   const next = page.getByTestId('roam-next');
   const seen: string[] = [];
@@ -286,7 +290,7 @@ test('the edit button returns to the same card and reuses the full random sequen
   const focusProgress = page.getByTestId('roam-focus-progress');
   await expect(sidebar).toBeVisible();
   await page.getByTestId('roam-flip').click();
-  const answer = page.frameLocator('iframe[data-side="answer"]').locator('#qa');
+  const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
   await expect(answer).toContainText(seen[2]!);
   await page.getByTestId('roam-focus-enter').click();
   await expect(sidebar).toHaveCount(0);
@@ -352,17 +356,17 @@ test('flipping a roaming card does not jump to the answer, while study still can
   expect(notes.json).toMatchObject({ created: 1 });
 
   await page.goto(`/roam?deck=${id}`);
-  await expect(page.frameLocator('iframe[data-side="question"]').locator('#qa')).toContainText('Long question');
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toContainText('Long question');
   await expect(page.getByTestId('roam-scroll-toggle')).toHaveCount(0);
   await page.keyboard.press('Space');
-  const iframe = page.locator('iframe[data-side="answer"]');
-  await expect(page.frameLocator('iframe[data-side="answer"]').locator('#answer')).toBeAttached();
+  const iframe = page.locator('iframe[data-side="answer"]:visible');
+  await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#answer')).toBeAttached();
   await expect.poll(async () => (await iframe.boundingBox())?.height ?? 0).toBeGreaterThan(1000);
   expect(await page.evaluate(() => window.scrollY)).toBeLessThan(100);
 
   await page.goto(`/review?deck=${id}`);
   await expect(page.getByTestId('review-scroll-toggle')).toBeChecked();
-  await expect(page.frameLocator('iframe[data-side="question"]').locator('#qa')).toContainText('Long question');
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toContainText('Long question');
   await page.keyboard.press('Space');
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(650);
 });
@@ -436,7 +440,7 @@ test('switching to a slow deck keeps the current card and controls in place unti
   await page.goto(`/roam?deck=${first}`);
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   await expect(question).toHaveText('First stable deck');
-  const frame = await page.locator('iframe[data-card-frame]').elementHandle();
+  const frame = await page.locator('iframe[data-card-frame]:visible').elementHandle();
   let release!: () => void;
   const hold = new Promise<void>((resolve) => { release = resolve; });
   const request = page.waitForRequest((r) => new URL(r.url()).pathname === `/api/v1/decks/${second}/preview/cards`);
@@ -449,6 +453,7 @@ test('switching to a slow deck keeps the current card and controls in place unti
     await page.getByRole('option', { name: 'Second slow deck' }).click();
     await request;
     await expect(page.getByTestId('roam-loading')).toBeHidden({ timeout: 2500 });
+    await expect(page.getByTestId('roam-card-loading')).toHaveCSS('opacity', '1');
     await expect(question).toHaveText('First stable deck');
     expect(await frame!.evaluate((element) => element.isConnected)).toBe(true);
     await expect(page.getByTestId('roam-controls')).toBeVisible();
@@ -460,4 +465,47 @@ test('switching to a slow deck keeps the current card and controls in place unti
   await expect(question).toHaveText('Second slow deck');
   await expect(page.getByTestId('roam-flip')).toBeEnabled();
   expect(await frame!.evaluate((element) => element.isConnected)).toBe(false);
+});
+
+
+test('roaming prefetches the next page and shares the request when the reader advances before it resolves', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Paged roaming' });
+  expect(deck.status).toBe(201);
+  const { id } = deck.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: Array.from({ length: 21 }, (_, i) => ({
+      note_type: (type.json as { id: string }).id,
+      fields: { front: `Paged card ${i + 1}`, back: 'Answer' },
+    })),
+  });
+  expect(notes.json).toMatchObject({ created: 21 });
+
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let pageTwoRequests = 0;
+  const isPageTwo = (url: URL) => url.pathname === path + '/preview/cards' && url.searchParams.get('page') === '2';
+  const prefetched = page.waitForRequest((request) => isPageTwo(new URL(request.url())));
+  await page.route(isPageTwo, async (route) => {
+    pageTwoRequests++;
+    await hold;
+    await route.continue();
+  });
+  try {
+    await page.goto(`/roam?deck=${id}&order=created&at=20`);
+    const face = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+    await expect(face).toHaveText('Paged card 20');
+    await prefetched;
+    await page.getByTestId('roam-next').click();
+    await expect(page.getByTestId('roam-card-loading')).toHaveCSS('opacity', '1');
+    await expect(face).toHaveText('Paged card 20');
+  } finally {
+    release();
+  }
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Paged card 21');
+  expect(pageTwoRequests).toBe(1);
+  await expect(page.getByTestId('roam-card-loading')).toBeHidden();
 });
