@@ -681,3 +681,52 @@ test('full-screen switching keeps the toolbar and old card stable while the next
   await expect(progress).toHaveText('2 / 2');
   await expect(questions).toBeEnabled();
 });
+
+test('roaming keeps both faces rendered and does not replace the front while the answer is still loading', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Fast two-sided card' });
+  expect(deck.status).toBe(201);
+  const { id } = deck.json as { id: string };
+  const apiDeck = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', apiDeck + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', apiDeck + '/notes', {
+    notes: [{ note_type: (type.json as { id: string }).id, fields: { front: 'Cached question', back: 'Cached answer' } }],
+  });
+  expect(notes.json).toMatchObject({ created: 1 });
+
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let frameRequests = 0;
+  await page.route((url) => url.pathname.startsWith('/card-frame/'), async (route) => {
+    if (++frameRequests === 2) await hold;
+    await route.continue();
+  });
+
+  const front = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
+  const flip = page.getByTestId('roam-flip');
+  let questionFrame;
+  try {
+    await page.goto(`/roam?deck=${id}&focus=1`);
+    await expect(front).toHaveText('Cached question');
+    questionFrame = await page.locator('iframe[data-side="question"]:visible').elementHandle();
+    await expect.poll(() => frameRequests, { timeout: 4000 }).toBe(2);
+    await flip.click();
+    await expect(front).toHaveText('Cached question');
+    await expect(page.getByTestId('roam-card-loading')).toHaveCSS('opacity', '1');
+  } finally {
+    release();
+  }
+
+  await expect(answer).toContainText('Cached answer');
+  const answerFrame = await page.locator('iframe[data-side="answer"]:visible').elementHandle();
+  await flip.click();
+  await expect(front).toHaveText('Cached question');
+  expect(await questionFrame!.evaluate((el) => el.isConnected && getComputedStyle(el).visibility === 'visible')).toBe(true);
+  await flip.click();
+  await expect(answer).toContainText('Cached answer');
+  expect(await answerFrame!.evaluate((el) => el.isConnected && getComputedStyle(el).visibility === 'visible')).toBe(true);
+  expect(frameRequests).toBe(2);
+  await expect(page.getByTestId('roam-card-loading')).toBeHidden();
+});

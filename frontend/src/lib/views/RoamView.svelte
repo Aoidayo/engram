@@ -81,6 +81,9 @@
   let total = $state<number | null>(null);
   let cursor = $state(0);
   let back = $state(false);
+  let preparedAnswer = $state<{ card: DeckPreviewCard; ready: boolean; requested: boolean } | null>(null);
+  let answerTimeout: ReturnType<typeof setTimeout> | undefined;
+  let skipPreparedAnswer: string | undefined;
   let focusMode = $state(get(routeStore).query.focus === '1');
   const setShellFocus = getContext<SetRoamFocus | undefined>(ROAM_FOCUS);
   $effect(() => {
@@ -90,7 +93,7 @@
 
   const frameSlots = $derived.by(() => {
     const key = `bootstrap-${bootstrapEpoch}`;
-    if (!card) return bootstrapOpen ? [{ key, card: null }] : [];
+    if (!card) return bootstrapOpen ? [{ key, card: null, answer: false }] : [];
     const cards = [card, pendingCard ?? warmCard, recent?.card];
     const unique = new Map<string, DeckPreviewCard>();
     for (const item of cards) {
@@ -100,7 +103,9 @@
       }
     }
     // Do not move a mounted iframe when a retained card becomes visible again.
-    return [...unique.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, card]) => ({ key, card }));
+    const slots = [...unique.entries()].map(([key, card]) => ({ key, card, answer: false }));
+    if (preparedAnswer?.card === card) slots.push({ key: `answer-${card.card_id}`, card, answer: true });
+    return slots.sort((a, b) => a.key.localeCompare(b.key));
   });
   const selectedDeck = $derived(decks.find((deck) => deck.id === deckId));
   const deckRole = $derived(selectedDeck?.role);
@@ -146,6 +151,7 @@
 
   function resetSession(bookmark: RoamBookmark = { index: 0 }, retainCard = false): void {
     requestToken++;
+    cancelRequestedAnswer();
     clearTimeout(frameFallback);
     pendingCard = null;
     recent = null;
@@ -161,6 +167,7 @@
     total = null;
     cursor = bookmark.index;
     if (!retainCard) {
+      clearPreparedAnswer();
       if (!bootstrapOpen) bootstrapEpoch++;
       bootstrapOpen = true;
       bootstrapCardId = null;
@@ -324,6 +331,42 @@
       !/<(?:script|audio|video|iframe|object|embed|svg)\b|\son[\w:-]+\s*=|javascript:|\[sound:|data-av-/i.test(face.html);
   }
 
+  function cancelRequestedAnswer(): void {
+    clearTimeout(answerTimeout);
+    if (preparedAnswer) preparedAnswer.requested = false;
+  }
+
+  function clearPreparedAnswer(): void {
+    cancelRequestedAnswer();
+    preparedAnswer = null;
+    skipPreparedAnswer = undefined;
+  }
+
+  function prepareAnswer(): void {
+    if (!card || cardLoading || back || preparedAnswer || skipPreparedAnswer === card.card_id) return;
+    if (canStage(card.front) && canStage(card.back)) {
+      // Keep both faces in separate sandboxes so a flip does not rebuild the DOM.
+      preparedAnswer = { card, ready: false, requested: false };
+    }
+  }
+
+  function revealPreparedAnswer(): void {
+    if (cardLoading || !cardShown || !preparedAnswer?.ready || !preparedAnswer.requested) return;
+    cancelRequestedAnswer();
+    back = true;
+  }
+
+  function answerShown(rendered: DeckPreviewCard): void {
+    if (preparedAnswer?.card !== rendered) return;
+    preparedAnswer.ready = true;
+    revealPreparedAnswer();
+  }
+
+  function prepareNearbyFrames(): void {
+    if (cardShown) prepareAnswer();
+    void prepareNext();
+  }
+
   async function prepareNext(): Promise<void> {
     if (disposed || cardLoading || !cardShown || warmCard || total === null || cursor + 1 >= total) return;
     if (recent?.index === cursor + 1) return;
@@ -417,6 +460,7 @@
 
   async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>, previewCard?: DeckPreviewCard): Promise<void> {
     const token = ++requestToken;
+    cancelRequestedAnswer();
     const deck = deckId;
     const mode = order;
     const tags = selectedTags;
@@ -440,6 +484,7 @@
       total = count;
       if (count === 0) {
         bootstrapOpen = false;
+        clearPreparedAnswer();
         recent = null;
         clearWarmCard();
         card = null;
@@ -521,6 +566,7 @@
     } catch {
       if (token === requestToken) {
         bootstrapOpen = false;
+        clearPreparedAnswer();
         recent = null;
         clearWarmCard();
         card = null;
@@ -531,7 +577,7 @@
       if (token === requestToken && !pendingCard) {
         retainedProgress = null;
         cardLoading = false;
-        void prepareNext();
+        prepareNearbyFrames();
       }
     }
   }
@@ -539,10 +585,12 @@
   function activateCard(next: DeckPreviewCard, index: number, shown: boolean, rememberOutgoing: boolean): void {
     const previous = card;
     if (previous && previous.card_id !== next.card_id) {
+      const frontStillRendered = !back || preparedAnswer?.card === previous;
       recent = rememberOutgoing && cardShown && canStage(previous.front) && (!back || canStage(previous.back))
-        ? { card: previous, index: displayedIndex, ready: !back }
+        ? { card: previous, index: displayedIndex, ready: frontStillRendered }
         : null;
     }
+    if (next !== previous) clearPreparedAnswer();
     card = next;
     displayedIndex = index;
     cardShown = shown;
@@ -557,7 +605,8 @@
       warmReady = true;
     } else if (rendered === card) {
       cardShown = true;
-      void prepareNext();
+      revealPreparedAnswer();
+      prepareNearbyFrames();
     } else if (rendered === recent?.card) {
       recent.ready = true;
     }
@@ -572,7 +621,7 @@
     retainedProgress = null;
     cardLoading = false;
     writeAddress();
-    void prepareNext();
+    prepareNearbyFrames();
   }
 
   function failPendingCard(rendered: DeckPreviewCard): void {
@@ -581,6 +630,7 @@
     // Keep the requested position for the existing retry action.
     cursor = pendingIndex;
     pendingCard = null;
+    clearPreparedAnswer();
     recent = null;
     card = null;
     cardShown = false;
@@ -605,10 +655,31 @@
   }
 
   function flipCard(): void {
-    if (card && !cardLoading) {
-      cardShown = false;
-      back = !back;
+    if (!card || cardLoading) return;
+    if (!back) prepareAnswer();
+    if (preparedAnswer?.card === card) {
+      if (back) {
+        back = false;
+      } else if (preparedAnswer.requested) {
+        cancelRequestedAnswer();
+      } else if (preparedAnswer.ready && cardShown) {
+        back = true;
+      } else {
+        const pending = preparedAnswer;
+        pending.requested = true;
+        // If the speculative frame never answers, allow the non-speculative flip.
+        answerTimeout = setTimeout(() => {
+          if (disposed || cardLoading || preparedAnswer !== pending || !pending.requested) return;
+          skipPreparedAnswer = pending.card.card_id;
+          preparedAnswer = null;
+          cardShown = false;
+          back = true;
+        }, frameRenderTimeoutMs);
+      }
+      return;
     }
+    cardShown = false;
+    back = !back;
   }
 
   function editCard(): void {
@@ -668,6 +739,7 @@
       disposed = true;
       requestToken++;
       clearTimeout(frameFallback);
+      clearTimeout(answerTimeout);
     };
   });
 </script>
@@ -759,7 +831,7 @@
       <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
     {/if}
     {#if frameSlots.length}
-      <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown}>
+      <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || !!preparedAnswer?.requested}>
         {#if card}
           <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
             <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
@@ -776,8 +848,9 @@
         <div class="relative" inert={cardLoading}>
           {#each frameSlots as slot (slot.key)}
             {@const framedCard = slot.card}
-            {@const waiting = !framedCard || framedCard !== card}
-            {@const showingBack = !waiting && back}
+            {@const paired = !!framedCard && framedCard === preparedAnswer?.card}
+            {@const waiting = !framedCard || framedCard !== card || (paired && slot.answer !== back)}
+            {@const showingBack = slot.answer || (!waiting && back)}
             {@const framedFace = showingBack ? framedCard?.back : framedCard?.front}
             <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''} inert={waiting}
               data-testid={framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
@@ -795,12 +868,12 @@
                 focusAnswer={false}
                 roamShortcuts
                 onkey={onFrameKey}
-                onshown={() => { if (framedCard) frameShown(framedCard); }}
+                onshown={() => { if (framedCard) (slot.answer ? answerShown : frameShown)(framedCard); }}
               />
             </div>
           {/each}
         </div>
-        {#if card && (cardLoading || !cardShown)}
+        {#if card && (cardLoading || !cardShown || preparedAnswer?.requested)}
           <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
             <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
             {$t('common.loading')}

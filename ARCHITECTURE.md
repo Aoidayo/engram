@@ -460,7 +460,8 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   After that card is rendered, the client fetches the next batch if needed and prepares
   at most one next face in its own sandbox. The most recently left face can remain in
   a separate sandbox for an immediate return. Background pre-rendering and retention exclude
-  faces with scripts or media controls.
+  faces with scripts or media controls. For a card with two safe faces, the reader prepares
+  the answer in a separate sandbox after the question is shown. Flipping reuses those frames.
   The question picker pages through plain-text front summaries in the current session order.
   Selecting a summary or entering a position jumps without touching review state.
   The page never reads the study queue or submits ratings. Space flips the card and the arrow
