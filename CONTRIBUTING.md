@@ -46,7 +46,8 @@ subagents as much as to external contributors.
 - **Go 1.27 or newer** (the `go` line of `go.mod` is the authoritative minimum: it declares
   `go 1.27.0`, and an older toolchain refuses to build the module).
 - A C toolchain is not required for development: SQLite works through a pure-Go driver.
-- **Node.js 22 or newer** builds the frontend. Its output (`frontend/dist`) is embedded with
+- **Node.js 26 or newer** and **npm 12 or newer** build the frontend, as declared in
+  `frontend/package.json`. Its output (`frontend/dist`) is embedded with
   `go:embed`, so the frontend build has to run before the Go build; `go build ./...` fails
   while that directory is missing.
 - No template engine and no standalone CSS toolchain are involved: Svelte 5 compiles the
@@ -67,25 +68,41 @@ subagents as much as to external contributors.
 
 ### Running locally
 
-To start the service locally with SQLite, build the embedded frontend once, then run the
-server with both required secrets set:
+Use SQLite for local development. Run these commands from the checkout root. Create
+`.env.local` once per local database and keep both secrets when restarting the service.
+Git ignores `.env.local`; do not add it to a commit.
 
 ```bash
-# The frontend build output is gitignored and go:embed needs frontend/dist to exist.
-npm --prefix frontend ci
-npm --prefix frontend run build
+(
+  umask 077
+  set -C
+  cat > .env.local <<EOF
+DB_DRIVER=sqlite
+DB_DSN=data/engram.db
+AUTO_MIGRATE=1
+HTTP_ADDR=127.0.0.1:8080
+BASE_URL=http://localhost:8080
+SESSION_SECRET=$(openssl rand -base64 32)
+ENCRYPTION_KEY=$(openssl rand -base64 32)
+EOF
+)
 
-# Both secrets are required; the server refuses to start without them.
-export SESSION_SECRET="$(openssl rand -base64 32)"
-export ENCRYPTION_KEY="$(openssl rand -base64 32)"
-
-DB_DRIVER=sqlite DB_DSN=data/engram.db AUTO_MIGRATE=1 go run ./cmd/engram serve
+tools/dev.sh setup
+tools/dev.sh
 ```
 
-The server listens on `http://localhost:8080/` with the defaults above. Open
-`http://localhost:8080/setup` to create the first administrator; setting
-`BOOTSTRAP_ADMIN_EMAIL=you@example.com` only pre-fills that form. `data/` is gitignored,
-so delete `data/engram.db` to start from an empty database.
+`tools/dev.sh setup` installs locked frontend dependencies and builds `frontend/dist`.
+After editing the frontend, run `tools/dev.sh build` and restart the server. After editing
+Go code, restart the server without rebuilding the frontend.
+
+For breakpoints, build the frontend first. Configure the debugger to launch the
+`cmd/engram` package with the argument `serve`, the checkout root as its working directory,
+and `.env.local` as its environment file. Load the file in the debugger configuration, not
+only in a separate terminal: the Go program reads process environment variables.
+
+Open `http://localhost:8080/setup` to create the first administrator.
+`BOOTSTRAP_ADMIN_EMAIL` only pre-fills that form. Send a GET request to
+`http://localhost:8080/healthz` to check the service and database.
 
 ## Build, test, and check
 
