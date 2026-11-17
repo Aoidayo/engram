@@ -57,6 +57,9 @@
   let pendingCard = $state<DeckPreviewCard | null>(null);
   let warmCard = $state<DeckPreviewCard | null>(null);
   let warmReady = false;
+  let bootstrapOpen = $state(Boolean(get(routeStore).query.deck));
+  let bootstrapEpoch = $state(0);
+  let bootstrapCardId = $state<string | null>(null);
   let cardShown = $state(false);
   let frameFallback: ReturnType<typeof setTimeout> | undefined;
   let cardFailed = $state(false);
@@ -71,7 +74,13 @@
     return () => setShellFocus?.(false);
   });
 
-  const face = $derived(back ? card?.back : card?.front);
+  const frameSlots = $derived.by(() => {
+    const key = `bootstrap-${bootstrapEpoch}`;
+    if (!card) return bootstrapOpen ? [{ key, card: null }] : [];
+    const current = { key: card.card_id === bootstrapCardId ? key : `card-${card.card_id}`, card };
+    const extra = pendingCard ?? warmCard;
+    return extra ? [current, { key: `card-${extra.card_id}`, card: extra }] : [current];
+  });
   const selectedDeck = $derived(decks.find((deck) => deck.id === deckId));
   const deckRole = $derived(selectedDeck?.role);
   const progressLabel = $derived(total === null ? '' : $t('deck.preview.position', {
@@ -124,6 +133,9 @@
     total = null;
     cursor = bookmark.index;
     if (!retainCard) {
+      if (!bootstrapOpen) bootstrapEpoch++;
+      bootstrapOpen = true;
+      bootstrapCardId = null;
       retainedProgress = null;
       card = null;
       cardShown = false;
@@ -133,34 +145,54 @@
     cardLoading = false;
   }
 
+  function scopeFromAddress(route = get(routeStore)) {
+    return {
+      deck: route.query.deck,
+      order: parseOrder(route.query.order),
+      bookmark: readRoamBookmark(route.query),
+      tags: new URLSearchParams(route.search).getAll('tag').map((tag) => tag.trim()).filter(Boolean),
+    };
+  }
+
   async function loadDecks(): Promise<void> {
     decksLoading = true;
     decksFailed = false;
+    const address = get(routeStore);
+    const scope = scopeFromAddress(address);
+    // The preview endpoint independently checks the reader role, so a deep link need not wait for the deck picker.
+    const prefetched = scope.deck
+      ? readSingle(scope.deck, scope.order, scope.tags, scope.order === 'random' ? 0 : scope.bookmark.index).catch(() => null)
+      : undefined;
     try {
       const result = await apiClient.getDecks();
       if (disposed) return;
       decks = result.decks;
-      const query = $routeStore.query;
-      order = parseOrder(query.order);
-      if (query.deck && decks.some((deck) => deck.id === query.deck)) {
-        const tags = new URLSearchParams($routeStore.search).getAll('tag').map((tag) => tag.trim()).filter(Boolean);
-        selectDeck(query.deck, readRoamBookmark(query), tags);
+      const currentAddress = get(routeStore);
+      const current = scopeFromAddress(currentAddress);
+      order = current.order;
+      if (current.deck && decks.some((deck) => deck.id === current.deck)) {
+        selectDeck(current.deck, current.bookmark, current.tags, currentAddress.search === address.search ? prefetched : undefined);
+      } else {
+        bootstrapOpen = false;
       }
     } catch {
-      if (!disposed) decksFailed = true;
+      if (!disposed) {
+        decksFailed = true;
+        bootstrapOpen = false;
+      }
     } finally {
       if (!disposed) decksLoading = false;
     }
   }
 
-  function selectDeck(value: string, bookmark: RoamBookmark = { index: 0 }, tags: string[] = []): void {
+  function selectDeck(value: string, bookmark: RoamBookmark = { index: 0 }, tags: string[] = [], prefetched?: Promise<DeckPreviewCardsResponse | null>): void {
     if (value === deckId || !decks.some((deck) => deck.id === value)) return;
     if (card) retainedProgress ??= progressLabel;
     deckId = value;
     selectedTags = tags;
     resetSession(bookmark, retainedProgress !== null);
     writeAddress();
-    void show(bookmark.index);
+    void show(bookmark.index, true, prefetched);
   }
 
   async function openTags(): Promise<void> {
@@ -222,6 +254,13 @@
     return offset;
   }
 
+  // A single-card page lets the first face render before the batch is fetched.
+  function readSingle(deck: string, mode: Order, tags: string[], offset: number): Promise<DeckPreviewCardsResponse> {
+    return apiClient.deckPreviewCards(deck, {
+      page: offset + 1, perPage: 1, sort: mode === 'custom' ? 'custom' : 'created', tags,
+    }, { frame: true });
+  }
+
   async function readPage(deck: string, mode: Order, tags: string[], page: number, cache: Map<number, DeckPreviewCardsResponse>): Promise<DeckPreviewCardsResponse> {
     const saved = cache.get(page);
     if (saved) return saved;
@@ -275,7 +314,7 @@
     return { index, seed: randomSeed, pool: shufflePool, card: returnCard };
   }
 
-  async function show(requestedIndex: number, retryOnChange = true): Promise<void> {
+  async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>): Promise<void> {
     const token = ++requestToken;
     const deck = deckId;
     const mode = order;
@@ -290,10 +329,15 @@
       back = false;
     }
     try {
-      const count = total ?? (await readPage(deck, mode, tags, 1, cache)).total;
+      // Shuffle needs the total before mapping its position; a one-card probe provides it cheaply.
+      const first = total === null
+        ? (prefetched ? await prefetched : null) ?? await readSingle(deck, mode, tags, mode === 'random' ? 0 : requestedIndex)
+        : null;
+      const count = total ?? first?.total ?? 0;
       if (token !== requestToken) return;
       total = count;
       if (count === 0) {
+        bootstrapOpen = false;
         clearWarmCard();
         card = null;
         cardShown = false;
@@ -306,7 +350,17 @@
       let index = Math.min(requestedIndex, count - 1);
       const offset = position(index, count, mode);
       if (offset === undefined) throw new Error('Missing roam position');
-      const result = await readPage(deck, mode, tags, Math.floor(offset / perPage) + 1, cache);
+      async function readAt(at: number): Promise<{ card: DeckPreviewCard | undefined; total: number }> {
+        if (first) {
+          const single = first.page === at + 1 ? first : await readSingle(deck, mode, tags, at);
+          if (single.page === at + 1) return { card: single.cards[0], total: single.total };
+          // Extremely large offsets can exceed the API's page-number cap for single-card pages.
+        }
+        const page = await readPage(deck, mode, tags, Math.floor(at / perPage) + 1, cache);
+        return { card: page.cards[at % perPage], total: page.total };
+      }
+
+      const result = await readAt(offset);
       if (token !== requestToken) return;
       // If a card was added or removed during navigation, the old positions no longer address the same deck.
       if (result.total !== count) {
@@ -315,17 +369,17 @@
         await show(index, false);
         return;
       }
-      let selected = result.cards[offset % perPage];
+      let selected = result.card;
       if (returnCard && selected?.card_id !== returnCard) {
         const { position: rank } = await apiClient.deckPreviewCardPosition(deck, returnCard, mode === 'custom' ? 'custom' : 'created', tags);
         if (token !== requestToken) return;
         if (rank !== null) {
           const resolved = rank - 1;
           const page = resolved >= 0 && resolved < count
-            ? await readPage(deck, mode, tags, Math.floor(resolved / perPage) + 1, cache)
+            ? await readAt(resolved)
             : null;
           if (token !== requestToken) return;
-          const match = page?.cards[resolved % perPage];
+          const match = page?.card;
           if (match?.card_id !== returnCard) {
             // Another edit can move the card between reading its rank and fetching that page.
             if (!retryOnChange) throw new Error('Roam return card changed again while loading');
@@ -347,6 +401,10 @@
         const next = pendingCard;
         frameFallback = setTimeout(() => revealPendingCard(next, false), 2000);
       } else {
+        if (bootstrapOpen) {
+          bootstrapCardId = selected.card_id;
+          bootstrapOpen = false;
+        }
         cardShown = preRendered;
         card = warmed ?? selected;
         back = false;
@@ -356,6 +414,7 @@
       writeAddress();
     } catch {
       if (token === requestToken) {
+        bootstrapOpen = false;
         clearWarmCard();
         card = null;
         cardShown = false;
@@ -544,53 +603,58 @@
       <EmptyState testId="roam-no-decks" icon={Layers} text={$t('roam.no_decks')} />
     {:else if !deckId}
       <EmptyState testId="roam-pick-deck" icon={Compass} text={$t('roam.select_deck')} />
-    {:else if card && face}
-      <div class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid="roam-card" aria-busy={cardLoading || !cardShown}>
-        <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
-          <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
-            {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
-          </h2>
-          {#if canEdit && card.edit_href}
-            <Button variant="outline" size="xs" disabled={cardLoading} testId="roam-edit" onclick={editCard}>
-              <Pencil class="size-3.5" aria-hidden="true" />
-              {$t('review.edit')}
-            </Button>
-          {/if}
-        </div>
+    {:else if !card}
+      <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
+    {/if}
+    {#if frameSlots.length}
+      <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown}>
+        {#if card}
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
+            <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
+              {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
+            </h2>
+            {#if canEdit && card.edit_href}
+              <Button variant="outline" size="xs" disabled={cardLoading} testId="roam-edit" onclick={editCard}>
+                <Pencil class="size-3.5" aria-hidden="true" />
+                {$t('review.edit')}
+              </Button>
+            {/if}
+          </div>
+        {/if}
         <div class="relative" inert={cardLoading}>
-          {#each (pendingCard ? [card, pendingCard] : warmCard ? [card, warmCard] : [card]) as framedCard (framedCard.card_id)}
-            {@const waiting = framedCard !== card}
+          {#each frameSlots as slot (slot.key)}
+            {@const framedCard = slot.card}
+            {@const waiting = !framedCard || framedCard !== card}
             {@const showingBack = !waiting && back}
-            {@const framedFace = showingBack ? framedCard.back : framedCard.front}
+            {@const framedFace = showingBack ? framedCard?.back : framedCard?.front}
             <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''} inert={waiting}
-              data-testid={framedCard === warmCard ? 'roam-warm-frame' : undefined}>
+              data-testid={framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
               <CardFrame
-                html={framedFace.html}
-                css={faceStyle(showingBack ? REVIEW_BACK_CSS : REVIEW_FRONT_CSS, framedFace.css)}
-                bodyClass={framedFace.body_class}
+                html={framedFace?.html ?? ''}
+                preloadOnly={!framedFace}
+                css={faceStyle(showingBack ? REVIEW_BACK_CSS : REVIEW_FRONT_CSS, framedFace?.css ?? '')}
+                bodyClass={framedFace?.body_class ?? ''}
                 side={showingBack ? 'answer' : 'question'}
-                mediaBase={framedFace.media_base}
-                autoplay={framedFace.autoplay ?? false}
-                avTags={framedFace.av_tags ?? []}
-                ordinal={framedCard.ordinal}
+                mediaBase={framedFace?.media_base ?? ''}
+                autoplay={framedFace?.autoplay ?? false}
+                avTags={framedFace?.av_tags ?? []}
+                ordinal={framedCard?.ordinal ?? 0}
                 title={$t(showingBack ? 'deck.preview.side.back' : 'deck.preview.side.front')}
                 focusAnswer={false}
                 roamShortcuts
                 onkey={onFrameKey}
-                onshown={() => frameShown(framedCard)}
+                onshown={() => { if (framedCard) frameShown(framedCard); }}
               />
             </div>
           {/each}
         </div>
-        {#if cardLoading || !cardShown}
+        {#if card && (cardLoading || !cardShown)}
           <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
             <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
             {$t('common.loading')}
           </div>
         {/if}
       </div>
-    {:else}
-      <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
     {/if}
   </div>
 

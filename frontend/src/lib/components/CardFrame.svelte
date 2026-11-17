@@ -36,6 +36,8 @@
      * shows plain text instead of a frame.
      */
     html: string;
+    /** Boot the sandbox without rendering a face until its data arrives. */
+    preloadOnly?: boolean;
     /** Card-face CSS; the frame document already carries the app stylesheet, so this holds the face typography only. */
     css: string;
     /** Class list written on the frame's `<body>`. */
@@ -77,6 +79,7 @@
 
   let {
     html,
+    preloadOnly = false,
     css,
     bodyClass,
     side,
@@ -105,7 +108,7 @@
   /** Sends the whole face again: `show` replaces the document's content, so a single changed prop is a new show. */
   function sendShow(): void {
     const win = iframe?.contentWindow;
-    if (!win || !ready) return;
+    if (!win || !ready || preloadOnly) return;
     showSeq += 1;
     shown = false;
     // The tag list usually comes from Svelte state, which is a proxy, and postMessage cannot clone a proxy
@@ -139,7 +142,7 @@
   // One show per face: the first after `ready`, and one after every prop change. The effect reads every prop that `show`
   // carries, so a change to any of them resends the face instead of leaving the frame with a stale one.
   $effect(() => {
-    void [html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, roamShortcuts, ready, iframe];
+    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, roamShortcuts, ready, iframe];
     sendShow();
   });
 

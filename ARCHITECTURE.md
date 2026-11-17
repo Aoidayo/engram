@@ -455,8 +455,10 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   cursor and random seed. Returning from the editor also carries the card ID. If the card
   moved, the preview's reader-only position endpoint resolves its new location. New cards
   join the end of a random session's original pool. Switching cards
-  resets the visible face. Once the current face is rendered, the client fetches the next
-  card page if needed and prepares at most one next face in its own sandbox. Pre-rendering
+  resets the visible face. The client boots an empty sandbox while requesting the first card.
+  On a deep link it requests that card in parallel with the deck picker data.
+  After that card is rendered, the client fetches the next batch if needed and prepares
+  at most one next face in its own sandbox. Pre-rendering
   skips cards that can run scripts or play media. The page never reads the study queue or submits ratings. Space flips
   the card and the arrow keys change cards. Owners and editors can open the editor with E or the
   toolbar button. Flipping a roaming card does not jump to the answer.

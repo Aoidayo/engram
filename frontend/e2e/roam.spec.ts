@@ -509,3 +509,70 @@ test('roaming prefetches the next page and shares the request when the reader ad
   expect(pageTwoRequests).toBe(1);
   await expect(page.getByTestId('roam-card-loading')).toBeHidden();
 });
+
+test('roaming starts the sandbox in parallel and shows one card before the background batch', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Fast start deck' });
+  expect(deck.status).toBe(201);
+  const { id } = deck.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: ['First face', 'Second face', 'Third face'].map((front) => ({
+      note_type: (type.json as { id: string }).id, fields: { front, back: 'Answer' },
+    })),
+  });
+  expect(notes.json).toMatchObject({ created: 3 });
+
+  let releaseDecks!: () => void;
+  let releaseFirst!: () => void;
+  let releaseBatch!: () => void;
+  const holdDecks = new Promise<void>((resolve) => { releaseDecks = resolve; });
+  const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const holdBatch = new Promise<void>((resolve) => { releaseBatch = resolve; });
+  let single = 0;
+  let batch = 0;
+  let frameRequests = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/card-frame/')) frameRequests++;
+  });
+  await page.route((url) => url.pathname === '/api/v1/decks', async (route) => {
+    await holdDecks;
+    await route.continue();
+  });
+  await page.route((url) => url.pathname === path + '/preview/cards', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('per_page') === '1') {
+      single++;
+      await holdFirst;
+    } else {
+      batch++;
+      await holdBatch;
+    }
+    await route.continue();
+  });
+
+  try {
+    await page.goto(`/roam?deck=${id}`, { waitUntil: 'commit' });
+    await expect.poll(() => single, { timeout: 4000 }).toBe(1);
+    await expect.poll(() => frameRequests).toBe(1);
+    expect(batch).toBe(0);
+    const bootFrame = await page.locator('iframe[data-card-frame]').elementHandle();
+    releaseDecks();
+    releaseFirst();
+    const face = page.frameLocator('iframe[data-card-frame]:visible').locator('#qa');
+    await expect(face).toHaveText('First face');
+    expect(await bootFrame!.evaluate((element) => element.isConnected)).toBe(true);
+    await expect.poll(() => batch).toBe(1);
+    await expect(face).toHaveText('First face');
+    releaseBatch();
+    const warm = page.getByTestId('roam-warm-frame').locator('iframe').contentFrame().locator('#qa');
+    await expect(warm).toHaveText('Second face');
+    await page.getByTestId('roam-next').click();
+    await expect(face).toHaveText('Second face');
+  } finally {
+    releaseDecks();
+    releaseFirst();
+    releaseBatch();
+  }
+});
