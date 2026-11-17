@@ -3,6 +3,7 @@
   import {
     House,
     CirclePlay,
+    Compass,
     ChartColumn,
     Layers,
     Image,
@@ -25,7 +26,7 @@
    * App main navigation (sidebar). On desktop it is persistent on the left and can collapse into an icon-only rail; on mobile it goes into a drawer,
    * with AppShell deciding where it goes; this component only provides the content.
    *
-   * Navigation items are grouped by purpose (study / content), and under the deck group the few decks with the most due cards are listed directly:
+   * Navigation items are grouped by purpose (study / content / roam), and under the deck group the few decks with the most due cards are listed directly:
    * switching decks takes a single click without going back to the deck list first.
    */
   interface Props {
@@ -41,16 +42,14 @@
   interface NavItem {
     href: string;
     label: string;
+    accessibleLabel?: string;
     icon: Component<{ class?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
-    /** The number on the right (due count); null hides it. */
-    count?: number | null;
     active: boolean;
   }
 
   const path = $derived($routeStore.path);
   const isAdmin = $derived($authStore.user?.role === 'admin');
   const decks = $derived($sidebarDecks.decks);
-  const totalDue = $derived($sidebarDecks.totalDue);
 
   // Current deck: /decks/:id and its subpages (settings, sharing, note editing) all count as this deck.
   const currentDeckId = $derived.by(() => {
@@ -60,8 +59,8 @@
   const currentDeckListed = $derived(currentDeckId !== null && decks.some((d) => d.id === currentDeckId));
 
   const studyItems = $derived<NavItem[]>([
-    { href: '/', label: $t('nav.today'), icon: House, active: path === '/' },
-    { href: '/review', label: $t('nav.review'), icon: CirclePlay, count: totalDue, active: path.startsWith('/review') },
+    { href: '/study/today', label: $t('nav.today'), accessibleLabel: $t('home.title'), icon: House, active: path === '/study/today' },
+    { href: '/review', label: $t('nav.review'), icon: CirclePlay, active: path.startsWith('/review') },
     { href: '/stats', label: $t('nav.stats'), icon: ChartColumn, active: path.startsWith('/stats') },
   ]);
 
@@ -77,6 +76,11 @@
     { href: '/media', label: $t('nav.media'), icon: Image, active: path.startsWith('/media') },
     { href: '/import', label: $t('sidebar.import'), icon: Upload, active: path.startsWith('/import') },
     { href: '/presets', label: $t('nav.presets'), icon: SlidersHorizontal, active: path.startsWith('/presets') },
+  ]);
+
+  const roamItems = $derived<NavItem[]>([
+    { href: '/', label: $t('nav.today'), accessibleLabel: $t('roam.today_title'), icon: House, active: path === '/' },
+    { href: '/roam', label: $t('nav.roam'), icon: Compass, active: path === '/roam' },
   ]);
 
   // The admin entry is only for admins (consistent with the server's admin authorization rule), so normal users do not walk into a 403.
@@ -99,18 +103,11 @@
     href={item.href}
     class={itemClass(item.active)}
     aria-current={item.active ? 'page' : undefined}
-    title={collapsed ? item.label : undefined}
+    aria-label={item.accessibleLabel}
+    title={collapsed ? (item.accessibleLabel ?? item.label) : undefined}
   >
     <item.icon class="size-4 shrink-0" aria-hidden="true" />
     <span class={collapsed ? 'sr-only' : 'truncate'}>{item.label}</span>
-    {#if item.count != null && item.count > 0}
-      {#if collapsed}
-        <span class="sr-only">{$t('sidebar.due_count', { count: item.count })}</span>
-      {:else}
-        <span class="ml-auto text-xs font-medium tabular-nums text-destructive-foreground" aria-hidden="true">{item.count}</span>
-        <span class="sr-only">{$t('sidebar.due_count', { count: item.count })}</span>
-      {/if}
-    {/if}
   </a>
 {/snippet}
 
@@ -149,10 +146,19 @@
     {/if}
   </div>
 
-  {@render groupLabel($t('sidebar.group.study'))}
-  {#each studyItems as item (item.href)}
-    {@render navLink(item)}
-  {/each}
+  <section aria-label={$t('nav.roam')} class="flex w-full flex-col gap-0.5" data-testid="sidebar-roam">
+    {@render groupLabel($t('nav.roam'))}
+    {#each roamItems as item (item.href)}
+      {@render navLink(item)}
+    {/each}
+  </section>
+
+  <section aria-label={$t('sidebar.group.study')} class="flex w-full flex-col gap-0.5" data-testid="sidebar-study">
+    {@render groupLabel($t('sidebar.group.study'))}
+    {#each studyItems as item (item.href)}
+      {@render navLink(item)}
+    {/each}
+  </section>
 
   {@render groupLabel($t('sidebar.group.library'))}
   {@render navLink(decksItem)}

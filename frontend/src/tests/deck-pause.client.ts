@@ -9,7 +9,7 @@ import { routeStore, matchRoute } from '../lib/router';
 import { setLocale } from '../lib/i18n';
 
 /**
- * Deck pause: the deck list keeps a paused deck with a badge and a toggle, the deck detail header offers the same toggle
+ * Deck pause: the deck list keeps a paused deck with a badge and a toggle, the deck detail study menu offers the same toggle
  * with a hint, and the home deck list leaves paused decks out.
  */
 describe('deck pause', () => {
@@ -43,7 +43,7 @@ describe('deck pause', () => {
   }
 
   function el(testId: string): HTMLElement | null {
-    return target.querySelector(`[data-testid="${testId}"]`);
+    return document.body.querySelector(`[data-testid="${testId}"]`);
   }
 
   function mountTarget(): void {
@@ -70,6 +70,11 @@ describe('deck pause', () => {
       target,
       props: { initialDeck: initial, initialNotes: [], initialTotal: 0, initialLoading: false },
     });
+    await flush();
+  }
+
+  async function openStudyMenu(): Promise<void> {
+    el('deck-study-menu')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await flush();
   }
 
@@ -110,20 +115,24 @@ describe('deck pause', () => {
     expect(el('deck-pause-btn-d1')?.hasAttribute('disabled')).toBe(false);
   });
 
-  it('resumes a paused deck from the deck detail header and drops the hint', async () => {
+  it('resumes a paused deck from the study menu and drops the hint', async () => {
     const setPaused = vi.spyOn(apiClient, 'setDeckPaused').mockResolvedValue({ deck_id: 'd1', paused: false });
     await mountDetail(deck('d1', 'Alpha', true));
     expect(el('deck-paused-hint')).not.toBeNull();
+    expect(el('deck-pause-toggle')).toBeNull();
+    await openStudyMenu();
     expect(el('deck-pause-toggle')?.textContent?.trim()).toBe('恢复');
     el('deck-pause-toggle')!.click();
     await flush();
     expect(setPaused).toHaveBeenCalledWith('d1', false);
     expect(el('deck-paused-hint')).toBeNull();
+    await openStudyMenu();
     expect(el('deck-pause-toggle')?.textContent?.trim()).toBe('暂停');
   });
 
   it('offers the toggle to a reader of a shared deck', async () => {
     await mountDetail({ ...deck('d1', 'Alpha'), role: 'reader' });
+    await openStudyMenu();
     expect(el('deck-pause-toggle')).not.toBeNull();
     expect(el('deck-paused-hint')).toBeNull();
   });

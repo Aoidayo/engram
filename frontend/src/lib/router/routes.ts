@@ -12,6 +12,8 @@ import TOTPLoginView from '../views/TOTPLoginView.svelte';
 import RegisterView from '../views/RegisterView.svelte';
 import SetupView from '../views/SetupView.svelte';
 import ReviewView from '../views/ReviewView.svelte';
+import RoamView from '../views/RoamView.svelte';
+import RoamTodayView from '../views/RoamTodayView.svelte';
 import NoteEditView from '../views/NoteEditView.svelte';
 import ImportView from '../views/ImportView.svelte';
 import DeckSharingView from '../views/DeckSharingView.svelte';
@@ -51,7 +53,12 @@ export const routes: RouteDefinition[] = [
   },
   {
     path: '/',
-    name: 'home',
+    name: 'roam-today',
+    component: RoamTodayView as unknown as RouteDefinition['component'],
+  },
+  {
+    path: '/study/today',
+    name: 'study-today',
     component: HomeView as unknown as RouteDefinition['component'],
   },
   {
@@ -134,6 +141,11 @@ export const routes: RouteDefinition[] = [
     path: '/review',
     name: 'review',
     component: ReviewView as unknown as RouteDefinition['component'],
+  },
+  {
+    path: '/roam',
+    name: 'roam',
+    component: RoamView as unknown as RouteDefinition['component'],
   },
   {
     path: '/stats',

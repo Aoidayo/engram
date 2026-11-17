@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { get } from 'svelte/store';
+  import { flip } from 'svelte/animate';
   import { navigate, replaceAddress, routeStore } from '../router';
   import { withReturn } from '../return-to';
+  import { moveNoteInList, type NotePlacement } from '../note-order';
   import { t } from '../i18n';
   import { fieldText, formatIsoDay, htmlToText } from '../format';
   import { timeZoneStore } from '../auth';
@@ -12,19 +14,21 @@
   import DeckSettingsView from './DeckSettingsView.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
   import Checkbox from '../components/ui/Checkbox.svelte';
+  import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
   import Button from '../components/ui/Button.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Page from '../components/ui/Page.svelte';
   import PageHeader from '../components/ui/PageHeader.svelte';
   import SelectionBar from '../components/ui/SelectionBar.svelte';
-  import { listClasses, menuClasses, selectionBarButton } from '../components/ui/variants';
+  import { cn } from '../components/ui/utils';
+  import { buttonVariants, listClasses, menuClasses, selectionBarButton } from '../components/ui/variants';
   import { toast } from '../components/ui/toast';
   import InlineEdit from '../components/InlineEdit.svelte';
   import ColumnResizeHandle from '../components/ui/ColumnResizeHandle.svelte';
   import PackageExportOptions from '../components/PackageExportOptions.svelte';
   import { DropdownMenu } from 'bits-ui';
-  import { ChevronLeft, ChevronRight, CirclePause, CirclePlay, Copy, Download, Eye, FileText, MoreHorizontal, Pause, Pencil, Play, Plus, RefreshCw, Search, SearchX, Tags, Trash2, X } from '@lucide/svelte';
+  import { ChevronDown, ChevronLeft, ChevronRight, CirclePause, CirclePlay, Compass, Copy, Download, Eye, FileText, GripVertical, MoreHorizontal, Pause, Pencil, Play, Plus, RefreshCw, Search, SearchX, Tags, Trash2, X } from '@lucide/svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
 
   interface Props {
@@ -135,6 +139,12 @@
   // once on mount; afterwards the page writes them back after every load.
   const initialQuery = get(routeStore).query;
   const initialPage = Math.max(1, Number.parseInt(initialQuery.page ?? '', 10) || 1);
+  let sort = $state<'created' | 'custom'>(initialQuery.sort === 'created' ? 'created' : 'custom');
+  let reducedMotion = $state(false);
+  let movingNote = $state(false);
+  let draggingNote = $state<string | null>(null);
+  let dropMarker = $state<{ id: string; placement: NotePlacement } | null>(null);
+  let destroyed = false;
   let queryInput = $state(initialQuery.q ?? '');
   let tagInput = $state(initialQuery.tag ?? '');
   // The filters of the list on screen. The inputs can run ahead of it while the debounce is pending, and an
@@ -145,25 +155,38 @@
   // response that lands after a newer load has started is dropped instead of overwriting that newer list.
   let listGeneration = 0;
 
-  // Study by tag: tags are only selectable within this deck (a same-named tag in another deck is not the same category); multiple selections take the union.
+  const studyMenuTriggerClass = cn(
+    buttonVariants({ variant: 'primary', size: 'lg' }),
+    'group rounded-l-none border-l border-primary-foreground/25 px-2.5 data-[state=open]:bg-primary/80',
+  );
+  const studyMenuItemClass = cn(menuClasses.item, 'hover:bg-menu-highlight data-[highlighted]:bg-menu-highlight');
+  const maxRoamTags = 50;
+  let tagMode = $state<'review' | 'roam'>('review');
+  const tagTestId = $derived(`deck-tag-${tagMode}`);
+  const tagStartLabel = $derived($t(tagMode === 'roam' ? 'roam.start' : 'home.start_review'));
+  const TagStartIcon = $derived(tagMode === 'roam' ? Compass : Play);
+
+  // Both entry points share the current deck's tag choices and take the union.
   let tagReviewOpen = $state(false);
   let tagReviewLoading = $state(false);
   let tagReviewError = $state(false);
   let deckTags = $state<DeckTag[]>([]);
   let tagReviewChecked = $state<string[]>([]);
 
-  // The review page takes its queue from the deck / tag params in the address; joining in tag list order means the same set of checkboxes always produces the same address.
+  // Use the displayed tag order so the same selection always produces the same address.
   const tagReviewHref = $derived.by(() => {
     const params = new URLSearchParams();
-    params.append('deck', deckId);
+    params.set('deck', deckId);
+    if (tagMode === 'roam' && sort === 'created') params.set('order', 'created');
     for (const item of deckTags) {
       if (tagReviewChecked.includes(item.tag)) params.append('tag', item.tag);
     }
-    return params.has('tag') ? `/review?${params.toString()}` : '';
+    return params.has('tag') ? `/${tagMode}?${params}` : '';
   });
 
   // Refetched on every open: the note's tags may just have been bulk-edited on this page.
-  async function openTagReview(): Promise<void> {
+  async function openTagPicker(mode: 'review' | 'roam'): Promise<void> {
+    tagMode = mode;
     tagReviewOpen = true;
     tagReviewLoading = true;
     tagReviewError = false;
@@ -198,6 +221,7 @@
     if (appliedFilters.q) params.set('q', appliedFilters.q);
     if (appliedFilters.tag) params.set('tag', appliedFilters.tag);
     if (page > 1) params.set('page', String(page));
+    if (sort === 'created') params.set('sort', 'created');
     const search = params.toString();
     return `${$routeStore.path}${search ? `?${search}` : ''}`;
   });
@@ -214,6 +238,12 @@
   // but cannot create/edit/delete cards or run bulk tag actions (the server rejects those writes anyway).
   // While deck is not loaded yet (role unknown) it renders as editable first, avoiding a needless gap in the page title area.
   const canEditContent = $derived(deck?.role !== 'reader');
+  // Do not let a move target a gap hidden by a search or a pending filter request.
+  const orderEditable = $derived(sort === 'custom' && canEditContent && !hasFilter && !appliedFilters.q && !appliedFilters.tag);
+  const sortOptions = $derived([
+    { value: 'created', label: $t('notes.order.created') },
+    { value: 'custom', label: $t('notes.order.custom') },
+  ]);
   // Only the owner can change the name and description (the same criterion on the server); other members only see the text.
   const isOwner = $derived(deck?.role === 'owner');
   const descriptionValue = $derived(deck?.description ?? '');
@@ -271,12 +301,142 @@
     }
   }
 
+  function changeListOrder(value: string): void {
+    const next = value === 'created' ? 'created' : 'custom';
+    if (next === sort || movingNote) return;
+    sort = next;
+    void loadData(1);
+  }
+
+  function resetDrag(): void {
+    draggingNote = null;
+    dropMarker = null;
+  }
+
+  function startDrag(event: DragEvent, noteId: string): void {
+    if (!orderEditable || movingNote || bulkBusy || notes.length < 2 || !event.dataTransfer) {
+      event.preventDefault();
+      return;
+    }
+    const handle = event.currentTarget as HTMLElement;
+    const row = handle.closest<HTMLElement>('[data-note-id]');
+    if (row) {
+      const bounds = row.getBoundingClientRect();
+      event.dataTransfer.setDragImage(row, event.clientX - bounds.left, event.clientY - bounds.top);
+    }
+    event.dataTransfer.effectAllowed = 'move';
+    // A plain-text payload would be inserted by the browser if dropped into a filter.
+    event.dataTransfer.setData('application/x-engram-note', noteId);
+    draggingNote = noteId;
+  }
+
+  function placementAt(event: DragEvent): NotePlacement {
+    const row = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    return event.clientY < row.top + row.height / 2 ? 'before' : 'after';
+  }
+
+  function dragOver(event: DragEvent, targetId: string): void {
+    if (!orderEditable || movingNote || bulkBusy || !draggingNote) return;
+    const placement = placementAt(event);
+    if (!moveNoteInList(notes, draggingNote, targetId, placement)) {
+      dropMarker = null;
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (dropMarker?.id !== targetId || dropMarker.placement !== placement) {
+      dropMarker = { id: targetId, placement };
+    }
+  }
+
+  function dragLeave(event: DragEvent, targetId: string): void {
+    if (dropMarker?.id !== targetId) return;
+    const row = event.currentTarget as HTMLElement;
+    if (!(event.relatedTarget instanceof Node && row.contains(event.relatedTarget))) dropMarker = null;
+  }
+
+  function dropNote(event: DragEvent, targetId: string): void {
+    if (!orderEditable || movingNote || bulkBusy || !draggingNote) return;
+    event.preventDefault();
+    const noteId = draggingNote;
+    resetDrag();
+    void moveOrderedNote(noteId, targetId, placementAt(event), false);
+  }
+
+  function keyboardMove(event: KeyboardEvent, noteId: string): void {
+    if (!orderEditable || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+    event.preventDefault();
+    if (movingNote || bulkBusy) return;
+    const up = event.key === 'ArrowUp';
+    const neighbour = notes[notes.findIndex((note) => note.id === noteId) + (up ? -1 : 1)];
+    if (neighbour) void moveOrderedNote(noteId, neighbour.id, up ? 'before' : 'after', true);
+  }
+
+  async function moveOrderedNote(noteId: string, targetId: string, placement: NotePlacement, refocus: boolean): Promise<void> {
+    if (!orderEditable || movingNote || bulkBusy) return;
+    const previous = notes;
+    const next = moveNoteInList(previous, noteId, targetId, placement);
+    if (!next) return;
+
+    const requestDeck = deckId;
+    const requestPage = page;
+    const generation = listGeneration;
+    function isCurrentList(): boolean {
+      return !destroyed && deckId === requestDeck && generation === listGeneration;
+    }
+
+    function restoreHandleFocus(): void {
+      if (refocus && isCurrentList() && document.activeElement === document.body) {
+        document.getElementById(`note-order-handle-${noteId}`)?.focus();
+      }
+    }
+
+    // A filter typed and cleared before debounce should not reload the unfiltered list mid-move.
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    notes = next;
+    movingNote = true;
+    if (refocus) void tick().then(restoreHandleFocus);
+    try {
+      await apiClient.moveDeckNote(requestDeck, noteId, targetId, placement);
+      if (isCurrentList()) {
+        // Reconcile concurrent edits without unmounting the list or losing its selection and focus.
+        try {
+          const rowsAtRefresh = notes;
+          const res = await apiClient.getDeckNotes(requestDeck, { page: requestPage, per_page: perPage, sort: 'custom' });
+          if (isCurrentList() && notes === rowsAtRefresh) {
+            notes = res.notes;
+            total = res.total;
+          }
+        } catch {
+          // The move was already saved, so keep the local order if the optional refresh fails.
+        }
+      }
+    } catch {
+      if (isCurrentList()) {
+        // Revert positions only. A concurrent pause or deletion may have updated the rows.
+        const positions = new Map(previous.map(({ id }, index) => [id, index]));
+        notes = [...notes].sort((a, b) => (positions.get(a.id) ?? previous.length) - (positions.get(b.id) ?? previous.length));
+        toast.error($t('notes.order.failed'));
+      }
+    } finally {
+      movingNote = false;
+      if (refocus) {
+        await tick();
+        restoreHandleFocus();
+      }
+    }
+  }
+
   /**
    * Load the deck's card data and the deck metadata
    */
   async function loadData(targetPage = 1): Promise<void> {
     if (!deckId) return;
     const generation = ++listGeneration;
+    resetDrag();
     loading = true;
     error = null;
     page = targetPage;
@@ -298,6 +458,7 @@
         per_page: perPage,
         q: filters.q || undefined,
         tag: filters.tag || undefined,
+        ...(sort === 'custom' ? { sort: 'custom' as const } : {}),
       });
       if (generation !== listGeneration) return;
 
@@ -404,7 +565,7 @@
   }
 
   async function runBulk(action: 'delete' | 'add_tags' | 'remove_tags' | 'set_tags'): Promise<void> {
-    if (bulkBusy || selectedIds.length === 0) return;
+    if (bulkBusy || movingNote || selectedIds.length === 0) return;
     const tags = action === 'delete' ? [] : parseTags(bulkTagInput);
     if (action !== 'delete' && tags.length === 0) {
       bulkError = 'notes.bulk_failed';
@@ -536,6 +697,7 @@
   }
 
   onMount(() => {
+    reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (initialLoading) loadData(initialPage);
     void loadProgress();
     void loadFieldOrder();
@@ -543,6 +705,8 @@
   });
 
   onDestroy(() => {
+    destroyed = true;
+    listGeneration++;
     if (debounceTimer) clearTimeout(debounceTimer);
   });
 </script>
@@ -618,7 +782,7 @@
       <Button
         variant="outline"
         size="lg"
-        href={`/decks/${encodeURIComponent(deckId)}/preview`}
+        href={`/decks/${encodeURIComponent(deckId)}/preview${sort === 'custom' ? '?sort=custom' : ''}`}
         testId="deck-preview-open"
         label={$t('deck.preview.open')}
       >
@@ -631,27 +795,81 @@
           <span>{$t('notes.create')}</span>
         </Button>
       {/if}
-      <Button variant="outline" size="lg" onclick={() => void openTagReview()} testId="deck-tag-review-open">
-        <Tags class="size-4" aria-hidden="true" />
-        <span>{$t('deck.tag_review.open')}</span>
-      </Button>
-      {#if deck}
-        <Button
-          variant="outline"
-          size="lg"
-          onclick={() => void togglePaused()}
-          loading={pausing}
-          title={$t(deck.paused ? 'decks.resume.action' : 'decks.pause.action')}
-          testId="deck-pause-toggle"
-        >
-          {#if deck.paused}<CirclePlay class="size-4" aria-hidden="true" />{:else}<CirclePause class="size-4" aria-hidden="true" />{/if}
-          <span>{$t(deck.paused ? 'deck.resume.short' : 'deck.pause.short')}</span>
-        </Button>
-      {/if}
-      <Button variant="primary" size="lg" href="/review?deck={encodeURIComponent(deckId)}" testId="deck-start-review">
-        <Play class="size-4" aria-hidden="true" />
-        <span>{$t('home.start_review')}</span>
-      </Button>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex items-stretch">
+          <Button variant="primary" size="lg" class="rounded-r-none" href="/review?deck={encodeURIComponent(deckId)}" testId="deck-start-review">
+            <Play class="size-4" aria-hidden="true" />
+            <span>{$t('home.start_review')}</span>
+          </Button>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger
+              class={studyMenuTriggerClass}
+              aria-label={$t('deck.study.more_actions')}
+              data-testid="deck-study-menu"
+            >
+              <ChevronDown class="size-4 transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                class={menuClasses.content}
+                align="end"
+                sideOffset={4}
+                onCloseAutoFocus={(event) => { if (tagReviewOpen) event.preventDefault(); }}
+              >
+                <DropdownMenu.Item class={studyMenuItemClass} onSelect={() => void openTagPicker('review')} data-testid="deck-tag-review-open">
+                  <Tags aria-hidden="true" />
+                  {$t('deck.tag_review.open')}
+                </DropdownMenu.Item>
+                {#if deck}
+                  <DropdownMenu.Item
+                    class={studyMenuItemClass}
+                    onSelect={() => void togglePaused()}
+                    disabled={pausing}
+                    data-testid="deck-pause-toggle"
+                  >
+                    {#if deck.paused}<CirclePlay aria-hidden="true" />{:else}<CirclePause aria-hidden="true" />{/if}
+                    {$t(deck.paused ? 'deck.resume.short' : 'deck.pause.short')}
+                  </DropdownMenu.Item>
+                {/if}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+        <div class="inline-flex items-stretch">
+          <Button
+            variant="primary"
+            size="lg"
+            class="rounded-r-none"
+            href={`/roam?deck=${encodeURIComponent(deckId)}${sort === 'created' ? '&order=created' : ''}`}
+            testId="deck-roam-open"
+          >
+            <Compass class="size-4" aria-hidden="true" />
+            <span>{$t('roam.start')}</span>
+          </Button>
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger
+              class={studyMenuTriggerClass}
+              aria-label={$t('deck.roam.more_actions')}
+              data-testid="deck-roam-menu"
+            >
+              <ChevronDown class="size-4 transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                class={menuClasses.content}
+                align="end"
+                sideOffset={4}
+                onCloseAutoFocus={(event) => { if (tagReviewOpen) event.preventDefault(); }}
+              >
+                <DropdownMenu.Item class={studyMenuItemClass} onSelect={() => void openTagPicker('roam')} data-testid="deck-tag-roam-open">
+                  <Tags aria-hidden="true" />
+                  {$t('deck.tag_roam.open')}
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      </div>
       {#if isOwner}
         <Button
           variant="ghost"
@@ -708,6 +926,7 @@
         <input
           type="search"
           data-testid="filter-query-input"
+          disabled={movingNote}
           aria-label={$t('notes.search_placeholder')}
           placeholder={$t('notes.search_placeholder')}
           bind:value={queryInput}
@@ -718,11 +937,22 @@
       <input
         type="text"
         data-testid="filter-tag-input"
+        disabled={movingNote}
         aria-label={$t('notes.tag_placeholder')}
         placeholder={$t('notes.tag_placeholder')}
         bind:value={tagInput}
         oninput={scheduleFilterReload}
         class="field-input w-full text-sm sm:w-36"
+      />
+      <Select
+        testId="notes-sort"
+        value={sort}
+        options={sortOptions}
+        ariaLabel={$t('notes.order.label')}
+        class="w-full sm:w-40"
+        allowDeselect={false}
+        disabled={loading || movingNote}
+        onValueChange={changeListOrder}
       />
       {#if hasFilter}
         <Button variant="ghost" size="lg" testId="filter-reset-btn" onclick={handleFilterReset}>
@@ -770,8 +1000,16 @@
     {:else}
       <!-- The column template lives in two custom properties, one per breakpoint, because the fixed columns' widths are
            user state: below md only content and actions show; from md on, the resizable columns sit between them. -->
-      {@const lead = canEditContent ? '1.25rem ' : ''}
+      {@const showOrderHandles = orderEditable && notes.length > 1}
+      {@const lead = showOrderHandles ? '1.75rem 1.25rem ' : canEditContent ? '1.25rem ' : ''}
       {@const cols = 'grid-cols-[var(--notes-cols-sm)] md:grid-cols-[var(--notes-cols)]'}
+      {#if showOrderHandles}
+        <p class="-mt-1 mb-2.5 flex min-h-6 items-center gap-1.5 text-xs text-muted-foreground"
+          role="status" data-testid="notes-order-status">
+          <GripVertical class="size-3.5 shrink-0" aria-hidden="true" />
+          {movingNote ? $t('notes.order.saving') : $t('notes.order.hint')}
+        </p>
+      {/if}
       <div
         data-testid="notes-list"
         class={listClasses.root}
@@ -779,6 +1017,7 @@
         style:--notes-cols={`${lead}minmax(0,1fr) ${showRefColumn ? `${columnWidths.ref}px ` : ''}${columnWidths.tags}px ${columnWidths.created}px 4.5rem`}
       >
         <div class="grid {cols} h-9 items-center gap-x-3 border-b border-border bg-surface px-4 text-xs font-medium text-muted-foreground">
+          {#if showOrderHandles}<span></span>{/if}
           {#if canEditContent}
             <Checkbox
               testId="bulk-select-all"
@@ -800,8 +1039,39 @@
           {@const summary = noteSummary(note)}
           <div
             data-testid={`note-card-${note.id}`}
-            class="group relative grid {cols} min-h-14 items-center gap-x-3 border-b border-border px-4 py-2 transition-colors last:border-b-0 hover:bg-muted/50 has-[[data-state=checked]]:bg-brand-soft/60"
+            data-note-id={note.id}
+            data-order-source={draggingNote === note.id ? 'true' : undefined}
+            data-order-target={dropMarker?.id === note.id ? dropMarker.placement : undefined}
+            role="group"
+            animate:flip={{ duration: reducedMotion ? 0 : 180 }}
+            ondragover={(event) => dragOver(event, note.id)}
+            ondragleave={(event) => dragLeave(event, note.id)}
+            ondrop={(event) => dropNote(event, note.id)}
+            class="group relative grid {cols} min-h-14 items-center gap-x-3 border-b border-border px-4 py-2 transition-colors last:border-b-0 hover:bg-muted/50 has-[[data-state=checked]]:bg-brand-soft/60 data-[order-source=true]:opacity-45 data-[order-target]:bg-brand-soft/65"
           >
+            {#if showOrderHandles}
+              <button
+                id={`note-order-handle-${note.id}`}
+                data-testid="note-order-handle"
+                type="button"
+                draggable={!movingNote && !bulkBusy}
+                aria-disabled={movingNote || bulkBusy}
+                aria-label={$t('notes.order.handle', { name: summary.primary })}
+                title={$t('notes.order.hint')}
+                class="{listClasses.rowAction} inline-flex size-7 cursor-grab items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing aria-disabled:cursor-wait"
+                ondragstart={(event) => startDrag(event, note.id)}
+                ondragend={resetDrag}
+                onkeydown={(event) => keyboardMove(event, note.id)}
+              >
+                <GripVertical class="size-4" aria-hidden="true" />
+              </button>
+              {#if dropMarker?.id === note.id}
+                <span aria-hidden="true" class="pointer-events-none absolute inset-x-3 z-20 flex h-0.5 items-center justify-between rounded-full bg-primary {dropMarker.placement === 'before' ? 'top-0' : 'bottom-0'}">
+                  <span class="size-1.5 rounded-full bg-primary"></span>
+                  <span class="size-1.5 rounded-full bg-primary"></span>
+                </span>
+              {/if}
+            {/if}
             {#if canEditContent}
               <Checkbox
                 class={listClasses.rowAction}
@@ -907,11 +1177,11 @@
         {#if totalPages > 1}
           <div data-testid="notes-pagination" class="flex items-center gap-2">
             <span data-testid="notes-page-info" class="tabular-nums">{$t('notes.page_info', { page, totalPages })}</span>
-            <Button testId="notes-prev-page" type="button" disabled={page <= 1} onclick={handlePrevPage} variant="outline" size="sm">
+            <Button testId="notes-prev-page" type="button" disabled={movingNote || page <= 1} onclick={handlePrevPage} variant="outline" size="sm">
               <ChevronLeft class="size-4" aria-hidden="true" />
               <span>{$t('notes.prev_page')}</span>
             </Button>
-            <Button testId="notes-next-page" type="button" disabled={page >= totalPages} onclick={handleNextPage} variant="outline" size="sm">
+            <Button testId="notes-next-page" type="button" disabled={movingNote || page >= totalPages} onclick={handleNextPage} variant="outline" size="sm">
               <span>{$t('notes.next_page')}</span>
               <ChevronRight class="size-4" aria-hidden="true" />
             </Button>
@@ -926,7 +1196,7 @@
       onClear={() => (selectedIds = [])}
       testId="notes-bulk-toolbar"
     >
-      <button type="button" class={selectionBarButton} disabled={bulkBusy} onclick={() => { bulkError = ''; bulkTagsOpen = true; }} data-testid="bulk-tags-open">
+      <button type="button" class={selectionBarButton} disabled={bulkBusy || movingNote} onclick={() => { bulkError = ''; bulkTagsOpen = true; }} data-testid="bulk-tags-open">
         <Tags aria-hidden="true" />
         {$t('notes.bulk_tags')}
       </button>
@@ -934,7 +1204,7 @@
         type="button"
         class={selectionBarButton}
         data-testid="bulk-delete"
-        disabled={bulkBusy}
+        disabled={bulkBusy || movingNote}
         onclick={() => { bulkError = ''; confirmingBulkDelete = true; }}
       >
         <Trash2 aria-hidden="true" />
@@ -944,46 +1214,51 @@
   </div>
 </Page>
 
-<!-- Study by tag -->
+<!-- Tag picker for study and roaming -->
 <Dialog
   bind:open={tagReviewOpen}
-  title={$t('deck.tag_review.title')}
-  description={$t('deck.tag_review.description')}
-  testId="deck-tag-review-dialog"
+  title={$t(tagMode === 'roam' ? 'deck.tag_roam.open' : 'deck.tag_review.title')}
+  description={$t(tagMode === 'roam' ? 'deck.tag_roam.description' : 'deck.tag_review.description')}
+  testId={`${tagTestId}-dialog`}
 >
   {#if tagReviewLoading}
-    <Skeleton testId="deck-tag-review-loading" label={$t('common.loading')} lines={3} />
+    <Skeleton testId={`${tagTestId}-loading`} label={$t('common.loading')} lines={3} />
   {:else if tagReviewError}
-    <p role="alert" class="text-sm text-destructive-foreground" data-testid="deck-tag-review-error">{$t('deck.tag_review.load_failed')}</p>
+    <p role="alert" class="text-sm text-destructive-foreground" data-testid={`${tagTestId}-error`}>{$t('deck.tag_review.load_failed')}</p>
   {:else if deckTags.length === 0}
-    <p class="text-sm text-muted-foreground" data-testid="deck-tag-review-empty">{$t('deck.tag_review.empty')}</p>
+    <p class="text-sm text-muted-foreground" data-testid={`${tagTestId}-empty`}>{$t('deck.tag_review.empty')}</p>
   {:else}
-    <div class="max-h-72 space-y-2 overflow-y-auto text-sm text-foreground" data-testid="deck-tag-review-list">
+    <div class="max-h-72 space-y-2 overflow-y-auto text-sm text-foreground" data-testid={`${tagTestId}-list`}>
       {#each deckTags as item (item.tag)}
         <label class="flex items-center gap-2 cursor-pointer">
           <Checkbox
             checked={tagReviewChecked.includes(item.tag)}
             label={item.tag}
+            disabled={tagMode === 'roam' && tagReviewChecked.length >= maxRoamTags && !tagReviewChecked.includes(item.tag)}
             onCheckedChange={(on) => (tagReviewChecked = on ? [...tagReviewChecked, item.tag] : tagReviewChecked.filter((x) => x !== item.tag))}
           />
           <span class="min-w-0 flex-1 truncate">{item.tag}</span>
-          <span class="shrink-0 text-xs text-muted-foreground">{$t('deck.tag_review.notes', { count: item.notes })}</span>
+          <span class="shrink-0 text-xs text-muted-foreground">{$t(tagMode === 'roam' ? 'deck.tag_roam.notes' : 'deck.tag_review.notes', { count: item.notes })}</span>
         </label>
       {/each}
     </div>
   {/if}
-  <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_review.limit_hint')}</p>
+  {#if tagMode === 'review'}
+    <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_review.limit_hint')}</p>
+  {:else if tagReviewChecked.length >= maxRoamTags}
+    <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_roam.limit', { count: maxRoamTags })}</p>
+  {/if}
   <div class="mt-5 flex flex-wrap items-center justify-end gap-2">
     <Button type="button" variant="outline" size="lg" onclick={() => (tagReviewOpen = false)}>{$t('common.cancel')}</Button>
     {#if tagReviewHref}
-      <Button variant="primary" size="lg" href={tagReviewHref} testId="deck-tag-review-start">
-        <Play class="size-4" aria-hidden="true" />
-        <span>{$t('home.start_review')}</span>
+      <Button variant="primary" size="lg" href={tagReviewHref} testId={`${tagTestId}-start`}>
+        <TagStartIcon class="size-4" aria-hidden="true" />
+        <span>{tagStartLabel}</span>
       </Button>
     {:else}
-      <Button type="button" variant="primary" size="lg" disabled testId="deck-tag-review-start">
-        <Play class="size-4" aria-hidden="true" />
-        <span>{$t('home.start_review')}</span>
+      <Button type="button" variant="primary" size="lg" disabled testId={`${tagTestId}-start`}>
+        <TagStartIcon class="size-4" aria-hidden="true" />
+        <span>{tagStartLabel}</span>
       </Button>
     {/if}
   </div>
@@ -1011,9 +1286,9 @@
     <p role="alert" data-testid="notes-bulk-error" class="mt-3 text-sm text-destructive-foreground">{$t(bulkError)}</p>
   {/if}
   <div class="mt-5 flex flex-wrap items-center justify-end gap-2">
-    <Button type="button" testId="bulk-remove-tags" loading={bulkPending === 'remove_tags'} disabled={bulkBusy} onclick={() => runBulk('remove_tags')} variant="outline" size="lg">{$t('notes.bulk_remove_tags')}</Button>
-    <Button type="button" testId="bulk-set-tags" loading={bulkPending === 'set_tags'} disabled={bulkBusy} onclick={() => runBulk('set_tags')} variant="outline" size="lg">{$t('notes.bulk_set_tags')}</Button>
-    <Button type="button" testId="bulk-add-tags" loading={bulkPending === 'add_tags'} disabled={bulkBusy} onclick={() => runBulk('add_tags')} variant="primary" size="lg">
+    <Button type="button" testId="bulk-remove-tags" loading={bulkPending === 'remove_tags'} disabled={bulkBusy || movingNote} onclick={() => runBulk('remove_tags')} variant="outline" size="lg">{$t('notes.bulk_remove_tags')}</Button>
+    <Button type="button" testId="bulk-set-tags" loading={bulkPending === 'set_tags'} disabled={bulkBusy || movingNote} onclick={() => runBulk('set_tags')} variant="outline" size="lg">{$t('notes.bulk_set_tags')}</Button>
+    <Button type="button" testId="bulk-add-tags" loading={bulkPending === 'add_tags'} disabled={bulkBusy || movingNote} onclick={() => runBulk('add_tags')} variant="primary" size="lg">
       {$t('notes.bulk_add_tags')}
     </Button>
   </div>
@@ -1031,8 +1306,8 @@
     <p role="alert" class="text-sm text-destructive-foreground">{$t(bulkError)}</p>
   {/if}
   <div class="mt-2 flex items-center justify-end gap-2">
-    <Button type="button" testId="bulk-cancel-delete" variant="outline" size="lg" disabled={bulkBusy} onclick={() => (confirmingBulkDelete = false)}>{$t('note_edit.cancel')}</Button>
-    <Button type="button" testId="bulk-confirm-delete" variant="danger" size="lg" loading={bulkPending === 'delete'} disabled={bulkBusy} onclick={() => runBulk('delete')}>
+    <Button type="button" testId="bulk-cancel-delete" variant="outline" size="lg" disabled={bulkBusy || movingNote} onclick={() => (confirmingBulkDelete = false)}>{$t('note_edit.cancel')}</Button>
+    <Button type="button" testId="bulk-confirm-delete" variant="danger" size="lg" loading={bulkPending === 'delete'} disabled={bulkBusy || movingNote} onclick={() => runBulk('delete')}>
       <Trash2 class="size-4" aria-hidden="true" />
       <span>{$t('notes.bulk_delete')}</span>
     </Button>

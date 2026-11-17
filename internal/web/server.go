@@ -336,6 +336,9 @@ func New(addr string, deps Deps) (*Server, error) {
 	router.Use(s.localeMiddleware())
 	router.GET("/healthz", s.healthz)
 	router.GET("/", s.homeRoute)
+	if s.sessions != nil {
+		router.GET("/study/today", s.studyTodayPageRoute)
+	}
 	router.GET(staticPathPrefix+":hash/*filepath", s.assets.Serve)
 	// MathJax loads its CHTML web fonts by a path relative to the script URL; the fonts cannot carry one shared content
 	// hash, so the whole MathJax tree is also served at this stable path (configured as MathJax's fontURL).
@@ -380,6 +383,7 @@ func New(addr string, deps Deps) (*Server, error) {
 	s.registerMediaRoutes(router)
 	s.registerReviewRoutes(router)
 	s.registerPreviewRoutes(router)
+	s.registerRoamRoutes(router)
 	s.registerPresetRoutes(router)
 	s.registerSettingsRoutes(router)
 	// Class A transactional security mail: the pages and trigger points for password reset, email verification and email change confirmation.

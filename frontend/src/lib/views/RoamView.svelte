@@ -1,0 +1,579 @@
+<script lang="ts">
+  import { getContext, onMount } from 'svelte';
+  import { get } from 'svelte/store';
+  import { ROAM_FOCUS, type SetRoamFocus } from '../components/shell/roam-focus';
+  import { ChevronLeft, ChevronRight, Compass, Layers, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
+  import { apiClient } from '../api';
+  import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag } from '../api';
+  import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
+  import { formatNumber } from '../format';
+  import { localeStore, t } from '../i18n';
+  import { newRoamSeed, readRoamBookmark, seededRoamDraw, shuffledPositions, type RoamBookmark } from '../roam-order';
+  import { roamShortcut, roamShortcutForEvent, type RoamShortcut } from '../roam-shortcuts';
+  import { withParam, withReturn } from '../return-to';
+  import { navigate, replaceAddress, routeStore } from '../router';
+  import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
+  import Button from '../components/ui/Button.svelte';
+  import Checkbox from '../components/ui/Checkbox.svelte';
+  import Dialog from '../components/ui/Dialog.svelte';
+  import EmptyState from '../components/ui/EmptyState.svelte';
+  import Page from '../components/ui/Page.svelte';
+  import PageHeader from '../components/ui/PageHeader.svelte';
+  import Select from '../components/ui/Select.svelte';
+  import Skeleton from '../components/ui/Skeleton.svelte';
+
+  type Order = 'created' | 'random' | 'custom';
+  const DEFAULT_ORDER: Order = 'custom';
+
+  // Cache only a few HTML-heavy pages when shuffle jumps around a large deck.
+  const perPage = 20;
+  const maxCachedPages = 6;
+  let pages = new Map<number, DeckPreviewCardsResponse>();
+  let sequence: Generator<number, void> | null = null;
+  let visited: number[] = [];
+  let randomSeed = 0;
+  let shufflePool: number | undefined;
+  let returnCard: string | undefined;
+  let requestToken = 0;
+  let disposed = false;
+
+  let decks = $state<Deck[]>([]);
+  let deckId = $state('');
+  let selectedTags = $state<string[]>([]);
+  let tagsOpen = $state(false);
+  let tagsLoading = $state(false);
+  let tagsFailed = $state(false);
+  let deckTags = $state<DeckTag[]>([]);
+  let draftTags = $state<string[]>([]);
+  let tagsRequest = 0;
+  const maxTags = 50;
+  let order = $state<Order>(DEFAULT_ORDER);
+  let decksLoading = $state(true);
+  let decksFailed = $state(false);
+  let cardLoading = $state(false);
+  // Keep the previous card and footer in place while the next deck is fetched.
+  let retainedProgress = $state<string | null>(null);
+  let pendingCard = $state<DeckPreviewCard | null>(null);
+  let frameFallback: ReturnType<typeof setTimeout> | undefined;
+  let cardFailed = $state(false);
+  let card = $state<DeckPreviewCard | null>(null);
+  let total = $state<number | null>(null);
+  let cursor = $state(0);
+  let back = $state(false);
+  let focusMode = $state(get(routeStore).query.focus === '1');
+  const setShellFocus = getContext<SetRoamFocus | undefined>(ROAM_FOCUS);
+  $effect(() => {
+    setShellFocus?.(focusMode);
+    return () => setShellFocus?.(false);
+  });
+
+  const face = $derived(back ? card?.back : card?.front);
+  const selectedDeck = $derived(decks.find((deck) => deck.id === deckId));
+  const deckRole = $derived(selectedDeck?.role);
+  const progressLabel = $derived(total === null ? '' : $t('deck.preview.position', {
+    current: formatNumber(total === 0 ? 0 : cursor + 1, $localeStore),
+    total: formatNumber(total, $localeStore),
+  }));
+  const canEdit = $derived(deckRole === 'owner' || deckRole === 'editor');
+  const deckOptions = $derived(decks.map((deck) => ({ value: deck.id, label: deck.name })));
+  const orders = $derived([
+    { value: 'custom', label: $t('notes.order.custom') },
+    { value: 'created', label: $t('roam.order.created') },
+    { value: 'random', label: $t('roam.order.random') },
+  ]);
+
+  function parseOrder(value: string | undefined): Order {
+    return value === 'created' || value === 'random' ? value : DEFAULT_ORDER;
+  }
+
+  function writeAddress(): void {
+    const params = new URLSearchParams();
+    if (deckId) params.set('deck', deckId);
+    for (const tag of selectedTags) params.append('tag', tag);
+    if (order !== DEFAULT_ORDER) params.set('order', order);
+    if (deckId && cursor > 0) params.set('at', String(cursor + 1));
+    if (focusMode) params.set('focus', '1');
+    if (deckId && returnCard) params.set('card', returnCard);
+    if (deckId && order === 'random') {
+      params.set('seed', String(randomSeed));
+      if (shufflePool !== undefined) params.set('pool', String(shufflePool));
+    }
+    replaceAddress(params.size ? `/roam?${params}` : '/roam');
+  }
+
+  function setFocusMode(enabled: boolean): void {
+    focusMode = enabled;
+    writeAddress();
+  }
+
+  function resetSession(bookmark: RoamBookmark = { index: 0 }, retainCard = false): void {
+    requestToken++;
+    clearTimeout(frameFallback);
+    pendingCard = null;
+    pages = new Map();
+    sequence = null;
+    visited = [];
+    randomSeed = bookmark.seed ?? newRoamSeed();
+    shufflePool = bookmark.seed === undefined ? undefined : bookmark.pool;
+    returnCard = bookmark.card;
+    total = null;
+    cursor = bookmark.index;
+    if (!retainCard) {
+      retainedProgress = null;
+      card = null;
+      back = false;
+    }
+    cardFailed = false;
+    cardLoading = false;
+  }
+
+  async function loadDecks(): Promise<void> {
+    decksLoading = true;
+    decksFailed = false;
+    try {
+      const result = await apiClient.getDecks();
+      if (disposed) return;
+      decks = result.decks;
+      const query = $routeStore.query;
+      order = parseOrder(query.order);
+      if (query.deck && decks.some((deck) => deck.id === query.deck)) {
+        const tags = new URLSearchParams($routeStore.search).getAll('tag').map((tag) => tag.trim()).filter(Boolean);
+        selectDeck(query.deck, readRoamBookmark(query), tags);
+      }
+    } catch {
+      if (!disposed) decksFailed = true;
+    } finally {
+      if (!disposed) decksLoading = false;
+    }
+  }
+
+  function selectDeck(value: string, bookmark: RoamBookmark = { index: 0 }, tags: string[] = []): void {
+    if (value === deckId || !decks.some((deck) => deck.id === value)) return;
+    if (card) retainedProgress ??= progressLabel;
+    deckId = value;
+    selectedTags = tags;
+    resetSession(bookmark, retainedProgress !== null);
+    writeAddress();
+    void show(bookmark.index);
+  }
+
+  async function openTags(): Promise<void> {
+    if (!deckId) return;
+    const request = ++tagsRequest;
+    tagsOpen = true;
+    tagsLoading = true;
+    tagsFailed = false;
+    draftTags = [...selectedTags];
+    try {
+      const result = await apiClient.getDeckTags(deckId);
+      if (!disposed && request === tagsRequest) deckTags = result.tags;
+    } catch {
+      if (!disposed && request === tagsRequest) tagsFailed = true;
+    } finally {
+      if (!disposed && request === tagsRequest) tagsLoading = false;
+    }
+  }
+
+  function applyTags(): void {
+    tagsOpen = false;
+    if (draftTags.length === selectedTags.length && draftTags.every((tag) => selectedTags.includes(tag))) return;
+    selectedTags = [...draftTags];
+    resetSession();
+    writeAddress();
+    void show(0);
+  }
+
+  function selectOrder(value: string): void {
+    const next = parseOrder(value);
+    if (next === order) return;
+    order = next;
+    resetSession();
+    writeAddress();
+    if (deckId) void show(0);
+  }
+
+  function position(index: number, count: number, mode: Order): number | undefined {
+    if (mode !== 'random') return index;
+    // Note edits can add cards. Append them to the session instead of shuffling the cards already in it again.
+    shufflePool = Math.min(shufflePool ?? count, count);
+    if (index >= shufflePool) return index;
+    sequence ??= shuffledPositions(shufflePool, seededRoamDraw(randomSeed));
+    while (visited.length <= index) {
+      const next = sequence.next();
+      if (next.done) return undefined;
+      visited.push(next.value);
+    }
+    return visited[index];
+  }
+
+  function indexOfOffset(offset: number, count: number, mode: Order): number {
+    if (mode !== 'random' || shufflePool === undefined || offset >= shufflePool) return offset;
+    const seen = visited.indexOf(offset);
+    if (seen >= 0) return seen;
+    for (let index = visited.length; index < shufflePool; index++) {
+      if (position(index, count, mode) === offset) return index;
+    }
+    return offset;
+  }
+
+  async function readPage(deck: string, mode: Order, tags: string[], page: number, cache: Map<number, DeckPreviewCardsResponse>): Promise<DeckPreviewCardsResponse> {
+    const saved = cache.get(page);
+    if (saved) return saved;
+    const result = await apiClient.deckPreviewCards(deck, {
+      page, perPage, sort: mode === 'custom' ? 'custom' : 'created', tags,
+    }, { frame: true });
+    if (cache.size === maxCachedPages) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(page, result);
+    return result;
+  }
+
+  function currentBookmark(index = cursor): RoamBookmark {
+    return { index, seed: randomSeed, pool: shufflePool, card: returnCard };
+  }
+
+  async function show(requestedIndex: number, retryOnChange = true): Promise<void> {
+    const token = ++requestToken;
+    const deck = deckId;
+    const mode = order;
+    const tags = selectedTags;
+    const cache = pages;
+    cardLoading = true;
+    cardFailed = false;
+    const retainCard = retainedProgress !== null;
+    if (!retainCard) {
+      card = null;
+      back = false;
+    }
+    try {
+      const count = total ?? (await readPage(deck, mode, tags, 1, cache)).total;
+      if (token !== requestToken) return;
+      total = count;
+      if (count === 0) {
+        card = null;
+        back = false;
+        cursor = 0;
+        returnCard = undefined;
+        writeAddress();
+        return;
+      }
+      let index = Math.min(requestedIndex, count - 1);
+      const offset = position(index, count, mode);
+      if (offset === undefined) throw new Error('Missing roam position');
+      const result = await readPage(deck, mode, tags, Math.floor(offset / perPage) + 1, cache);
+      if (token !== requestToken) return;
+      // If a card was added or removed during navigation, the old positions no longer address the same deck.
+      if (result.total !== count) {
+        if (!retryOnChange) throw new Error('Roam deck changed again while loading');
+        resetSession(currentBookmark(index), retainCard);
+        await show(index, false);
+        return;
+      }
+      let selected = result.cards[offset % perPage];
+      if (returnCard && selected?.card_id !== returnCard) {
+        const { position: rank } = await apiClient.deckPreviewCardPosition(deck, returnCard, mode === 'custom' ? 'custom' : 'created', tags);
+        if (token !== requestToken) return;
+        if (rank !== null) {
+          const resolved = rank - 1;
+          const page = resolved >= 0 && resolved < count
+            ? await readPage(deck, mode, tags, Math.floor(resolved / perPage) + 1, cache)
+            : null;
+          if (token !== requestToken) return;
+          const match = page?.cards[resolved % perPage];
+          if (match?.card_id !== returnCard) {
+            // Another edit can move the card between reading its rank and fetching that page.
+            if (!retryOnChange) throw new Error('Roam return card changed again while loading');
+            resetSession(currentBookmark(index), retainCard);
+            await show(index, false);
+            return;
+          }
+          selected = match;
+          index = indexOfOffset(resolved, count, mode);
+        }
+      }
+      if (!selected) throw new Error('Missing roam card');
+      returnCard = undefined;
+      if (retainCard && card?.card_id !== selected.card_id) {
+        // Separate frames keep one card's scripts from surviving into another deck.
+        pendingCard = selected;
+        const next = pendingCard;
+        frameFallback = setTimeout(() => revealPendingCard(next), 2000);
+      } else {
+        card = selected;
+        back = false;
+      }
+      cursor = index;
+      writeAddress();
+    } catch {
+      if (token === requestToken) {
+        card = null;
+        cardFailed = true;
+      }
+    } finally {
+      if (token === requestToken && !pendingCard) {
+        retainedProgress = null;
+        cardLoading = false;
+      }
+    }
+  }
+
+  function revealPendingCard(rendered: DeckPreviewCard): void {
+    if (disposed || pendingCard !== rendered) return;
+    clearTimeout(frameFallback);
+    card = pendingCard;
+    pendingCard = null;
+    back = false;
+    retainedProgress = null;
+    cardLoading = false;
+  }
+
+  function move(delta: number): void {
+    const next = cursor + delta;
+    if (!cardLoading && total !== null && next >= 0 && next < total) {
+      window.scrollTo({ top: 0 });
+      void show(next);
+    }
+  }
+
+  function flipCard(): void {
+    if (card && !cardLoading) back = !back;
+  }
+
+  function editCard(): void {
+    if (!cardLoading && canEdit && card?.edit_href) {
+      const resume = withParam(window.location.pathname + window.location.search, 'card', card.card_id);
+      replaceAddress(resume);
+      navigate(withReturn(card.edit_href, resume));
+    }
+  }
+
+  function runShortcut(action: RoamShortcut): void {
+    switch (action) {
+      case 'flip': flipCard(); break;
+      case 'previous': move(-1); break;
+      case 'next': move(1); break;
+      case 'edit': editCard(); break;
+    }
+  }
+
+  function onWindowKey(event: KeyboardEvent): void {
+    if (tagsOpen) return;
+    if (focusMode && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing
+      && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) setFocusMode(false);
+      return;
+    }
+    if (!card || cardLoading) return;
+    const action = roamShortcutForEvent(event);
+    if (!action || (action === 'edit' && !canEdit)) return;
+    event.preventDefault();
+    if (!event.repeat) runShortcut(action);
+  }
+
+  function onFrameKey(message: CardFrameKey): void {
+    if (!card || cardLoading || message.alt || message.ctrl || message.meta || message.shift) return;
+    const focused = document.activeElement;
+    // Untrusted card scripts can send messages even when their iframe does not have the keyboard.
+    if (!(focused instanceof HTMLIFrameElement) || !focused.hasAttribute('data-card-frame')) return;
+    if (focusMode && message.key === 'Escape') {
+      setFocusMode(false);
+      return;
+    }
+    const action = roamShortcut(message.key);
+    if (action) runShortcut(action);
+  }
+
+  function retryCards(): void {
+    const bookmark = currentBookmark();
+    resetSession(bookmark);
+    void show(bookmark.index);
+  }
+
+  onMount(() => {
+    void loadDecks();
+    return () => {
+      disposed = true;
+      requestToken++;
+      clearTimeout(frameFallback);
+    };
+  });
+</script>
+
+<svelte:window onkeydown={onWindowKey} />
+
+<!-- The action bar owns the bottom padding so its resting edge and its sticky edge coincide. -->
+<Page class="flex min-h-[calc(100dvh-var(--app-header-h,0px))] flex-col pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
+  {#if focusMode}
+    <header class="sticky top-0 z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-background px-4 py-2.5 sm:-mx-8 sm:px-8"
+      data-testid="roam-focus-header">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <Layers class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <h1 class="truncate text-sm font-semibold text-foreground" title={selectedDeck?.name}>{selectedDeck?.name ?? $t('nav.roam')}</h1>
+      </div>
+      {#if progressLabel}
+        <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
+          data-testid="roam-focus-progress">{progressLabel}</p>
+      {/if}
+      <Button type="button" variant="outline" size="sm" testId="roam-focus-exit" label={$t('roam.focus.exit')} title={$t('roam.focus.exit')}
+        onclick={() => setFocusMode(false)}>
+        <Minimize2 class="size-4" aria-hidden="true" />
+        <span class="hidden sm:inline">{$t('roam.focus.exit')}</span>
+      </Button>
+    </header>
+  {:else}
+    <PageHeader title={$t('nav.roam')} description={$t('roam.hint')} testId="roam-title">
+      {#snippet actions()}
+        {#if !decksLoading && decks.length > 0}
+          <Select
+            testId="roam-deck"
+            value={deckId}
+            options={deckOptions}
+            placeholder={$t('roam.select_deck')}
+            ariaLabel={$t('roam.select_deck')}
+            class="w-44"
+            allowDeselect={false}
+            onValueChange={(value) => selectDeck(value)}
+          />
+          <Button variant="outline" size="lg" disabled={!deckId} testId="roam-tags" onclick={() => void openTags()}>
+            <Tags class="size-4" aria-hidden="true" />
+            {$t('roam.tags.label')}
+            {#if selectedTags.length}
+              <span class="rounded-full bg-selected px-1.5 text-xs tabular-nums">{formatNumber(selectedTags.length, $localeStore)}</span>
+            {/if}
+          </Button>
+          <Select
+            testId="roam-order"
+            value={order}
+            options={orders}
+            ariaLabel={$t('roam.order.label')}
+            class="w-36"
+            allowDeselect={false}
+            onValueChange={selectOrder}
+          />
+          {#if card}
+            <Button type="button" variant="outline" size="md" disabled={cardLoading} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
+              <Maximize2 class="size-4" aria-hidden="true" />
+              {$t('roam.focus.enter')}
+            </Button>
+          {/if}
+        {/if}
+      {/snippet}
+    </PageHeader>
+  {/if}
+
+  <div class="min-w-0 flex-1">
+    {#if decksLoading || (cardLoading && !card)}
+      <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
+    {:else if decksFailed || cardFailed}
+      <div class="space-y-3 py-16 text-center" data-testid="roam-error">
+        <p role="alert" class="text-sm text-destructive-foreground">{$t('roam.failed')}</p>
+        <Button type="button" variant="outline" onclick={decksFailed ? loadDecks : retryCards}>{$t('common.retry')}</Button>
+      </div>
+    {:else if decks.length === 0}
+      <EmptyState testId="roam-no-decks" icon={Layers} text={$t('roam.no_decks')} />
+    {:else if !deckId}
+      <EmptyState testId="roam-pick-deck" icon={Compass} text={$t('roam.select_deck')} />
+    {:else if card && face}
+      <div class="rounded-lg border border-border bg-background p-4 sm:p-6" data-testid="roam-card" aria-busy={cardLoading}>
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
+          <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
+            {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
+          </h2>
+          {#if canEdit && card.edit_href}
+            <Button variant="outline" size="xs" disabled={cardLoading} testId="roam-edit" onclick={editCard}>
+              <Pencil class="size-3.5" aria-hidden="true" />
+              {$t('review.edit')}
+            </Button>
+          {/if}
+        </div>
+        <div class="relative" inert={cardLoading}>
+          {#each (pendingCard ? [card, pendingCard] : [card]) as framedCard (framedCard.card_id)}
+            {@const waiting = framedCard === pendingCard}
+            {@const showingBack = !waiting && back}
+            {@const framedFace = showingBack ? framedCard.back : framedCard.front}
+            <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''}>
+              <CardFrame
+                html={framedFace.html}
+                css={faceStyle(showingBack ? REVIEW_BACK_CSS : REVIEW_FRONT_CSS, framedFace.css)}
+                bodyClass={framedFace.body_class}
+                side={showingBack ? 'answer' : 'question'}
+                mediaBase={framedFace.media_base}
+                autoplay={framedFace.autoplay ?? false}
+                avTags={framedFace.av_tags ?? []}
+                ordinal={framedCard.ordinal}
+                title={$t(showingBack ? 'deck.preview.side.back' : 'deck.preview.side.front')}
+                focusAnswer={false}
+                roamShortcuts
+                onkey={onFrameKey}
+                onshown={() => revealPendingCard(framedCard)}
+              />
+            </div>
+          {/each}
+        </div>
+      </div>
+    {:else}
+      <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
+    {/if}
+  </div>
+
+  {#if !cardFailed && (retainedProgress !== null || (total ?? 0) > 0)}
+    <div class="sticky bottom-0 z-10 -mx-4 mt-6 border-t border-border bg-background px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
+      {#if !focusMode}
+        <p class="mb-2 text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{retainedProgress ?? progressLabel}</p>
+      {/if}
+      <div class="flex flex-wrap items-center justify-center gap-2">
+        <Button type="button" variant="outline" size="lg" testId="roam-prev" disabled={cardLoading || cursor === 0} onclick={() => move(-1)}>
+          <ChevronLeft class="size-4" aria-hidden="true" />
+          {$t('roam.previous')}
+        </Button>
+        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading} onclick={flipCard}>
+          <RotateCw class="size-4" aria-hidden="true" />
+          {$t('roam.flip')}
+        </Button>
+        <Button type="button" variant="outline" size="lg" testId="roam-next" disabled={cardLoading || cursor >= (total ?? 0) - 1} onclick={() => move(1)}>
+          {$t('roam.next')}
+          <ChevronRight class="size-4" aria-hidden="true" />
+        </Button>
+      </div>
+      <p class="mt-2 text-center text-xs text-muted-foreground">
+        {$t(canEdit ? 'roam.shortcuts.with_edit' : 'roam.shortcuts')}
+      </p>
+    </div>
+  {/if}
+</Page>
+
+<Dialog bind:open={tagsOpen} title={$t('deck.tag_roam.open')} description={$t('deck.tag_roam.description')} testId="roam-tags-dialog">
+  {#if tagsLoading}
+    <Skeleton testId="roam-tags-loading" label={$t('common.loading')} lines={3} />
+  {:else if tagsFailed}
+    <p role="alert" class="text-sm text-destructive-foreground">{$t('deck.tag_review.load_failed')}</p>
+  {:else if deckTags.length === 0}
+    <p class="text-sm text-muted-foreground">{$t('deck.tag_review.empty')}</p>
+  {:else}
+    <div class="max-h-72 space-y-2 overflow-y-auto text-sm">
+      {#each deckTags as item (item.tag)}
+        <label class="flex cursor-pointer items-center gap-2">
+          <Checkbox
+            label={item.tag}
+            checked={draftTags.includes(item.tag)}
+            disabled={draftTags.length >= maxTags && !draftTags.includes(item.tag)}
+            onCheckedChange={(on) => (draftTags = on ? [...draftTags, item.tag] : draftTags.filter((tag) => tag !== item.tag))}
+          />
+          <span class="min-w-0 flex-1 truncate">{item.tag}</span>
+          <span class="shrink-0 text-xs text-muted-foreground">{$t('deck.tag_roam.notes', { count: item.notes })}</span>
+        </label>
+      {/each}
+    </div>
+  {/if}
+  {#if draftTags.length >= maxTags}
+    <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_roam.limit', { count: maxTags })}</p>
+  {/if}
+  <div class="mt-5 flex flex-wrap items-center justify-end gap-2">
+    <Button variant="ghost" disabled={draftTags.length === 0} onclick={() => (draftTags = [])} testId="roam-tags-clear">{$t('roam.tags.clear')}</Button>
+    <Button variant="outline" onclick={() => (tagsOpen = false)}>{$t('common.cancel')}</Button>
+    <Button onclick={applyTags} testId="roam-tags-apply">{$t('common.confirm')}</Button>
+  </div>
+</Dialog>

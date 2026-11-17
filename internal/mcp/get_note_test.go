@@ -87,3 +87,29 @@ func TestGetNoteToolReadsByPublicID(t *testing.T) {
 		t.Fatalf("get_note unknown id = (isErr %v, text %q), want a not_found error", isErr, text)
 	}
 }
+
+func TestSingleNoteToolsExposeMarkdownSource(t *testing.T) {
+	_, db, keys, ts := newEnv(t)
+	u := seedUser(t, db, "note_markdown_reader")
+	deck := seedDeck(t, db, u.ID)
+	noteType := createStockNoteType(t, db, deck.ID, "basic")
+	note := &store.Note{DeckID: deck.ID, NoteTypeID: store.Ptr(noteType.ID), CreatedBy: store.Ptr(u.ID)}
+	if _, err := store.NewNoteStore(db).Create(t.Context(), note, map[string]any{"front": "Question", "back": "Answer"}); err != nil {
+		t.Fatal(err)
+	}
+	cs := connect(t, ts.URL, newKey(t, keys, u.ID, []string{store.ScopeRead, store.ScopeWrite}))
+
+	const source = "**bold**\n"
+	updated := mustTool(t, cs, "update_note", map[string]any{
+		"note_id": note.PublicID, "note_type": noteType.PublicID,
+		"fields": map[string]any{"front": map[string]any{"markdown": source}, "back": "Answer"},
+	})
+	read := mustTool(t, cs, "get_note", map[string]any{"note_id": note.PublicID})
+	for _, got := range []map[string]any{updated, read} {
+		fields, _ := got["fields"].(map[string]any)
+		sources, _ := got["markdown_fields"].(map[string]any)
+		if fields["front"] != "<p><strong>bold</strong></p>\n" || sources["front"] != source {
+			t.Errorf("fields = %#v, Markdown source = %#v", fields, sources)
+		}
+	}
+}

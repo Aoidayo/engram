@@ -50,7 +50,12 @@ describe('DeckDetailView tag review', () => {
       props: { initialDeck: deck, initialNotes: [], initialTotal: 0, initialLoading: false },
     });
     await flush();
-    (target.querySelector('[data-testid="deck-tag-review-open"]') as HTMLElement).click();
+    const menu = target.querySelector<HTMLElement>('[data-testid="deck-study-menu"]');
+    expect(document.body.querySelector('[data-testid="deck-tag-review-open"]')).toBeNull();
+    expect(menu).not.toBeNull();
+    menu!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flush();
+    document.body.querySelector<HTMLElement>('[data-testid="deck-tag-review-open"]')!.click();
     await flush();
     return getDeckTags as unknown as ReturnType<typeof vi.fn>;
   }

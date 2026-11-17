@@ -46,6 +46,8 @@ const MaxNotePage = 1_000_000
 
 // NoteListOptions holds the card list query criteria (paging, search, tag and status filters).
 type NoteListOptions struct {
+	// Sort selects the saved deck order when it is custom.
+	Sort   string
 	DeckID uint64
 	// Page starts at 1; values below 1 are treated as 1.
 	Page int
@@ -177,59 +179,92 @@ func extractNoteColumns(fields map[string]any, n *Note, cfg notetype.Config) map
 	return fields
 }
 
-// PayloadFieldValues converts a transport field map into the stored form the note write path stores, so a preview can
-// render unsaved content with the same field conversion and the same error for an unknown field name.
-func PayloadFieldValues(cfg notetype.Config, fields map[string]any) (map[string]string, error) {
-	return noteFieldValues(cfg, fields)
+// PayloadFieldValues converts a transport field map into the stored HTML form so a
+// preview and a write agree on the rendered content and payload validation.
+func PayloadFieldValues(cfg notetype.Config, fields map[string]any, typeName ...string) (map[string]string, error) {
+	payload, err := noteFieldValues(cfg, fields, typeName...)
+	return payload.html, err
 }
 
-// noteFieldValues converts the payload field map into the stored form: the value of every field of the note type, keyed by
-// field id, as an HTML string.
-//
-// A payload key may be a field id or a field name; both resolve to the same id, because a field name is the id a stock note
-// type was created with. An unknown key is rejected and named, so a typo cannot silently drop content. A field the payload
-// omits becomes the empty string: the payload describes the note's whole content, not a partial patch.
-//
-// The value conversion accepts the shapes the legacy editor sends: a string is HTML already, a string array becomes its items
-// joined with <br>, and a boolean or number becomes its literal text. The permanent shape is the HTML string; the other
-// shapes exist only while the Markdown editor is still in use and are removed with it.
-func noteFieldValues(cfg notetype.Config, fields map[string]any) (map[string]string, error) {
+type noteFieldPayload struct {
+	html       map[string]string
+	markdown   map[string]string
+	legacyHTML map[string]bool
+}
+
+// noteFieldValues resolves field IDs and names to the same ID. The payload describes
+// the whole content, so omitted fields become empty. Strings are already HTML; legacy
+// arrays, numbers and booleans still render as literal values. An explicit object
+// distinguishes Markdown source from a deliberate conversion to rich HTML.
+func noteFieldValues(cfg notetype.Config, fields map[string]any, typeName ...string) (noteFieldPayload, error) {
 	byID := make(map[string]notetype.Field, len(cfg.Fields))
-	byName := make(map[string]string, len(cfg.Fields))
+	byName := make(map[string]notetype.Field, len(cfg.Fields))
 	for _, field := range cfg.Fields {
 		byID[field.ID] = field
-		byName[field.Name] = field.ID
+		byName[field.Name] = field
 	}
 	keys := make([]string, 0, len(fields))
 	for key := range fields {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	reserved := reservedMarkdownFields(cfg, typeName...)
 
-	values := make(map[string]string, len(cfg.Fields))
+	out := noteFieldPayload{
+		html:       make(map[string]string, len(cfg.Fields)),
+		markdown:   make(map[string]string),
+		legacyHTML: make(map[string]bool),
+	}
 	for _, key := range keys {
-		fieldID := key
-		field, ok := byID[fieldID]
+		field, ok := byID[key]
 		if !ok {
-			if id, named := byName[key]; named {
-				fieldID = id
-				field = byID[id]
-			} else {
-				return nil, fmt.Errorf("unknown field %q", key)
+			field, ok = byName[key]
+			if !ok {
+				return noteFieldPayload{}, fmt.Errorf("unknown field %q", key)
 			}
 		}
-		html, err := fieldValueHTML(fields[key])
-		if err != nil {
-			return nil, fmt.Errorf("field %q: %w", field.Name, err)
+		// Field names and IDs can alias. Keep all parts of the winning value
+		// together when later keys replace earlier keys in the sorted order.
+		delete(out.markdown, field.ID)
+		_, out.legacyHTML[field.ID] = fields[key].(string)
+		var value string
+		var err error
+		if obj, ok := fields[key].(map[string]any); ok {
+			markdown, hasMarkdown := obj["markdown"]
+			switch {
+			case len(obj) != 1:
+				err = fmt.Errorf("field object must contain exactly one key: markdown or html")
+			case hasMarkdown:
+				source, ok := markdown.(string)
+				if !ok {
+					err = fmt.Errorf("markdown must be a string")
+				} else if reserved[field.ID] {
+					err = fmt.Errorf("field does not accept Markdown")
+				} else {
+					value, err = renderNoteMarkdown(source)
+					out.markdown[field.ID] = source
+				}
+			default:
+				var ok bool
+				value, ok = obj["html"].(string)
+				if !ok {
+					err = fmt.Errorf("field object must contain a markdown or html string")
+				}
+			}
+		} else {
+			value, err = fieldValueHTML(fields[key])
 		}
-		values[fieldID] = html
+		if err != nil {
+			return noteFieldPayload{}, fmt.Errorf("field %q: %w", field.Name, err)
+		}
+		out.html[field.ID] = value
 	}
 	for _, field := range cfg.Fields {
-		if _, ok := values[field.ID]; !ok {
-			values[field.ID] = ""
+		if _, ok := out.html[field.ID]; !ok {
+			out.html[field.ID] = ""
 		}
 	}
-	return values, nil
+	return out, nil
 }
 
 // NotePayloadError means a note write payload cannot be turned into stored field values: an unknown field
@@ -302,34 +337,38 @@ func jsonNumberText(value float64) string {
 // Validation completes before the write so illegal content never lands in the database; the returned error is readable
 // English naming the field. Card generation can fail on a template that does not parse, and that error is returned too,
 // so the user sees the template problem instead of a silently missing card.
-func (s *NoteStore) prepareNoteFields(ctx context.Context, tx *gorm.DB, n *Note, fields map[string]any) ([]notetype.GeneratedCard, map[string]string, error) {
-	nt, cfg, err := noteTypeFor(ctx, tx, n)
-	if err != nil {
-		return nil, nil, err
+func (s *NoteStore) prepareNoteFields(ctx context.Context, tx *gorm.DB, n *Note, fields map[string]any) ([]notetype.GeneratedCard, noteFieldPayload, error) {
+	if n.NoteTypeID == nil || *n.NoteTypeID == 0 {
+		return nil, noteFieldPayload{}, ErrNoteTypeRequired
 	}
 	// A note write shares the type's row so a delete cannot commit between this read and the note insert
 	// (lockNoteTypeRow explains the ordering). A type the delete already removed fails this lock instead of
 	// being resolved from a stale read.
-	if err := lockNoteTypeRow(ctx, tx, nt.ID, "SHARE"); err != nil {
-		return nil, nil, err
+	if err := lockNoteTypeRow(ctx, tx, *n.NoteTypeID, "SHARE"); err != nil {
+		return nil, noteFieldPayload{}, err
+	}
+	nt, cfg, err := noteTypeFor(ctx, tx, n)
+	if err != nil {
+		return nil, noteFieldPayload{}, err
 	}
 	fields = extractNoteColumns(fields, n, cfg)
-	values, err := noteFieldValues(cfg, fields)
+	payload, err := noteFieldValues(cfg, fields, nt.Name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("validate note fields: %w", &NotePayloadError{Detail: err.Error()})
+		return nil, noteFieldPayload{}, fmt.Errorf("validate note fields: %w", &NotePayloadError{Detail: err.Error()})
 	}
+	values := payload.html
 	// The editor inserts /media/<sha256> and [sound:<sha256>]; store them as deck-scoped names and register those
 	// names in the same transaction, so the frame, media_notes, garbage collection and export all see the reference.
 	mediaValues := mediaFieldValues(cfg, values)
 	if err := normaliseNoteMediaNames(ctx, tx, n.DeckID, mediaValues); err != nil {
-		return nil, nil, fmt.Errorf("normalise note media names: %w", err)
+		return nil, noteFieldPayload{}, fmt.Errorf("normalise note media names: %w", err)
 	}
 	for id, value := range mediaValues {
 		values[id] = value
 	}
 	raw, err := json.Marshal(values)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode note fields: %w", err)
+		return nil, noteFieldPayload{}, fmt.Errorf("encode note fields: %w", err)
 	}
 	n.FieldsJSON = string(raw)
 	n.SearchText = noteSearchText(cfg, values)
@@ -340,9 +379,9 @@ func (s *NoteStore) prepareNoteFields(ctx context.Context, tx *gorm.DB, n *Note,
 	}
 	wanted, err := notetype.GenerateCards(cfg, data)
 	if err != nil {
-		return nil, nil, fmt.Errorf("generate cards: %w", err)
+		return nil, noteFieldPayload{}, fmt.Errorf("generate cards: %w", err)
 	}
-	return wanted, values, nil
+	return wanted, payload, nil
 }
 
 // actorKey is the context key used by note write validation: the acting user id of this write.
@@ -388,7 +427,7 @@ func (s *NoteStore) SaveInTx(ctx context.Context, tx *gorm.DB, n *Note, fields m
 		return nil, errors.New("save note: note is required")
 	}
 	if n.ID == 0 {
-		return s.createInTx(ctx, tx, n, fields)
+		return s.createInTx(ctx, tx, n, fields, nil)
 	}
 	return s.updateInTx(ctx, tx, n, fields)
 }
@@ -406,7 +445,7 @@ func (s *NoteStore) CreateInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 // createInTx writes one new note in a transaction: pre-write validation first (references newly introduced by this write must be readable),
 // then the note and its cards, and finally the rebuild of its media_notes mapping.
 // If any step fails the whole thing rolls back, leaving no half state such as "a note without cards" or "a mapping inconsistent with the fields".
-func (s *NoteStore) createInTx(ctx context.Context, tx *gorm.DB, n *Note, fields map[string]any) ([]Card, error) {
+func (s *NoteStore) createInTx(ctx context.Context, tx *gorm.DB, n *Note, fields map[string]any, sourceNote *Note) ([]Card, error) {
 	if n.DeckID == 0 {
 		return nil, ErrNoteDeckRequired
 	}
@@ -414,15 +453,18 @@ func (s *NoteStore) createInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 		// String defaults are given explicitly on the Go side by the store layer (models.go package comment).
 		n.TagsJSON = "[]"
 	}
-	wanted, values, err := s.prepareNoteFields(ctx, tx, n, fields)
+	wanted, payload, err := s.prepareNoteFields(ctx, tx, n, fields)
 	if err != nil {
 		return nil, err
 	}
-	_, cfg, err := noteTypeFor(ctx, tx, n)
+	nt, cfg, err := noteTypeFor(ctx, tx, n)
 	if err != nil {
 		return nil, err
 	}
-	mediaValues := mediaFieldValues(cfg, values)
+	if err := storeNoteMarkdown(n, cfg, nt.Name, payload, sourceNote); err != nil {
+		return nil, err
+	}
+	mediaValues := mediaFieldValues(cfg, payload.html)
 	// Pre-write validation: evaluate against the pre-write state (on create the old reference set is empty).
 	if err := checkNewMediaRefs(ctx, tx, actorFromContext(ctx), n.DeckID, nil, mediaValues); err != nil {
 		return nil, err
@@ -460,6 +502,15 @@ func (s *NoteStore) byIDTx(ctx context.Context, tx *gorm.DB, id uint64) (*Note, 
 	return &n, nil
 }
 
+// lockNoteRowsForWrite serializes reading current note content with replacing it.
+func lockNoteRowsForWrite(q *gorm.DB) *gorm.DB {
+	if q.Dialector.Name() == "postgres" {
+		return q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	// SQLite uses a single production write connection and does not accept FOR UPDATE.
+	return q
+}
+
 // Update changes a note's content and syncs its cards.
 //
 // The acceptance point: existing cards and their ids stay unchanged after an update. Sync only reuses old cards (matched by template,
@@ -487,22 +538,40 @@ func (s *NoteStore) updateInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 	if n.DeckID == 0 {
 		n.DeckID = existing.DeckID
 	}
-	if n.NoteTypeID == nil {
+	implicitType := n.NoteTypeID == nil
+	if implicitType {
 		n.NoteTypeID = existing.NoteTypeID
 	}
-	wanted, values, err := s.prepareNoteFields(ctx, tx, n, fields)
+	wanted, payload, err := s.prepareNoteFields(ctx, tx, n, fields)
 	if err != nil {
 		return nil, err
 	}
-	_, cfg, err := noteTypeFor(ctx, tx, n)
+	// Note-type and media-name writers take those locks before updating notes.
+	// Keep that order, then re-read the note after waiting for any earlier writer.
+	existing, err = s.byIDTx(ctx, lockNoteRowsForWrite(tx), n.ID)
 	if err != nil {
+		return nil, err
+	}
+	sameType := existing.NoteTypeID != nil && *existing.NoteTypeID == *n.NoteTypeID
+	if implicitType && !sameType {
+		return nil, fmt.Errorf("%w: note %d changed type during update", ErrVersionConflict, n.ID)
+	}
+	nt, cfg, err := noteTypeFor(ctx, tx, n)
+	if err != nil {
+		return nil, err
+	}
+	var sourceNote *Note
+	if sameType {
+		sourceNote = existing
+	}
+	if err := storeNoteMarkdown(n, cfg, nt.Name, payload, sourceNote); err != nil {
 		return nil, err
 	}
 	_, oldCfg, err := noteTypeFor(ctx, tx, existing)
 	if err != nil {
 		return nil, err
 	}
-	mediaValues := mediaFieldValues(cfg, values)
+	mediaValues := mediaFieldValues(cfg, payload.html)
 	// Pre-write validation: evaluate against the pre-write state -- the old reference set comes from the fields currently in the database, and the write only happens once it passes.
 	oldValues, perr := ParseFieldValues(existing.FieldsJSON)
 	if perr != nil {
@@ -519,13 +588,14 @@ func (s *NoteStore) updateInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 	n.UpdatedAt = now
 
 	updates := map[string]any{
-		"note_type_id": *n.NoteTypeID,
-		"fields_json":  n.FieldsJSON,
-		"search_text":  n.SearchText,
-		"tags_json":    n.TagsJSON,
-		"source_url":   n.SourceURL,
-		"extra_json":   n.ExtraJSON,
-		"updated_at":   now,
+		"note_type_id":         *n.NoteTypeID,
+		"fields_json":          n.FieldsJSON,
+		"markdown_fields_json": n.MarkdownFieldsJSON,
+		"search_text":          n.SearchText,
+		"tags_json":            n.TagsJSON,
+		"source_url":           n.SourceURL,
+		"extra_json":           n.ExtraJSON,
+		"updated_at":           now,
 	}
 	if err := tx.WithContext(ctx).Model(&Note{}).Where("id = ?", n.ID).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("update note %d: %w", n.ID, err)
@@ -603,7 +673,11 @@ func (s *NoteStore) List(ctx context.Context, opts NoteListOptions) ([]Note, int
 		return nil, 0, fmt.Errorf("count notes for deck %d: %w", opts.DeckID, err)
 	}
 	var notes []Note
-	if err := build().Order("notes.created_at DESC, notes.id DESC").
+	order := noteCreatedOrder
+	if opts.Sort == NoteListSortCustom {
+		order = noteCustomOrder
+	}
+	if err := build().Order(order).
 		Limit(perPage).Offset(offset).Find(&notes).Error; err != nil {
 		return nil, 0, fmt.Errorf("list notes for deck %d: %w", opts.DeckID, err)
 	}

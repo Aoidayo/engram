@@ -202,6 +202,7 @@ func (a *API) Register(r gin.IRouter) {
 	// Pause or resume a deck for the caller only; a study choice like extra-new, so it needs the review scope.
 	v1.PUT("/decks/:id/paused", a.authn.RequireScope(store.ScopeReview), a.putDeckPaused)
 	v1.POST("/decks/:id/notes", a.authn.RequireScope(store.ScopeWrite), a.importNotes)
+	v1.POST("/decks/:id/notes/reorder", a.authn.RequireScope(store.ScopeWrite), a.moveNote)
 	v1.PATCH("/notes/:id", a.authn.RequireScope(store.ScopeWrite), a.updateNote)
 	v1.GET("/notes/:id", a.authn.RequireScope(store.ScopeRead), a.getNote)
 	v1.DELETE("/notes/:id", a.authn.RequireScope(store.ScopeWrite), a.deleteNote)

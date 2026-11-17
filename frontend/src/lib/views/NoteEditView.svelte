@@ -7,11 +7,14 @@
   import { apiClient, ApiClientError } from '../api';
   import type { MediaItem, Note, NotePreviewCard, NoteType, NoteTypeField } from '../api';
   import NoteFieldsForm from '../components/NoteFieldsForm.svelte';
+  import MarkdownField from '../components/MarkdownField.svelte';
   import ImageOcclusionEditor from '../components/ImageOcclusionEditor.svelte';
   import ClozeAlternativesEditor from '../components/ClozeAlternativesEditor.svelte';
   import { firstImageSource } from '../image-occlusion/markup';
   import Select from '../components/ui/Select.svelte';
+  import SegmentedControl from '../components/ui/SegmentedControl.svelte';
   import Button from '../components/ui/Button.svelte';
+  import Checkbox from '../components/ui/Checkbox.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
   import { toast } from '../components/ui/toast';
   import Page from '../components/ui/Page.svelte';
@@ -21,7 +24,7 @@
   import { emptyFields, type FieldSpec } from '../card-fields';
   import type { RichFieldOptions } from '../components/RichTextField.svelte';
   import type { MediaReference } from '../../editframe/runtime';
-  import { Check, ChevronLeft, ChevronRight, Eye, Pencil, Plus, Trash2, X } from '@lucide/svelte';
+  import { Check, ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCw, Trash2, X } from '@lucide/svelte';
 
   // One implementation covers both create and edit: whether the address carries a noteId decides the mode, and every other part of the UI is identical item by item
   // (note type, fields with their own insertion tools, tags and live preview). A successful create always leaves the editor, leaving no second "create another" path.
@@ -37,7 +40,7 @@
   const returnTo = $derived(
     safeReturnPath($routeStore.query[RETURN_PARAM]) ?? `/decks/${encodeURIComponent(deckId)}`
   );
-  const returnsToReview = $derived(matchRoute(returnTo).route?.path === '/review');
+  const returnPage = $derived(matchRoute(returnTo).route?.path);
 
   // The shortcut to the note type page opens its create dialog and carries this editor's address, so the
   // note type page can send the author back here. The address drops a type handed back by an earlier
@@ -48,8 +51,10 @@
   });
   const newTypeHref = $derived(withReturn(`/decks/${encodeURIComponent(deckId)}/note-types?create=1`, returnHere));
 
-  // Debounce window of the live preview: the request fires about half a second after typing in the fields stops, avoiding a request per character.
-  const PREVIEW_DEBOUNCE_MS = 500;
+  const RICH_PREVIEW_DEBOUNCE_MS = 500;
+  // Markdown's text inputs can send many small edits; coalesce them without starving the preview during a long burst.
+  const MARKDOWN_PREVIEW_DEBOUNCE_MS = 140;
+  const MARKDOWN_PREVIEW_MAX_WAIT_MS = 420;
 
   let note = $state<Note | null>(null);
   // The deck's note types, in the order the server returns them; the selected one supplies the fields.
@@ -60,12 +65,19 @@
     withReturn(withParam(`/decks/${encodeURIComponent(deckId)}/note-types`, NOTE_TYPE_PARAM, noteTypeId), returnHere),
   );
   let fields = $state<Record<string, unknown>>({});
+  // Keep Markdown drafts separate from the canonical HTML used by the specialized field editors.
+  // A format override needs to survive mode switches, even after the source is cleared to an empty string.
+  type FieldWrite = string | { markdown: string } | { html: string };
+  let fieldFormats = $state<Record<string, { markdown: string } | 'html'>>({});
+  let editorMode = $state<'rich' | 'markdown'>('rich');
+  let conversion = $state<{ field: NoteTypeField; to: 'markdown' | 'html' } | null>(null);
   let tagsText = $state('');
   // The note's origin link. It is not a field of the note type: the server keeps it in its own column.
   let sourceURL = $state('');
 
   let loading = $state(true);
   let saving = $state(false);
+  let markdownUploads = $state(0);
   let loadError = $state(false);
   let metaError = $state(false);
   // Why the note type is unusable: the deck has none, or the edited note names one the deck no longer lists.
@@ -78,7 +90,19 @@
 
   // Preview drawer below the desktop breakpoint. At lg and wider the same panel is the sticky second
   // column, so this state only decides whether it is on screen; it never adds a second HTML sink.
+  const MARKDOWN_LIVE_PREVIEW_KEY = 'engram-markdown-live-preview';
+
+  function storedMarkdownLivePreview(): boolean {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem(MARKDOWN_LIVE_PREVIEW_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  let markdownLivePreview = $state(storedMarkdownLivePreview());
   let previewOpen = $state(false);
+  let manualPreviewSignature = $state<string | null>(null);
   // The draft as it was loaded; null until the form is built. The note type shortcuts compare against it, because leaving
   // for the note type page discards whatever the author changed since.
   let baselineDraft = $state<string | null>(null);
@@ -108,6 +132,7 @@
   let disposed = false;
   let previewGeneration = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let markdownQueuedAt: number | null = null;
 
   /** The selected note type, or null while the list is still empty. */
   const selectedType = $derived(noteTypes.find((entry) => entry.id === noteTypeId) ?? null);
@@ -150,23 +175,23 @@
     );
   });
 
-  /** The image under the masks: the type's "Image" field, or the first field that holds an image. */
+  /** The named image field wins; a hand-made type falls back to its first field with an image. */
   const occlusionImageSrc = $derived.by(() => {
-    if (!occlusionField || !selectedType) return '';
-    const fieldsOfType = selectedType.config.fields.filter((field) => field.name !== occlusionField);
-    const named = fieldsOfType.find((field) => field.name === 'Image');
-    if (named) return firstImageSource(String(fields[named.name] ?? ''));
-    for (const field of fieldsOfType) {
-      const source = firstImageSource(String(fields[field.name] ?? ''));
+    if (!occlusionField) return '';
+    const candidates = fieldDefs.filter((field) => field.name !== occlusionField);
+    const named = candidates.find((field) => field.name === 'Image');
+    for (const field of named ? [named] : candidates) {
+      const html = specializedEditorHTML(field);
+      // An earlier unsaved candidate can change which image wins, so do not use the previous background.
+      if (html === null) return null;
+      const source = firstImageSource(html);
       if (source) return source;
     }
     return '';
   });
 
-  // Every note-type field is an HTML value, so the form uses one text control per field and every field gets the
-  // rich-text editor. A field whose option says plain_text still renders as plain text inside that editor.
-  // The occlusion field is left out while the mask editor owns it, and engram_meta is excluded because the
-  // cloze alternatives editor manages it as raw JSON.
+  // The mask editor owns the occlusion field, and the cloze alternatives editor owns engram_meta as raw JSON.
+  // The other fields share one form; only the fields the backend marks eligible may use the Markdown editor.
   const specs = $derived<FieldSpec[]>(
     fieldDefs
       .filter((field) => field.name !== occlusionField && field.name !== 'engram_meta')
@@ -179,13 +204,16 @@
         .map((field) => [field.name, field.name])
     )
   );
-  const fieldOptions = $derived(
-    Object.fromEntries(
-      fieldDefs
-        .filter((field) => field.name !== 'engram_meta')
-        .map((field) => [field.name, optionsFor(field)])
-    )
-  );
+  const fieldOptions = $derived(Object.fromEntries(fieldDefs.map((field) => [field.name, optionsFor(field)])));
+  const fieldsByName = $derived(new Map(fieldDefs.map((field) => [field.name, field])));
+  const markdownIDs = $derived(new Set(selectedType?.markdown_field_ids ?? []));
+  const eligibleFields = $derived(fieldDefs.filter(
+    (field) => markdownIDs.has(field.id) && field.name !== occlusionField && field.name !== 'engram_meta',
+  ));
+  const eligibleIDs = $derived(new Set(eligibleFields.map((field) => field.id)));
+  const markdownEditing = $derived(editorMode === 'markdown' && eligibleFields.length > 0);
+  const livePreview = $derived(!markdownEditing || markdownLivePreview);
+  const showPreview = $derived(livePreview || previewOpen);
   const faceFields = $derived(
     fieldDefs
       .filter((field) => field.name !== 'engram_meta')
@@ -204,12 +232,14 @@
     return field?.name ?? '';
   });
   const showClozeAlternatives = $derived(hasMetaField && Boolean(clozeTextFieldName));
+  const clozeTextHTML = $derived(specializedEditorHTML(fieldsByName.get(clozeTextFieldName)));
 
   // Note type dropdown: the list and its order come from the server, empty while the metadata is not ready.
   const typeOptions = $derived(noteTypes.map((entry) => ({ value: entry.id, label: entry.name })));
 
   // Stable signature of the field contents: a change to the note type or any field yields a new string, and the live preview reschedules off it.
   const signature = $derived(JSON.stringify({ type: noteTypeId, fields: collectFields() }));
+  const manualPreviewStale = $derived(!livePreview && manualPreviewSignature !== null && manualPreviewSignature !== signature);
 
   // Draft signature: a change to the note type, the submitted fields or the tags yields a new string (tags use the parsed array, so changing only whitespace
   // does not count as a new change either). Saving is only responsible for the snapshot at the moment of submission, so it is used to tell whether the draft was already changed when the response lands.
@@ -241,24 +271,79 @@
     return tagsText.split(',').map((tag) => tag.trim()).filter(Boolean);
   }
 
-  /**
-   * Form model → fields for submission. The keys are the selected note type's field names, which is what the note write
-   * resolves to field ids. A field value is the HTML string the editor holds, sent unchanged; an empty field is omitted
-   * because the note write fills a field the payload omits with the empty string.
-   */
-  function collectFields(): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [key, value] of Object.entries(fields)) {
-      if (typeof value === 'string' && value !== '') out[key] = value;
+  function fieldHTML(name: string): string {
+    const value = fields[name];
+    return typeof value === 'string' ? value : '';
+  }
+
+  function fieldFormat(fieldID: string | undefined): { markdown: string } | 'html' | undefined {
+    return fieldID !== undefined && Object.hasOwn(fieldFormats, fieldID) ? fieldFormats[fieldID] : undefined;
+  }
+
+  function savedSource(fieldID: string | undefined): string | undefined {
+    if (fieldID === undefined || note?.note_type !== noteTypeId || !note?.markdown_fields || !Object.hasOwn(note.markdown_fields, fieldID)) {
+      return undefined;
     }
-    return out;
+    return note.markdown_fields[fieldID];
+  }
+
+  function savedHTML(field: NoteTypeField | undefined): string {
+    if (!field || note?.note_type !== noteTypeId) return '';
+    const value = note.fields[field.id] ?? note.fields[field.name];
+    return typeof value === 'string' ? value : '';
+  }
+
+  // Specialized editors need the canonical HTML for the current source, not a previous draft's rendering.
+  function specializedEditorHTML(field: NoteTypeField | undefined): string | null {
+    if (!field) return '';
+    const format = fieldFormat(field.id);
+    if (!format || format === 'html') return fieldHTML(field.name);
+    return format.markdown === savedSource(field.id) ? savedHTML(field) : null;
+  }
+
+  function setMarkdown(field: NoteTypeField, source: string): void {
+    fieldFormats = { ...fieldFormats, [field.id]: { markdown: source } };
+  }
+
+  function confirmConversion(): void {
+    const pending = conversion;
+    conversion = null;
+    if (!pending) return;
+    const { field, to } = pending;
+    if (!eligibleIDs.has(field.id)) return;
+    if (to === 'markdown') {
+      fields[field.name] = '';
+      setMarkdown(field, '');
+      return;
+    }
+    const format = fieldFormat(field.id);
+    // The rich editor must start with HTML rendered from this exact source, not from an earlier draft.
+    if (!format || format === 'html' || format.markdown !== savedSource(field.id)) return;
+    fields[field.name] = savedHTML(field);
+    fieldFormats = { ...fieldFormats, [field.id]: 'html' };
+  }
+
+  /**
+   * Submit only fields declared by the selected type. An explicit HTML override clears the saved Markdown
+   * even when the HTML is unchanged. Unedited HTML keeps the legacy shape so older notes round-trip unchanged.
+   */
+  function collectFields(): Record<string, FieldWrite> {
+    const entries: [string, FieldWrite][] = [];
+    for (const field of fieldDefs) {
+      const html = fieldHTML(field.name);
+      const format = eligibleIDs.has(field.id) ? fieldFormat(field.id) : undefined;
+      if (format === 'html') entries.push([field.name, { html }]);
+      else if (format) entries.push([field.name, { markdown: format.markdown }]);
+      else if (html !== '') entries.push([field.name, html]);
+    }
+    return Object.fromEntries(entries);
   }
 
   /**
    * The fields a save submits: the form's fields plus the origin link, which the note write moves into its own column.
    * An update always sends the link, so clearing the input clears it; a create sends it only when there is one.
    */
-  function submittedFields(update: boolean): Record<string, string> {
+  function submittedFields(update: boolean): Record<string, FieldWrite> {
     const out = collectFields();
     const source = sourceURL.trim();
     if (!typeDeclaresSource && (update || source !== '')) out.source_url = source;
@@ -281,13 +366,16 @@
    */
   function adoptFields(loaded: Note, type: NoteType): void {
     noteTypeId = type.id;
-    const next: Record<string, unknown> = {};
-    for (const field of type.config.fields) {
+    fields = Object.fromEntries(type.config.fields.map((field) => {
       // The response keys field values by field id; accepting the name too keeps an older payload readable.
       const value = loaded.fields[field.id] ?? loaded.fields[field.name];
-      next[field.name] = typeof value === 'string' ? value : '';
-    }
-    fields = next;
+      return [field.name, typeof value === 'string' ? value : ''];
+    }));
+    const sources = loaded.markdown_fields ?? {};
+    fieldFormats = Object.fromEntries(eligibleFields.flatMap((field) => {
+      const source = Object.hasOwn(sources, field.id) ? sources[field.id] : undefined;
+      return typeof source === 'string' ? [[field.id, { markdown: source }]] : [];
+    }));
     tagsText = loaded.tags.join(', ');
     sourceURL = loaded.source_url ?? '';
   }
@@ -354,6 +442,7 @@
             typeProblem = 'missing';
           } else {
             adoptFields(loadedNote, type);
+            if (Object.keys(fieldFormats).length > 0) editorMode = 'markdown';
             previewReady = true;
           }
         }
@@ -390,6 +479,8 @@
     if (!type) return;
     noteTypeId = type.id;
     fields = emptyNoteFields(type.config.fields);
+    fieldFormats = {};
+    conversion = null;
   }
 
   /**
@@ -403,6 +494,15 @@
     // form a save stores, so the inserted reference shows at once and is not rewritten later.
     const name = uploaded.name ?? uploaded.sha256;
     return { url: name, name, mime: uploaded.mime };
+  }
+
+  async function uploadMarkdownImage(file: File): Promise<MediaReference> {
+    markdownUploads++;
+    try {
+      return await uploadFieldMedia(file);
+    } finally {
+      markdownUploads--;
+    }
   }
 
   /**
@@ -428,48 +528,95 @@
     previewIndex = Math.min(Math.max(shownIndex + delta, 0), Math.max(previewCount - 1, 0));
   }
 
-  /** Opens the preview drawer below the desktop breakpoint, leaving focus where the author was typing. */
+  /** Opens one preview surface: a column on desktop and a drawer on narrow screens. */
   function openPreview(trigger: HTMLButtonElement): void {
     previewTrigger = trigger;
     previewOpen = true;
+    if (!livePreview) refreshManualPreview();
   }
 
-  /** Closes the preview drawer and returns focus to the header button that opened it. */
+  /** Return focus to the opener so closing a manual column or mobile drawer does not lose the focus position. */
   function closePreview(): void {
     if (!previewOpen) return;
     previewOpen = false;
+    if (!livePreview) discardPreview();
     const trigger = previewTrigger;
     previewTrigger = null;
     if (trigger) void tick().then(() => trigger.focus());
   }
 
+  function setMarkdownLivePreview(enabled: boolean): void {
+    if (!markdownEditing || markdownLivePreview === enabled) return;
+    markdownLivePreview = enabled;
+    try {
+      window.localStorage.setItem(MARKDOWN_LIVE_PREVIEW_KEY, enabled ? '1' : '0');
+    } catch {
+      // The toggle still applies to the current editor if browser storage is unavailable.
+    }
+  }
+
+  function refreshManualPreview(): void {
+    if (!previewReady || livePreview || !previewOpen) return;
+    manualPreviewSignature = signature;
+    schedulePreview(true);
+  }
+
   function handleWindowKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || !previewOpen) return;
-    // The delete dialog closes itself on Esc; a key press it already answered must not also shut the drawer.
-    if (deleteOpen) return;
+    // A confirmation dialog closes itself on Escape. Its key press must not also shut the drawer.
+    if (deleteOpen || conversion) return;
     closePreview();
   }
 
-  /**
-   * Preview scheduling: clear the pending one, advance generation, then queue a new one after the debounce window.
-   * When there is a previous result it is kept and only the state is marked as generating — the preview never flashes blank while rescheduling.
-   */
-  function schedulePreview(): void {
+  function clearPreviewTimer(): void {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
+  }
+
+  function discardPreview(): void {
+    clearPreviewTimer();
+    // A response from before the mode changed must not become a manual snapshot.
+    previewGeneration++;
+    markdownQueuedAt = null;
+    previewCards = null;
+    previewIndex = 0;
+    previewStatus = 'empty';
+    manualPreviewSignature = null;
+  }
+
+  /** Keep the previous result mounted while waiting for a replacement. */
+  function schedulePreview(immediate = false): void {
+    clearPreviewTimer();
     const generation = ++previewGeneration;
     if (!hasContent()) {
+      markdownQueuedAt = null;
       previewStatus = 'empty';
       previewCards = null;
       return;
     }
     previewStatus = 'loading';
+
+    const markdown = markdownEditing;
+    if (immediate || (markdown && generation === 1)) {
+      // An explicit request or a stored draft does not need to wait for a typing pause.
+      markdownQueuedAt = null;
+      void runPreview(generation);
+      return;
+    }
+
+    const now = Date.now();
+    markdownQueuedAt = markdown ? (markdownQueuedAt ?? now) : null;
+    const delay = markdownQueuedAt === null ? RICH_PREVIEW_DEBOUNCE_MS : Math.max(0, Math.min(
+      MARKDOWN_PREVIEW_DEBOUNCE_MS,
+      MARKDOWN_PREVIEW_MAX_WAIT_MS - (now - markdownQueuedAt),
+    ));
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
+      markdownQueuedAt = null;
       void runPreview(generation);
-    }, PREVIEW_DEBOUNCE_MS);
+    }, delay);
   }
 
   /** The landing result of one preview request: a success carries the cards, whose faces carry their own media base; a failure carries the state (400 = incomplete fields, anything else = fetch failure). */
@@ -515,7 +662,7 @@
   /** Submission entry: create and edit share one path and fork only in the landing action; duplicate submissions are ignored outright while in flight. */
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (saving) return;
+    if (saving || markdownUploads > 0) return;
     if (isCreate) await create();
     else await save();
   }
@@ -535,10 +682,15 @@
       if (disposed) return;
       // Identity lands first: even if the draft was changed while the request was in flight, later saves still point at the same card.
       note = updated;
+      // A successful response makes the submitted snapshot the baseline even if there is newer local input.
+      baselineDraft = submitted;
       if (draftSignature === submitted) {
         // No new input during the request: the response can safely be collected into the form and reported as saved.
         const type = noteTypes.find((entry) => entry.id === updated.note_type) ?? selectedType;
-        if (type) adoptFields(updated, type);
+        if (type) {
+          adoptFields(updated, type);
+          baselineDraft = draftSignature;
+        }
         toast.success($t('note_edit.saved'));
       }
       // The draft has already been changed: keep what the user is typing (do not adopt it) and do not falsely report "saved".
@@ -606,11 +758,16 @@
     }
   }
 
-  // Live preview trigger point: after loading completes (the first-screen preview), every change to the note type or the field contents reschedules once.
-  // The scheduling is wrapped in untrack: scheduling reads previewCards/previewStatus, and if those were recorded as dependencies it would form
-  // a self-exciting loop of "preview finished → schedule another preview"; the only real dependencies are previewReady and signature.
+  // A live-to-manual transition drops the pending result. Do not track the draft until live preview resumes.
   $effect(() => {
     if (!previewReady) return;
+    if (!livePreview) {
+      untrack(() => {
+        if (previewOpen) closePreview();
+        else discardPreview();
+      });
+      return;
+    }
     const current = signature;
     void current;
     untrack(() => schedulePreview());
@@ -621,16 +778,13 @@
     return () => {
       // Unmount/route change: stop the pending debounce and make every in-flight callback exit before writing state.
       disposed = true;
-      if (debounceTimer !== null) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
-      }
+      clearPreviewTimer();
     };
   });
 </script>
 
 <!-- Esc closes the preview drawer. The drawer is a panel of this page rather than a dialog of its own, so its
-     keyboard dismissal is handled here; an open delete dialog keeps its own Esc. -->
+     keyboard dismissal is handled here; a confirmation dialog handles its own Escape key. -->
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <!-- The sticky action bar carries its own vertical padding, so the page's default bottom padding would
@@ -640,24 +794,29 @@
     title={isCreate ? $t('note_create.title') : $t('note_edit.title')}
     back={{
       href: returnTo,
-      label: returnsToReview ? $t('note_edit.back_review') : $t('note_edit.back'),
+      label: $t(returnPage === '/review' ? 'note_edit.back_review' : returnPage === '/roam' ? 'note_edit.back_roam' : 'note_edit.back'),
       testId: 'note-edit-back',
     }}
   >
-    <!-- Below lg the preview is not a column but a drawer, so it needs a way in. The button is absent at lg,
-         where the preview is already on screen. -->
     {#snippet actions()}
+      {#if markdownEditing}
+        <label class="inline-flex h-10 cursor-pointer items-center gap-2 px-2 text-sm text-muted-foreground">
+          <Checkbox checked={markdownLivePreview} label={$t('note_preview.live')} testId="note-preview-live" onCheckedChange={setMarkdownLivePreview} />
+          <span>{$t('note_preview.live')}</span>
+        </label>
+      {/if}
       <Button
         variant="outline"
         size="lg"
         testId="note-preview-toggle"
-        class="lg:hidden"
+        class={showPreview ? 'lg:hidden' : ''}
+        disabled={!previewReady}
         ariaExpanded={previewOpen}
-        ariaControls="note-preview-panel"
+        ariaControls={showPreview ? 'note-preview-panel' : undefined}
         onclick={(event) => openPreview(event.currentTarget as HTMLButtonElement)}
       >
         <Eye class="size-4" aria-hidden="true" />
-        <span>{$t('note_preview.title')}</span>
+        <span>{$t(livePreview ? 'note_preview.title' : 'note_preview.generate')}</span>
       </Button>
     {/snippet}
   </PageHeader>
@@ -677,7 +836,7 @@
     <p role="alert" data-testid="note-edit-type-missing" class="text-sm text-destructive-foreground">{$t('note_edit.type.missing')}</p>
   {:else}
     <form onsubmit={submit} data-testid="note-editor-form">
-      <div class="grid gap-8 lg:grid-cols-2 lg:items-start">
+      <div class="grid gap-8 lg:items-start {showPreview ? 'lg:grid-cols-2' : ''}">
         <!-- Left column: input. Note type, its fields (every field carries its own formatting and insertion tools)
              and the tags; the tools sit on the field they write into, so nothing has to be scrolled to on a phone. -->
         <div class="min-w-0 space-y-8">
@@ -730,37 +889,111 @@
               {/if}
             </div>
 
+            {#if eligibleFields.length > 0}
+              <SegmentedControl
+                value={editorMode}
+                options={[
+                  { value: 'rich', label: $t('note_edit.mode.rich') },
+                  { value: 'markdown', label: $t('note_edit.mode.markdown') },
+                ]}
+                onValueChange={(next) => (editorMode = next === 'markdown' ? 'markdown' : 'rich')}
+                ariaLabel={$t('note_edit.mode.label')}
+                itemTestIdPrefix="note-editor-mode-"
+              />
+            {/if}
+
             <NoteFieldsForm
               {specs}
               {fields}
               {faceFields}
-              fieldOptions={fieldOptions}
+              {fieldOptions}
               labels={fieldLabels}
               testIdPrefix="note-field"
               upload={uploadFieldMedia}
               pickMedia={pickFieldMedia}
               mediaDeckId={deckId}
               mediaBase={fieldMediaBase}
-            />
+            >
+              {#snippet faceEditor(key, label, richEditor)}
+                {@const field = fieldsByName.get(key)!}
+                {@const html = fieldHTML(key)}
+                {@const format = fieldFormat(field.id)}
+                {@const source = format === 'html' ? undefined : format?.markdown}
+                {@const eligible = eligibleIDs.has(field.id)}
+                {@const markdownMode = eligible && editorMode === 'markdown'}
+                {#if markdownMode && (source !== undefined || html === '')}
+                  {#key noteTypeId}
+                    <MarkdownField
+                      testId="note-field-{key}-markdown"
+                      {label}
+                      rtl={field.rtl}
+                      value={source ?? ''}
+                      onvalue={(value) => setMarkdown(field, value)}
+                      upload={uploadMarkdownImage}
+                    />
+                  {/key}
+                {:else if eligible && source !== undefined}
+                  {@const needsSave = source !== savedSource(field.id)}
+                  <div class="mt-1.5 rounded-md border border-border px-3 py-2">
+                    <p class="text-sm text-muted-foreground">
+                      {$t(needsSave ? (isCreate ? 'note_edit.mode.create_first' : 'note_edit.mode.save_first') : 'note_edit.mode.source_protected')}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      class="mt-2"
+                      testId="note-field-{key}-convert-html"
+                      disabled={needsSave || saving}
+                      onclick={() => (conversion = { field, to: 'html' })}
+                    >{$t('note_edit.mode.convert_html')}</Button>
+                  </div>
+                {:else}
+                  {@render richEditor()}
+                  {#if markdownMode}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      class="mt-2"
+                      testId="note-field-{key}-replace-markdown"
+                      onclick={() => (conversion = { field, to: 'markdown' })}
+                    >{$t('note_edit.mode.replace_markdown')}</Button>
+                  {/if}
+                {/if}
+              {/snippet}
+            </NoteFieldsForm>
 
             {#if occlusionField}
-              <ImageOcclusionEditor
-                value={typeof fields[occlusionField] === 'string' ? (fields[occlusionField] as string) : ''}
-                imageSrc={occlusionImageSrc}
-                onchange={(next) => {
-                  fields[occlusionField] = next;
-                }}
-              />
+              {#if occlusionImageSrc === null}
+                <p class="text-sm text-muted-foreground" data-testid="occlusion-save-first">
+                  {$t(isCreate ? 'note_edit.mode.occlusion_create_first' : 'note_edit.mode.occlusion_save_first')}
+                </p>
+              {:else}
+                <ImageOcclusionEditor
+                  value={fieldHTML(occlusionField)}
+                  imageSrc={occlusionImageSrc}
+                  onchange={(next) => {
+                    fields[occlusionField] = next;
+                  }}
+                />
+              {/if}
             {/if}
 
             {#if showClozeAlternatives && clozeTextFieldName}
-              <ClozeAlternativesEditor
-                textFieldValue={typeof fields[clozeTextFieldName] === 'string' ? (fields[clozeTextFieldName] as string) : ''}
-                metaValue={typeof fields['engram_meta'] === 'string' ? (fields['engram_meta'] as string) : ''}
-                onchange={(next) => {
-                  fields['engram_meta'] = next;
-                }}
-              />
+              {#if clozeTextHTML === null}
+                <p class="text-sm text-muted-foreground" data-testid="cloze-alternatives-save-first">
+                  {$t(isCreate ? 'note_edit.mode.cloze_create_first' : 'note_edit.mode.cloze_save_first')}
+                </p>
+              {:else}
+                <ClozeAlternativesEditor
+                  textFieldValue={clozeTextHTML}
+                  metaValue={fieldHTML('engram_meta')}
+                  onchange={(next) => {
+                    fields['engram_meta'] = next;
+                  }}
+                />
+              {/if}
             {/if}
 
             <label class="block text-sm font-medium text-foreground">{$t('note_edit.tags')}
@@ -784,150 +1017,158 @@
           </div>
         </div>
 
-        <!-- Right column: live preview, rescheduled on input, card type and insertion changes. At lg and wider it is the
-             sticky second column, its height capped at one screen and scrolling inside itself. Below lg it is a drawer:
-             one and the same panel, laid over the page while open and out of the layout while closed, so the form keeps
-             the whole width and no second copy of the preview HTML is ever rendered. -->
-        <div class={previewOpen ? 'min-w-0' : 'hidden min-w-0 lg:sticky lg:top-6 lg:block'}>
-          {#if previewOpen}
-            <!-- Below lg only: the drawer covers the form, and this closes it. Escape is handled by the window handler. -->
-            <div
-              class="fixed inset-0 z-30 bg-overlay backdrop-blur-[2px] lg:hidden"
-              data-testid="note-preview-backdrop"
-              aria-hidden="true"
-              onclick={() => closePreview()}
-            ></div>
-          {/if}
-          <div
-            id="note-preview-panel"
-            data-testid="note-preview-panel"
-            data-open={previewOpen ? 'true' : undefined}
-            role="region"
-            aria-labelledby="note-preview-heading"
-            class={previewOpen
-              ? 'fixed inset-x-0 bottom-0 z-40 flex max-h-[85vh] flex-col overflow-hidden rounded-t-xl border-t border-border bg-surface shadow-2xl max-lg:animate-in max-lg:fade-in-0 max-lg:slide-in-from-bottom-4 max-lg:duration-200 lg:static lg:z-auto lg:max-h-[calc(100vh-3rem)] lg:rounded-lg lg:border lg:shadow-none'
-              : 'hidden max-h-[calc(100vh-3rem)] flex-col overflow-hidden rounded-lg border border-border bg-surface lg:flex'}
-          >
-            <div class="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2.5">
-              <!-- The panel is a region named by this heading at both breakpoints; it is not a modal dialog, since
-                   focus is never trapped inside it. -->
-              <h2 id="note-preview-heading" class="text-sm font-semibold text-foreground">{$t('note_preview.title')}</h2>
-              <!-- The status copy gets a polite live region of its own: it only announces short phrases like "generating/incomplete/failed", while
-                   the card body sits outside the live region so a reschedule does not read the whole HTML out again. -->
-              <div aria-live="polite" class="ml-auto min-w-0 truncate text-right text-xs">
-                {#if previewStatus === 'incomplete'}
-                  <p data-testid="note-preview-incomplete" role="status" class="text-warning">{$t('note_preview.incomplete')}</p>
-                {:else if previewStatus === 'error'}
-                  <p data-testid="note-preview-error" role="alert" class="text-destructive-foreground">{$t('note_preview.failed')}</p>
-                {:else if previewStatus === 'loading' && !previewCards}
-                  <p data-testid="note-preview-loading" role="status" class="text-muted-foreground">{$t('note_preview.loading')}</p>
-                {/if}
-                {#if previewStatus === 'loading' && previewCards}
-                  <p data-testid="note-preview-updating" role="status" class="text-muted-foreground">{$t('note_preview.updating')}</p>
-                {/if}
-              </div>
-              <!-- Drawer only: at lg the preview is a column and needs no dismissal. -->
-              <button
-                type="button"
-                data-testid="note-preview-close"
-                class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:hidden"
-                aria-label={$t('note_preview.close')}
-                title={$t('note_preview.close')}
+        {#if showPreview}
+          <!-- Manual mode leaves the whole width to editing until the author asks for a preview. Both breakpoints
+               use this same panel so a resize never creates a second set of card frames. -->
+          <div class={previewOpen ? 'min-w-0 lg:sticky lg:top-6' : 'hidden min-w-0 lg:sticky lg:top-6 lg:block'}>
+            {#if previewOpen}
+              <!-- Below lg only: the drawer covers the form, and this closes it. Escape is handled by the window handler. -->
+              <div
+                class="fixed inset-0 z-30 bg-overlay backdrop-blur-[2px] lg:hidden"
+                data-testid="note-preview-backdrop"
+                aria-hidden="true"
                 onclick={() => closePreview()}
-              >
-                <X class="size-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <!-- One card at a time: the bar names the shown card and steps through the cards. A single card needs neither. -->
-            {#if shownCard && previewCount > 1}
-              <div class="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1.5" data-testid="note-preview-pager">
+              ></div>
+            {/if}
+            <div
+              id="note-preview-panel"
+              data-testid="note-preview-panel"
+              data-open={previewOpen ? 'true' : undefined}
+              role="region"
+              aria-labelledby="note-preview-heading"
+              class={previewOpen
+                ? 'fixed inset-x-0 bottom-0 z-40 flex max-h-[85vh] flex-col overflow-hidden rounded-t-xl border-t border-border bg-surface shadow-2xl max-lg:animate-in max-lg:fade-in-0 max-lg:slide-in-from-bottom-4 max-lg:duration-200 lg:static lg:z-auto lg:max-h-[calc(100vh-3rem)] lg:rounded-lg lg:border lg:shadow-none'
+                : 'hidden max-h-[calc(100vh-3rem)] flex-col overflow-hidden rounded-lg border border-border bg-surface lg:flex'}
+            >
+              <div class="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2.5">
+                <!-- The panel is a region named by this heading at both breakpoints; it is not a modal dialog, since
+                     focus is never trapped inside it. -->
+                <h2 id="note-preview-heading" class="text-sm font-semibold text-foreground">{$t('note_preview.title')}</h2>
+                <!-- The status copy gets a polite live region of its own: it only announces short phrases like "generating/incomplete/failed", while
+                     the card body sits outside the live region so a reschedule does not read the whole HTML out again. -->
+                <div aria-live="polite" class="ml-auto min-w-0 truncate text-right text-xs">
+                  {#if previewStatus === 'incomplete'}
+                    <p data-testid="note-preview-incomplete" role="status" class="text-warning">{$t('note_preview.incomplete')}</p>
+                  {:else if previewStatus === 'error'}
+                    <p data-testid="note-preview-error" role="alert" class="text-destructive-foreground">{$t('note_preview.failed')}</p>
+                  {:else if previewStatus === 'loading' && !previewCards}
+                    <p data-testid="note-preview-loading" role="status" class="text-muted-foreground">{$t('note_preview.loading')}</p>
+                  {:else if previewStatus === 'ready' && manualPreviewStale}
+                    <p data-testid="note-preview-stale" role="status" class="text-muted-foreground">{$t('note_preview.stale')}</p>
+                  {/if}
+                  {#if previewStatus === 'loading' && previewCards}
+                    <p data-testid="note-preview-updating" role="status" class="text-muted-foreground">{$t('note_preview.updating')}</p>
+                  {/if}
+                </div>
+                {#if !livePreview}
+                  <Button variant="outline" size="xs" class="shrink-0" testId="note-preview-refresh"
+                    disabled={previewStatus === 'loading'} onclick={refreshManualPreview}>
+                    <RefreshCw class="size-3.5" aria-hidden="true" />
+                    {$t('note_preview.refresh')}
+                  </Button>
+                {/if}
                 <button
                   type="button"
-                  data-testid="note-preview-prev"
-                  class="{pagerButton}"
-                  aria-label={$t('note_preview.prev')}
-                  title={$t('note_preview.prev')}
-                  disabled={shownIndex === 0}
-                  onclick={() => stepPreview(-1)}
+                  data-testid="note-preview-close"
+                  class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring {livePreview ? 'lg:hidden' : ''}"
+                  aria-label={$t('note_preview.close')}
+                  title={$t('note_preview.close')}
+                  onclick={() => closePreview()}
                 >
-                  <ChevronLeft class="size-4" aria-hidden="true" />
-                </button>
-                <p class="min-w-0 flex-1 truncate text-center text-xs" aria-live="polite">
-                  <span data-testid="note-preview-position" class="font-medium text-foreground tabular-nums">
-                    {$t('note_preview.position', { current: shownIndex + 1, total: previewCount })}
-                  </span>
-                  <span class="text-muted-foreground" aria-hidden="true"> · </span>
-                  <span data-testid="note-preview-card-name" class="text-muted-foreground">{previewCardName(shownCard)}</span>
-                </p>
-                <button
-                  type="button"
-                  data-testid="note-preview-next"
-                  class="{pagerButton}"
-                  aria-label={$t('note_preview.next')}
-                  title={$t('note_preview.next')}
-                  disabled={shownIndex >= previewCount - 1}
-                  onclick={() => stepPreview(1)}
-                >
-                  <ChevronRight class="size-4" aria-hidden="true" />
+                  <X class="size-4" aria-hidden="true" />
                 </button>
               </div>
-            {/if}
 
-            <div class="min-h-0 flex-1 overflow-y-auto p-4">
-              {#if previewStatus === 'empty'}
-                <p data-testid="note-preview-empty" class="py-8 text-center text-sm text-muted-foreground">{$t('note_preview.empty')}</p>
-              {/if}
-              {#if shownCard}
-                {@const card = shownCard}
-                {@const index = shownIndex}
-                <!-- When the previous result is kept it is dimmed and aria-busy is set, making "stale but still rescheduling" visible instead of a blank flash. -->
-                <div
-                  data-testid="note-preview-result"
-                  aria-busy={previewStatus === 'loading'}
-                  class="space-y-4 transition-opacity duration-150 {previewStatus === 'loading' ? 'opacity-60' : ''}"
-                >
-                    <div class="divide-y divide-border overflow-hidden rounded-md border border-border bg-background">
-                      <div data-testid="note-preview-front-{index}" class="space-y-2 p-4">
-                        <h3 class="text-xs font-medium text-muted-foreground">{$t('note_preview.front')}</h3>
-                        <!-- Only the HTML returned by the preview API reaches the frame: the editor's raw fields never do. -->
-                        <CardFrame
-                          html={card.front.html}
-                          css={faceStyle(NOTE_PREVIEW_CSS, card.front.css)}
-                          bodyClass={card.front.body_class}
-                          side="question"
-                          mediaBase={card.front.media_base}
-                          autoplay={card.front.autoplay ?? false}
-                          avTags={card.front.av_tags ?? []}
-                          title={$t('note_preview.front')}
-                          focusAnswer={false}
-                        />
-                      </div>
-                      <div data-testid="note-preview-back-{index}" class="space-y-2 p-4">
-                        <h3 class="text-xs font-medium text-muted-foreground">{$t('note_preview.back')}</h3>
-                        <!-- Only the HTML returned by the preview API reaches the frame: the editor's raw fields never do. -->
-                        <CardFrame
-                          html={card.back.html}
-                          css={faceStyle(NOTE_PREVIEW_CSS, card.back.css)}
-                          bodyClass={card.back.body_class}
-                          side="answer"
-                          mediaBase={card.back.media_base}
-                          autoplay={card.back.autoplay ?? false}
-                          avTags={card.back.av_tags ?? []}
-                          title={$t('note_preview.back')}
-                        />
-                      </div>
-                    </div>
+              <!-- One card at a time: the bar names the shown card and steps through the cards. A single card needs neither. -->
+              {#if shownCard && previewCount > 1}
+                <div class="flex shrink-0 items-center gap-2 border-b border-border px-2 py-1.5" data-testid="note-preview-pager">
+                  <button
+                    type="button"
+                    data-testid="note-preview-prev"
+                    class="{pagerButton}"
+                    aria-label={$t('note_preview.prev')}
+                    title={$t('note_preview.prev')}
+                    disabled={shownIndex === 0}
+                    onclick={() => stepPreview(-1)}
+                  >
+                    <ChevronLeft class="size-4" aria-hidden="true" />
+                  </button>
+                  <p class="min-w-0 flex-1 truncate text-center text-xs" aria-live="polite">
+                    <span data-testid="note-preview-position" class="font-medium text-foreground tabular-nums">
+                      {$t('note_preview.position', { current: shownIndex + 1, total: previewCount })}
+                    </span>
+                    <span class="text-muted-foreground" aria-hidden="true"> · </span>
+                    <span data-testid="note-preview-card-name" class="text-muted-foreground">{previewCardName(shownCard)}</span>
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="note-preview-next"
+                    class="{pagerButton}"
+                    aria-label={$t('note_preview.next')}
+                    title={$t('note_preview.next')}
+                    disabled={shownIndex >= previewCount - 1}
+                    onclick={() => stepPreview(1)}
+                  >
+                    <ChevronRight class="size-4" aria-hidden="true" />
+                  </button>
                 </div>
               {/if}
+
+              <div class="min-h-0 flex-1 overflow-y-auto p-4">
+                {#if previewStatus === 'empty'}
+                  <p data-testid="note-preview-empty" class="py-8 text-center text-sm text-muted-foreground">{$t(livePreview ? 'note_preview.empty' : 'note_preview.empty_manual')}</p>
+                {/if}
+                {#if shownCard}
+                  {@const card = shownCard}
+                  {@const index = shownIndex}
+                  <!-- Keep the last result mounted while loading. The status line is enough feedback for short Markdown updates. -->
+                  <div
+                    data-testid="note-preview-result"
+                    aria-busy={previewStatus === 'loading'}
+                    class="space-y-4 transition-opacity duration-150 {previewStatus === 'loading' && !markdownEditing ? 'opacity-60' : ''}"
+                  >
+                      <div class="divide-y divide-border overflow-hidden rounded-md border border-border bg-background">
+                        <div data-testid="note-preview-front-{index}" class="space-y-2 p-4">
+                          <h3 class="text-xs font-medium text-muted-foreground">{$t('note_preview.front')}</h3>
+                          <!-- Only the HTML returned by the preview API reaches the frame: the editor's raw fields never do. -->
+                          <CardFrame
+                            html={card.front.html}
+                            css={faceStyle(NOTE_PREVIEW_CSS, card.front.css)}
+                            bodyClass={card.front.body_class}
+                            side="question"
+                            mediaBase={card.front.media_base}
+                            autoplay={card.front.autoplay ?? false}
+                            avTags={card.front.av_tags ?? []}
+                            title={$t('note_preview.front')}
+                            focusAnswer={false}
+                          />
+                        </div>
+                        <div data-testid="note-preview-back-{index}" class="space-y-2 p-4">
+                          <h3 class="text-xs font-medium text-muted-foreground">{$t('note_preview.back')}</h3>
+                          <!-- Only the HTML returned by the preview API reaches the frame: the editor's raw fields never do. -->
+                          <CardFrame
+                            html={card.back.html}
+                            css={faceStyle(NOTE_PREVIEW_CSS, card.back.css)}
+                            bodyClass={card.back.body_class}
+                            side="answer"
+                            mediaBase={card.back.media_base}
+                            autoplay={card.back.autoplay ?? false}
+                            avTags={card.back.av_tags ?? []}
+                            title={$t('note_preview.back')}
+                          />
+                        </div>
+                      </div>
+                  </div>
+                {/if}
+              </div>
             </div>
           </div>
-        </div>
+        {/if}
       </div>
 
       <!-- The action bar sticks to the bottom of the viewport: a long form does not have to be scrolled to the end before saving. -->
       <div class="sticky bottom-0 z-10 -mx-4 mt-8 flex flex-wrap items-center gap-3 border-t border-border bg-background/90 px-4 py-3 backdrop-blur-md sm:-mx-8 sm:px-8">
-        <Button type="submit" size="lg" testId="note-submit" loading={saving}>
+        <Button type="submit" size="lg" testId="note-submit" loading={saving} disabled={markdownUploads > 0}>
           {#if isCreate}
             <Plus class="size-4" aria-hidden="true" />
           {:else}
@@ -986,6 +1227,26 @@
         >
           <Trash2 class="size-4" aria-hidden="true" />
           <span>{$t('notes.delete')}</span>
+        </Button>
+      </div>
+    </Dialog>
+
+    <Dialog
+      open={conversion !== null}
+      onOpenChange={(open) => {
+        if (!open) conversion = null;
+      }}
+      title={$t(conversion?.to === 'html' ? 'note_edit.mode.convert_html' : 'note_edit.mode.replace_markdown')}
+      description={$t(conversion?.to === 'html' ? 'note_edit.mode.convert_html_desc' : 'note_edit.mode.replace_markdown_desc')}
+      testId="note-field-conversion-dialog"
+      size="sm"
+    >
+      <div class="mt-2 flex items-center justify-end gap-2">
+        <Button type="button" variant="outline" size="lg" testId="note-field-conversion-cancel" onclick={() => (conversion = null)}>
+          {$t('note_edit.cancel')}
+        </Button>
+        <Button type="button" variant="danger" size="lg" testId="note-field-conversion-confirm" onclick={confirmConversion}>
+          {$t('note_edit.mode.confirm')}
         </Button>
       </div>
     </Dialog>

@@ -56,6 +56,8 @@ const (
 	CardListSortCreated = "created"
 	// CardListSortNoteType groups a deck's cards by their note type name, then by creation order.
 	CardListSortNoteType = "note_type"
+	// CardListSortCustom groups cards in the deck's saved note order.
+	CardListSortCustom = NoteListSortCustom
 )
 
 // Paging bounds of a deck card list. The defaults and caps are applied by NormalizeCardListOptions, which
@@ -76,6 +78,8 @@ type CardListOptions struct {
 	PerPage int
 	// Sort takes the CardListSort constants; any other value falls back to CardListSortCreated.
 	Sort string
+	// Tags restrict the list to cards whose notes carry any selected tag.
+	Tags []string
 }
 
 // NormalizeCardListOptions applies the paging defaults and bounds in one place.
@@ -92,7 +96,7 @@ func NormalizeCardListOptions(opts CardListOptions) CardListOptions {
 	if opts.PerPage > MaxCardPageSize {
 		opts.PerPage = MaxCardPageSize
 	}
-	if opts.Sort != CardListSortNoteType {
+	if opts.Sort != CardListSortNoteType && opts.Sort != CardListSortCustom {
 		opts.Sort = CardListSortCreated
 	}
 	return opts
@@ -109,19 +113,52 @@ func NormalizeCardListOptions(opts CardListOptions) CardListOptions {
 func (s *CardStore) ListByDeck(ctx context.Context, deckID uint64, opts CardListOptions) ([]Card, int64, error) {
 	opts = NormalizeCardListOptions(opts)
 	build := func() *gorm.DB {
-		return s.visibleCards(ctx).Where("notes.deck_id = ?", deckID)
+		return WhereNoteTagsAny(s.visibleCards(ctx).Where("notes.deck_id = ?", deckID), opts.Tags)
 	}
 	var total int64
 	if err := build().Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count cards of deck %d: %w", deckID, err)
 	}
-	query := s.deckCardOrderQuery(ctx, deckID, opts.Sort).Order(cardOrderClause(opts.Sort, true))
+	query := WhereNoteTagsAny(s.deckCardOrderQuery(ctx, deckID, opts.Sort), opts.Tags).Order(cardOrderClause(opts.Sort, true))
 	var cards []Card
 	offset := (opts.Page - 1) * opts.PerPage
 	if err := query.Select("cards.*").Limit(opts.PerPage).Offset(offset).Find(&cards).Error; err != nil {
 		return nil, 0, fmt.Errorf("list cards of deck %d: %w", deckID, err)
 	}
 	return cards, total, nil
+}
+
+// CountByVisibleDeck counts browseable cards by deck without filtering on per-user study state.
+// Empty decks have no entry; their callers can use the map's zero value.
+func (s *CardStore) CountByVisibleDeck(ctx context.Context, userID uint64) (map[uint64]int64, error) {
+	var rows []struct {
+		DeckID uint64
+		Count  int64
+	}
+	if err := s.visibleCards(ctx).
+		Where("notes.deck_id IN (?)", visibleDeckIDsQuery(s.db, userID)).
+		Select("notes.deck_id, COUNT(*) AS count").
+		Group("notes.deck_id").Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("count visible cards by deck: %w", err)
+	}
+	counts := make(map[uint64]int64, len(rows))
+	for _, row := range rows {
+		counts[row.DeckID] = row.Count
+	}
+	return counts, nil
+}
+
+// PositionByPublicID returns a card's one-based preview position, or zero when it is outside the browse scope.
+func (s *CardStore) PositionByPublicID(ctx context.Context, deckID uint64, sort, publicID string, tags []string) (int64, error) {
+	sort = NormalizeCardListOptions(CardListOptions{Sort: sort}).Sort
+	rows := WhereNoteTagsAny(s.deckCardOrderQuery(ctx, deckID, sort), tags).
+		Select("cards.public_id, ROW_NUMBER() OVER (ORDER BY " + cardOrderClause(sort, true) + ") AS position")
+	var position int64
+	if err := s.db.WithContext(ctx).Table("(?) AS ranked", rows).
+		Select("position").Where("public_id = ?", publicID).Scan(&position).Error; err != nil {
+		return 0, fmt.Errorf("resolve card position in deck %d: %w", deckID, err)
+	}
+	return position, nil
 }
 
 // CardNoteTypeCount is one note type's visible card count in a deck, the grouping behind the deck
@@ -134,11 +171,9 @@ type CardNoteTypeCount struct {
 // CountByNoteType counts one deck's visible cards per note type name, ordered by the name the note
 // type sort orders cards by. Note type rows that share a name produce one entry, which matches the
 // list: cards are sorted by name, so every card under that name forms one contiguous block.
-func (s *CardStore) CountByNoteType(ctx context.Context, deckID uint64) ([]CardNoteTypeCount, error) {
+func (s *CardStore) CountByNoteType(ctx context.Context, deckID uint64, tags []string) ([]CardNoteTypeCount, error) {
 	var counts []CardNoteTypeCount
-	if err := s.visibleCards(ctx).
-		Joins("JOIN note_types ON note_types.id = notes.note_type_id").
-		Where("notes.deck_id = ?", deckID).
+	if err := WhereNoteTagsAny(s.deckCardOrderQuery(ctx, deckID, CardListSortNoteType), tags).
 		Select("note_types.name AS name, COUNT(*) AS count").
 		Group("note_types.name").
 		Order("note_types.name ASC").
@@ -170,6 +205,9 @@ func (s *CardStore) NoteStepPosition(ctx context.Context, deckID uint64, sort st
 		return 0, nil
 	}
 	sort = NormalizeCardListOptions(CardListOptions{Sort: sort}).Sort
+	if sort == CardListSortCustom {
+		return s.customNoteStepPosition(ctx, deckID, fromPosition, forward)
+	}
 	current, ok, err := s.cardAtPosition(ctx, deckID, sort, fromPosition)
 	if err != nil || !ok {
 		return 0, err
@@ -198,6 +236,29 @@ func (s *CardStore) NoteStepPosition(ctx context.Context, deckID uint64, sort st
 	return s.cardPosition(ctx, deckID, sort, target)
 }
 
+// customNoteStepPosition uses the same ordering as the preview and selects the start of
+// the adjacent note's contiguous run. Grouping also skips a note's sibling cards.
+func (s *CardStore) customNoteStepPosition(ctx context.Context, deckID uint64, cursor int, forward bool) (int64, error) {
+	rows := s.deckCardOrderQuery(ctx, deckID, CardListSortCustom).
+		Select("cards.note_id, ROW_NUMBER() OVER (ORDER BY " + cardOrderClause(CardListSortCustom, true) + ") AS position")
+	compare, direction := "<", "DESC"
+	if forward {
+		compare, direction = ">", "ASC"
+	}
+	query := `WITH ordered AS (?), starts AS (
+		SELECT note_id, MIN(position) AS position FROM ordered GROUP BY note_id
+	)
+	SELECT position FROM starts WHERE position ` + compare + ` (
+		SELECT starts.position FROM starts JOIN ordered ON ordered.note_id = starts.note_id
+		WHERE ordered.position = ?
+	) ORDER BY position ` + direction + ` LIMIT 1`
+	var target struct{ Position int64 }
+	if err := s.db.WithContext(ctx).Raw(query, rows, cursor).Scan(&target).Error; err != nil {
+		return 0, fmt.Errorf("find adjacent custom note of deck %d: %w", deckID, err)
+	}
+	return target.Position, nil
+}
+
 // deckCardOrderQuery builds the visible-card query of one deck in one list order. The note type
 // order joins the note types table, because the order and the note step's comparisons need its name.
 func (s *CardStore) deckCardOrderQuery(ctx context.Context, deckID uint64, sort string) *gorm.DB {
@@ -219,6 +280,9 @@ func orderedCardSelect(sort string) string {
 
 // cardOrderClause is the ORDER BY of the list order in the direction the caller needs.
 func cardOrderClause(sort string, ascending bool) string {
+	if sort == CardListSortCustom {
+		return noteCustomOrder + ", cards.ordinal ASC, cards.id ASC"
+	}
 	direction := "DESC"
 	if ascending {
 		direction = "ASC"

@@ -1,5 +1,7 @@
 import { isSupportedLocale, setLocale } from '../lib/i18n';
 import { enhanceShortcodes, playShortcodeSequence } from '../lib/shortcodes';
+import { roamShortcut, roamShortcutForEvent } from '../lib/roam-shortcuts';
+import { highlightCodeBlocks } from './code';
 import { installImageOcclusion } from './image-occlusion';
 import { readMathJaxURL, typesetCard } from './mathjax';
 import type { AVTag } from '../lib/api/types';
@@ -56,6 +58,7 @@ export interface ShowMessage {
    * author is typing in the parent page, and a frame taking the focus would pull it away. True when the parent sent none.
    */
   focus: boolean;
+  roamShortcuts: boolean;
 }
 
 export interface FrameRuntime {
@@ -103,7 +106,7 @@ function parseShow(data: Record<string, unknown>): ShowMessage | null {
   const avTags = Array.isArray(data.avTags) ? data.avTags.filter(isAVTag) : [];
   const seq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : 0;
   const focus = typeof data.focus === 'boolean' ? data.focus : true;
-  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus };
+  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus, roamShortcuts: data.roamShortcuts === true };
 }
 
 function containsMath(html: string): boolean {
@@ -136,6 +139,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
 
   let dark = false;
   let autoplay = false;
+  let roamShortcuts = false;
   let lastHeight = -1;
   let observer: ResizeObserver | null = null;
   let styleElement: HTMLStyleElement | null = null;
@@ -273,6 +277,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
 
   async function show(message: ShowMessage): Promise<void> {
     autoplay = message.autoplay;
+    roamShortcuts = message.roamShortcuts;
 
     side = message.side;
     bodyBase = message.bodyClass;
@@ -301,6 +306,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     // The audio and speech controls are part of the face, so they are attached here, after the content and its typesetting: a card
     // face leaving the parent DOM must not lose its audio or TTS controls.
     enhanceShortcodes([nextRoot]);
+    highlightCodeBlocks(nextRoot);
     if (message.side === 'question' && message.focus) focusAnswer(nextRoot);
     win.onShownHook?.();
     // Autoplay follows the deck setting and starts only the tags this face adds: on the answer side the question's
@@ -407,6 +413,14 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
 
   function onKeyDown(event: KeyboardEvent): void {
     const active = doc.activeElement;
+    if (roamShortcuts && roamShortcut(event.key)) {
+      if (roamShortcutForEvent(event, active)) {
+        // A key reported with postMessage cannot have its default canceled by the parent.
+        event.preventDefault();
+        if (!event.repeat) postKey(event);
+      }
+      return;
+    }
     if (active instanceof HTMLElement) {
       // A type-in face draws its own input (#typeans) rather than an answer control. Enter posts the typed value so the
       // parent can hand it to the server's comparison, and then travels on as the reveal key, as Anki's reviewer does.

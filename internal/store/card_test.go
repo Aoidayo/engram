@@ -174,6 +174,7 @@ func TestCardStoreCountByNoteType(t *testing.T) {
 			create := func(kind string, fields map[string]any) *Note {
 				t.Helper()
 				note := noteOfKind(t, db, deckID, kind)
+				note.TagsJSON = `["` + kind + `"]`
 				if _, err := notes.Create(ctx, note, fields); err != nil {
 					t.Fatalf("Create() error = %v", err)
 				}
@@ -191,7 +192,7 @@ func TestCardStoreCountByNoteType(t *testing.T) {
 			}
 
 			cards := NewCardStore(db)
-			counts, err := cards.CountByNoteType(ctx, deckID)
+			counts, err := cards.CountByNoteType(ctx, deckID, nil)
 			if err != nil {
 				t.Fatalf("CountByNoteType() error = %v", err)
 			}
@@ -211,6 +212,20 @@ func TestCardStoreCountByNoteType(t *testing.T) {
 			}
 			if sum != total {
 				t.Errorf("counts sum to %d, want the deck total %d", sum, total)
+			}
+
+			tags := []string{"cloze"}
+			filtered, err := cards.CountByNoteType(ctx, deckID, tags)
+			if err != nil || !slices.Equal(filtered, want[1:]) {
+				t.Fatalf("filtered counts = %+v, %v; want %+v", filtered, err, want[1:])
+			}
+			page, total, err := cards.ListByDeck(ctx, deckID, CardListOptions{Sort: CardListSortCustom, Tags: tags})
+			if err != nil || total != 2 || len(page) != 2 {
+				t.Fatalf("filtered cards = %d of %d, %v; want 2 of 2", len(page), total, err)
+			}
+			rank, err := cards.PositionByPublicID(ctx, deckID, CardListSortCustom, page[0].PublicID, tags)
+			if err != nil || rank != 1 {
+				t.Errorf("filtered card position = %d, %v; want 1", rank, err)
 			}
 		})
 	}

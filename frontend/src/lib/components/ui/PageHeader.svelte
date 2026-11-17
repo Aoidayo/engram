@@ -6,7 +6,7 @@
   /**
    * Page header: back link / title / one-line description / right-side actions, with the same structure and spacing site-wide.
    *
-   * Only one primary button per page, placed in actions; other actions use outline or ghost.
+   * Reserve primary styling for the main actions. Use outline or ghost for secondary actions.
    * The description is at most one line, and if it can be deleted it should be - the header is a signpost, not a manual.
    */
   interface Props {

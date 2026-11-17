@@ -34,6 +34,7 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 	router.GET("/decks/:id/preview", s.deckPreviewPageRoute)
 	router.GET("/api/v1/decks/:id/preview/cards", s.deckPreviewCards)
 	router.GET("/api/v1/decks/:id/preview/note-step", s.deckPreviewNoteStep)
+	router.GET("/api/v1/decks/:id/preview/card-position", s.deckPreviewCardPosition)
 }
 
 // deckPreviewPageRoute serves GET /decks/:id/preview: the page needs a signed-in session and at
@@ -121,7 +122,7 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 	if !ok {
 		return
 	}
-	opts, ok := previewCardListOptions(c)
+	opts, ok := previewCardListOptions(c, deck.ID)
 	if !ok {
 		return
 	}
@@ -173,7 +174,7 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 	// The grouping costs one count query and only the note type order uses it: a jump target is a
 	// position in that order, so the creation order has nothing to jump to.
 	if opts.Sort == store.CardListSortNoteType {
-		counts, err := s.cards.CountByNoteType(c.Request.Context(), deck.ID)
+		counts, err := s.cards.CountByNoteType(c.Request.Context(), deck.ID, opts.Tags)
 		if err != nil {
 			s.logger.Error("count deck preview note types failed", "deck_id", deck.ID, "error", err)
 			writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
@@ -203,12 +204,12 @@ func (s *Server) previewDeck(c *gin.Context) (*store.Deck, *store.User, bool) {
 	return deck, user, true
 }
 
-// previewCardListOptions parses the page, per_page and sort query parameters.
+// previewCardListOptions parses the page, per_page, sort and repeatable tag query parameters.
 //
 // A parameter that is present but malformed is a request error rather than a silent fallback:
 // a client that sends page=abc expects page 1 and would page through the deck forever without
 // noticing. The paging bounds themselves are the store's NormalizeCardListOptions.
-func previewCardListOptions(c *gin.Context) (store.CardListOptions, bool) {
+func previewCardListOptions(c *gin.Context, deckID uint64) (store.CardListOptions, bool) {
 	opts := store.CardListOptions{Page: 1, Sort: store.CardListSortCreated}
 	if raw, present := c.GetQuery("page"); present {
 		value, err := strconv.Atoi(strings.TrimSpace(raw))
@@ -231,11 +232,26 @@ func previewCardListOptions(c *gin.Context) (store.CardListOptions, bool) {
 		return opts, false
 	}
 	opts.Sort = sort
+	tags, ok := previewTags(c, deckID)
+	if !ok {
+		return opts, false
+	}
+	opts.Tags = tags
 	return store.NormalizeCardListOptions(opts), true
 }
 
+// previewTags applies the same single-deck tag limit as the study picker.
+func previewTags(c *gin.Context, deckID uint64) ([]string, bool) {
+	tags, err := api.ReviewTags([]uint64{deckID}, c.QueryArray("tag"))
+	if err != nil {
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return nil, false
+	}
+	return tags, true
+}
+
 // previewSort reads the sort query parameter: absent means the creation order, and a value outside
-// the two orders is a request error rather than a silent fallback, because the client's cursor and
+// the supported orders is a request error rather than a silent fallback, because the client's cursor and
 // a note step are positions in exactly one order.
 func previewSort(c *gin.Context) (string, bool) {
 	raw, present := c.GetQuery("sort")
@@ -247,6 +263,8 @@ func previewSort(c *gin.Context) (string, bool) {
 		return store.CardListSortCreated, true
 	case store.CardListSortNoteType:
 		return store.CardListSortNoteType, true
+	case store.CardListSortCustom:
+		return store.CardListSortCustom, true
 	}
 	writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
 	return "", false
@@ -290,6 +308,38 @@ func (s *Server) deckPreviewNoteStep(c *gin.Context) {
 		response.Position = &position
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// deckPreviewCardPosition resolves a return link after an edit changed the current card's location.
+func (s *Server) deckPreviewCardPosition(c *gin.Context) {
+	deck, _, ok := s.previewDeck(c)
+	if !ok {
+		return
+	}
+	cardID := strings.TrimSpace(c.Query("card"))
+	if cardID == "" || len(cardID) > 128 {
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return
+	}
+	sort, ok := previewSort(c)
+	if !ok {
+		return
+	}
+	tags, ok := previewTags(c, deck.ID)
+	if !ok {
+		return
+	}
+	position, err := s.cards.PositionByPublicID(c.Request.Context(), deck.ID, sort, cardID, tags)
+	if err != nil {
+		s.logger.Error("resolve deck preview card position failed", "deck_id", deck.ID, "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	var result *int64
+	if position > 0 {
+		result = &position
+	}
+	c.JSON(http.StatusOK, gin.H{"position": result})
 }
 
 // previewNoteStepCursor parses the 1-based cursor position and the direction of one note step.

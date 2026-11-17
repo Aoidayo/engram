@@ -280,6 +280,7 @@ async function previewFront(index = 0): Promise<string> {
 }
 
 beforeEach(() => {
+  window.localStorage?.removeItem('engram-markdown-live-preview');
   setLocale('zh-CN');
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -987,6 +988,46 @@ describe('unified note editor — edit mode', () => {
   });
 });
 
+describe('unified note editor — manual preview', () => {
+  it('drops the pending rich preview on entering Markdown and restores live updates on return', async () => {
+    const pending = deferred<NotePreviewResponse>();
+    const preview = vi.spyOn(apiClient, 'previewNote')
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(createResponse([{ front: '<p>Manual result</p>', back: '' }]));
+    mountEditor({ id: '5' }, {}, [{ ...basicNoteType(), markdown_field_ids: ['front', 'back'] }]);
+    await flush();
+
+    expect(target.querySelector('[data-testid="note-preview-live"]')).toBeNull();
+    setField(FRONT, 'Automatic draft');
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(preview).toHaveBeenCalledTimes(1);
+
+    target.querySelector<HTMLButtonElement>('[data-testid="note-editor-mode-markdown"]')!.click();
+    await flush();
+    pending.resolve(createResponse([{ front: '<p>Outdated</p>', back: '' }]));
+    setInput('note-field-Back-markdown', 'Manual draft');
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(target.querySelector('[data-testid="note-preview-panel"]')).toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[data-testid="note-preview-toggle"]')!.click();
+    await flush();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith('5', 'nt-basic', {
+      Front: 'Automatic draft', Back: { markdown: 'Manual draft' },
+    }, { frame: true });
+    expect(await previewFront()).toContain('Manual result');
+
+    target.querySelector<HTMLButtonElement>('[data-testid="note-editor-mode-rich"]')!.click();
+    await flush();
+    expect(target.querySelector('[data-testid="note-preview-live"]')).toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(preview).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('unified note editor — lifecycle and routes', () => {
   it('cancels the pending debounce on unmount', async () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
@@ -1681,5 +1722,357 @@ describe('unified note editor — preview pager', () => {
     expect(shownLabel()).toBe('2 / 2 Reverse');
     expect(await previewFront()).toContain('SECOND');
     expect(button('next').disabled).toBe(true);
+  });
+});
+
+describe('note editor — Markdown', () => {
+  const markdownBasic = () => ({ ...basicNoteType(), markdown_field_ids: ['front', 'back'] });
+  const source = ' **exact**  \n\n';
+  const legacyHTML = '<i>Legacy answer</i>';
+
+  async function clickEditorControl(testId: string): Promise<void> {
+    const button = document.body.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+    expect(button).not.toBeNull();
+    button!.click();
+    await flush();
+  }
+
+  it('batches quick edits in both fields when Markdown live preview is enabled', async () => {
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(noteFixture({
+      fields: { front: '<p>Saved question</p>', back: '<p>Saved answer</p>' },
+      markdown_fields: { front: 'Saved question', back: 'Saved answer' },
+    }));
+    const preview = vi.spyOn(apiClient, 'previewNote')
+      .mockResolvedValueOnce(createResponse([{ front: '<p>Saved question</p>', back: '<p>Saved answer</p>' }]))
+      .mockResolvedValue(createResponse([{ front: '<p>New question</p>', back: '<p>New answer</p>' }]));
+
+    mountEditor({ id: '5', noteId: '9' }, {}, [markdownBasic()]);
+    await flush();
+    await clickEditorControl('note-preview-live');
+    await vi.advanceTimersByTimeAsync(140);
+    await flush();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(await previewFront()).toContain('Saved question');
+
+    setInput(`${FRONT}-markdown`, 'New question');
+    await flush();
+    await vi.advanceTimersByTimeAsync(80);
+    setInput('note-field-Back-markdown', 'New answer');
+    await flush();
+    await vi.advanceTimersByTimeAsync(139);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(await previewFront()).toContain('Saved question');
+    expect(target.querySelector('[data-testid="note-preview-result"]')?.classList.contains('opacity-60')).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith('5', 'nt-basic', {
+      Front: { markdown: 'New question' }, Back: { markdown: 'New answer' },
+    }, { frame: true });
+    expect(await previewFront()).toContain('New question');
+  });
+
+  it('requests a Markdown preview during continuous input instead of postponing it indefinitely', async () => {
+    const preview = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    mountEditor({ id: '5' }, {}, [markdownBasic()]);
+    await flush();
+    await clickEditorControl('note-editor-mode-markdown');
+    await clickEditorControl('note-preview-live');
+
+    for (let index = 0; index <= 4; index++) {
+      if (index > 0) await vi.advanceTimersByTimeAsync(100);
+      setInput(`${FRONT}-markdown`, `Draft ${index}`);
+      await flush();
+    }
+    await vi.advanceTimersByTimeAsync(19);
+    expect(preview).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenLastCalledWith('5', 'nt-basic', {
+      Front: { markdown: 'Draft 4' },
+    }, { frame: true });
+  });
+
+  it('sends the exact source to preview and save without converting a legacy field when switching modes', async () => {
+    const loaded = noteFixture({
+      fields: { front: '<p><strong>exact</strong></p>\n', back: legacyHTML },
+      markdown_fields: { front: source },
+    });
+    const preview = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(loaded);
+    const saveNote = vi.spyOn(apiClient, 'updateNote').mockResolvedValue(loaded);
+    mountEditor({ id: '5', noteId: '9' }, {}, [markdownBasic()]);
+    await flush();
+
+    const input = target.querySelector<HTMLTextAreaElement>(`[data-testid="${FRONT}-markdown"]`);
+    expect(input?.value).toBe(source);
+    await clickEditorControl('note-field-Back-replace-markdown');
+    await clickEditorControl('note-field-conversion-cancel');
+    const draft = source + 'new <span id="not-in-parent">text</span>';
+    setInput(`${FRONT}-markdown`, draft);
+    await flush();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(preview).not.toHaveBeenCalled();
+    await clickEditorControl('note-preview-toggle');
+    expect(preview).toHaveBeenLastCalledWith('5', 'nt-basic', { Front: { markdown: draft }, Back: legacyHTML }, { frame: true });
+    expect(target.querySelector('#not-in-parent')).toBeNull();
+
+    await clickEditorControl('note-editor-mode-rich');
+    expect(target.querySelector(`[data-testid="${FRONT}"]`)).toBeNull();
+    expect(target.querySelector<HTMLButtonElement>(`[data-testid="${FRONT}-convert-html"]`)?.disabled).toBe(true);
+    await clickEditorControl('note-editor-mode-markdown');
+    expect(target.querySelector<HTMLTextAreaElement>(`[data-testid="${FRONT}-markdown"]`)?.value).toBe(draft);
+    submitForm();
+    await flush();
+    expect(saveNote).toHaveBeenCalledWith('9', expect.objectContaining({
+      fields: { Front: { markdown: draft }, Back: legacyHTML, source_url: '' },
+    }));
+  });
+
+  it('distinguishes an empty saved source from legacy HTML and clears source with an explicit HTML value', async () => {
+    const loaded = noteFixture({ fields: { front: 'Q', back: '' }, markdown_fields: { back: '' } });
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(loaded);
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const saveNote = vi.spyOn(apiClient, 'updateNote').mockResolvedValue(noteFixture({ fields: loaded.fields }));
+    mountEditor({ id: '5', noteId: '9' }, {}, [markdownBasic()]);
+    await flush();
+    expect(target.querySelector<HTMLTextAreaElement>('[data-testid="note-field-Back-markdown"]')?.value).toBe('');
+
+    await clickEditorControl('note-editor-mode-rich');
+    const link = target.querySelector('[data-testid="note-edit-edit-type"]')!;
+    const shortcut = new MouseEvent('click', { button: 0, bubbles: true, cancelable: true });
+    link.dispatchEvent(shortcut);
+    expect(shortcut.defaultPrevented).toBe(false);
+
+    await clickEditorControl('note-field-Back-convert-html');
+    await clickEditorControl('note-field-conversion-confirm');
+    submitForm();
+    await flush();
+    expect(saveNote).toHaveBeenCalledWith('9', expect.objectContaining({
+      fields: { Front: 'Q', Back: { html: '' }, source_url: '' },
+    }));
+  });
+
+  it('guards navigation by comparing the live draft against the last acknowledged save', async () => {
+    const loaded = noteFixture({
+      fields: { front: '<p>A</p>', back: legacyHTML },
+      markdown_fields: { front: 'A' },
+    });
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(loaded);
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const pending = deferred<Note>();
+    vi.spyOn(apiClient, 'updateNote').mockReturnValue(pending.promise);
+    mountEditor({ id: '5', noteId: '9' }, {}, [markdownBasic()]);
+    await flush();
+
+    setInput(`${FRONT}-markdown`, 'B');
+    await flush();
+    submitForm();
+    setInput(`${FRONT}-markdown`, 'A');
+    await flush();
+    pending.resolve({
+      ...loaded,
+      fields: { ...loaded.fields, front: '<p>B</p>' },
+      markdown_fields: { front: 'B' },
+    });
+    await flush();
+
+    expect(target.querySelector<HTMLTextAreaElement>(`[data-testid="${FRONT}-markdown"]`)?.value).toBe('A');
+    const shortcut = new MouseEvent('click', { button: 0, bubbles: true, cancelable: true });
+    target.querySelector('[data-testid="note-edit-edit-type"]')!.dispatchEvent(shortcut);
+    await flush();
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(document.body.querySelector('[data-testid="note-edit-leave-dialog"]')).not.toBeNull();
+  });
+
+  it('defers masks for an unsaved Markdown background and uses matching acknowledged HTML after a save race', async () => {
+    const type = {
+      ...noteType('nt-occlusion', 'Image Occlusion', [
+        noteTypeField('mask', 'Occlusion'),
+        noteTypeField('picture', 'Image'),
+      ]),
+      markdown_field_ids: ['picture'],
+    };
+    const mask = '{{c1::image-occlusion:rect:left=.1:top=.2:width=.3:height=.4}}';
+    const sourceA = '![A](old.png)';
+    const sourceB = '![B](new.png)';
+    const loaded = noteFixture({
+      note_type: type.id,
+      fields: { mask, picture: '<p><img src="old.png" alt="A"></p>' },
+      markdown_fields: { picture: sourceA },
+    });
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(loaded);
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const pending = deferred<Note>();
+    const save = vi.spyOn(apiClient, 'updateNote').mockReturnValue(pending.promise);
+    mountEditor({ id: '5', noteId: '9' }, {}, [type]);
+    await flush();
+
+    const image = () => target.querySelector('[data-testid="occlusion-stage"] img')?.getAttribute('src');
+    expect(image()).toBe('old.png');
+    setInput('note-field-Image-markdown', sourceB);
+    await flush();
+    expect(target.querySelector('[data-testid="occlusion-editor"]')).toBeNull();
+    expect(target.querySelector('[data-testid="occlusion-save-first"]')).not.toBeNull();
+
+    submitForm();
+    expect(save.mock.calls[0]?.[1].fields).toMatchObject({ Occlusion: mask, Image: { markdown: sourceB } });
+    setInput('note-tags-editor', 'keep typing');
+    await flush();
+    pending.resolve({
+      ...loaded,
+      fields: { mask, picture: '<p><img src="new.png" alt="B"></p>' },
+      markdown_fields: { picture: sourceB },
+    });
+    await flush();
+
+    expect(image()).toBe('new.png');
+    expect(target.querySelector<HTMLInputElement>('[data-testid="note-tags-editor"]')?.value).toBe('keep typing');
+  });
+
+  it('preserves the clipboard line endings and untouched separators after a later character edit', async () => {
+    const clipboardText = 'First  \r\nSecond\rThird \t\r';
+    const textareaValue = 'First  \nSecond\nThird \t\n\nOutside';
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const createNotes = vi.spyOn(apiClient, 'createNotes').mockResolvedValue({
+      created: 1, updated: 0, skipped: 0, errors: [], dry_run: false,
+    });
+    mountEditor({ id: '5' }, {}, [markdownBasic()]);
+    await flush();
+    await clickEditorControl('note-editor-mode-markdown');
+
+    const textarea = target.querySelector<HTMLTextAreaElement>(`[data-testid="${FRONT}-markdown"]`)!;
+    setInput(`${FRONT}-markdown`, '\nOutside');
+    await flush();
+    textarea.setSelectionRange(0, 0);
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => clipboardText } });
+    textarea.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(false);
+    // The browser inserts plain text and exposes its line breaks as LF in the textarea.
+    textarea.value = textareaValue;
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    await flush();
+    setInput(`${FRONT}-markdown`, textareaValue.replace('Second', 'Changed'));
+    await flush();
+
+    submitForm();
+    expect(createNotes.mock.calls[0]?.[1].notes[0]?.fields).toEqual({
+      // Keep the pasted bare CR distinct from the adjacent existing line break.
+      Front: { markdown: clipboardText.replace('Second', 'Changed') + '\r\nOutside' },
+    });
+  });
+
+  it.each([
+    { action: 'replaces an existing CRLF', end: 2, displayed: 'A\nB', expected: 'A\nB' },
+    { action: 'inserts before an existing CRLF', end: 1, displayed: 'A\n\nB', expected: 'A\n\r\nB' },
+  ])('keeps a pasted LF where it $action', async ({ end, displayed, expected }) => {
+    const loaded = noteFixture({
+      fields: { front: '<p>A\nB</p>', back: legacyHTML },
+      markdown_fields: { front: 'A\r\nB' },
+    });
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(loaded);
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const save = vi.spyOn(apiClient, 'updateNote').mockResolvedValue(loaded);
+    mountEditor({ id: '5', noteId: '9' }, {}, [markdownBasic()]);
+    await flush();
+
+    const textarea = target.querySelector<HTMLTextAreaElement>(`[data-testid="${FRONT}-markdown"]`)!;
+    textarea.setSelectionRange(1, end);
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => '\n' } });
+    textarea.dispatchEvent(paste);
+    textarea.value = displayed;
+    textarea.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+    await flush();
+
+    submitForm();
+    expect(save.mock.calls[0]?.[1].fields.Front).toEqual({ markdown: expected });
+  });
+
+  function pasteImage(textarea: HTMLTextAreaElement, file: File): Event {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { files: [file], getData: () => '' } });
+    textarea.dispatchEvent(event);
+    return event;
+  }
+
+  it('uploads a pasted Markdown image without replacing edits made during the upload', async () => {
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const pending = deferred<Awaited<ReturnType<typeof apiClient.uploadDeckMedia>>>();
+    const upload = vi.spyOn(apiClient, 'uploadDeckMedia').mockReturnValue(pending.promise);
+    const create = vi.spyOn(apiClient, 'createNotes').mockResolvedValue({
+      created: 1, updated: 0, skipped: 0, errors: [], dry_run: false,
+    });
+    mountEditor({ id: '5' }, {}, [markdownBasic()]);
+    await flush();
+    await clickEditorControl('note-editor-mode-markdown');
+    const key = `${FRONT}-markdown`;
+    const textarea = target.querySelector<HTMLTextAreaElement>(`[data-testid="${key}"]`)!;
+    setInput(key, 'First');
+    await flush();
+    textarea.setSelectionRange(0, 5);
+
+    const file = new File(['image'], 'snapshot.png', { type: 'image/png' });
+    const event = pasteImage(textarea, file);
+    await flush();
+    expect(event.defaultPrevented).toBe(true);
+    expect(upload).toHaveBeenCalledWith('5', file);
+    expect(target.querySelector<HTMLButtonElement>('[data-testid="note-submit"]')?.disabled).toBe(true);
+    submitForm();
+    expect(create).not.toHaveBeenCalled();
+
+    setInput(key, 'Keep the new text ');
+    await flush();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    const sha = '1'.repeat(64);
+    pending.resolve({ sha256: sha, name: `${sha}.png`, mime: 'image/png', bytes: 5, url: '/media/' + sha });
+    await flush();
+    expect(textarea.value).toBe(`Keep the new text ![](${sha}.png)`);
+  });
+
+  it('keeps the Markdown draft when a pasted image upload is rejected', async () => {
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const upload = vi.spyOn(apiClient, 'uploadDeckMedia')
+      .mockRejectedValue(new ApiClientError('Upload too large', { status: 413, code: 'media_too_large' }));
+    mountEditor({ id: '5' }, {}, [markdownBasic()]);
+    await flush();
+    await clickEditorControl('note-editor-mode-markdown');
+    const key = `${FRONT}-markdown`;
+    setInput(key, 'Keep this');
+    await flush();
+    const textarea = target.querySelector<HTMLTextAreaElement>(`[data-testid="${key}"]`)!;
+    pasteImage(textarea, new File(['image'], 'snapshot.png', { type: 'image/png' }));
+    await flush();
+
+    expect(upload).toHaveBeenCalledOnce();
+    expect(toast.error).toHaveBeenCalledWith('文件超过大小上限。');
+    expect(textarea.value).toBe('Keep this');
+    expect(target.querySelector<HTMLButtonElement>('[data-testid="note-submit"]')?.disabled).toBe(false);
+  });
+
+  it('does not send a Markdown draft when the selected type changes', async () => {
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
+    const createNotes = vi.spyOn(apiClient, 'createNotes').mockResolvedValue({
+      created: 1, updated: 0, skipped: 0, errors: [], dry_run: false,
+    });
+    const second = { ...markdownBasic(), id: 'nt-second', name: 'Other type' };
+    mountEditor({ id: '5' }, {}, [markdownBasic(), second]);
+    await flush();
+    await clickEditorControl('note-editor-mode-markdown');
+    setInput(`${FRONT}-markdown`, source);
+    await flush();
+    await selectNoteType('Other type');
+
+    expect(target.querySelector<HTMLTextAreaElement>(`[data-testid="${FRONT}-markdown"]`)?.value).toBe('');
+    setInput(`${FRONT}-markdown`, 'second');
+    await flush();
+    submitForm();
+    await flush();
+    expect(createNotes).toHaveBeenCalledWith('5', {
+      notes: [{ note_type: 'nt-second', fields: { Front: { markdown: 'second' } }, tags: [] }],
+    });
   });
 });

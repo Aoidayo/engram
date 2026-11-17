@@ -463,6 +463,25 @@ func (a *API) ListNotes(ctx context.Context, userID, deckID uint64, opts store.N
 	return notes, total, nil
 }
 
+// MoveNote changes the shared browse order without changing note content or review state.
+func (a *API) MoveNote(ctx context.Context, userID, deckID uint64, noteID, targetID, placement string) error {
+	deck, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
+	if err != nil {
+		return err
+	}
+	noteID, targetID = strings.TrimSpace(noteID), strings.TrimSpace(targetID)
+	if noteID == "" || targetID == "" || noteID == targetID || (placement != "before" && placement != "after") {
+		return newServiceError(http.StatusBadRequest, CodeInvalidRequest, "")
+	}
+	if err := a.notes.MoveInDeck(ctx, deck.ID, noteID, targetID, placement == "after"); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return newServiceError(http.StatusNotFound, CodeNotFound, "")
+		}
+		return fmt.Errorf("move note: %w", err)
+	}
+	return nil
+}
+
 // GetNote reads a single note by external id and requires the caller to be at least reader on the note's deck.
 //
 // The edit page only has a note's external id, and list paging would make "which page it is on" part of correctness;
@@ -486,7 +505,8 @@ func (a *API) GetNote(ctx context.Context, userID uint64, notePublicID string) (
 
 // ImportNote is one note of a bulk import; field names match schema/note-import.schema.json.
 //
-// NoteType is the note type public id and Fields maps a field name to its HTML value.
+// NoteType is the note type public id. Fields holds legacy HTML strings or explicit
+// markdown or html objects keyed by field name or id.
 type ImportNote struct {
 	NoteType    string         `json:"note_type"`
 	Fields      map[string]any `json:"fields"`

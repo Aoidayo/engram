@@ -14,7 +14,7 @@ import (
 // Clone copies all content of a deck (notes and cards) into targetUserID's account ('clone/fork').
 //
 // Key semantics (content and progress kept separate):
-//   - only content columns are copied (note type / fields_json / tags_json / external_ref / source / reference_refs);
+//   - only content columns are copied (note type / fields_json / Markdown field sources / tags_json / external_ref / source / reference_refs);
 //   - each source note type is copied as a new row of the cloned deck, with the same config and styling;
 //   - new notes regenerate cards from the card type, yielding a set of cards with **brand-new ids and brand-new rows**;
 //   - no progress is ever copied: the new cards have no card_states rows, progress in the caller's account starts from zero;
@@ -97,7 +97,7 @@ func (s *DeckStore) Clone(ctx context.Context, src *Deck, targetUserID uint64, n
 				ReferenceRefs: original.ReferenceRefs,
 				CreatedBy:     Ptr(targetUserID),
 			}
-			if _, err := notesStore.SaveInTx(ctx, tx, note, fields); err != nil {
+			if _, err := notesStore.createInTx(ctx, tx, note, fields, &original); err != nil {
 				return fmt.Errorf("clone note %d: %w", original.ID, err)
 			}
 		}

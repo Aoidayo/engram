@@ -196,7 +196,7 @@ type previewCard struct {
 // the payload exactly like the note write path. It reports false when the payload cannot be rendered; the endpoint answers
 // that with one stable invalid_request code, so the cause is not carried along.
 func buildPreview(typeName string, cfg notetype.Config, deck *store.Deck, fields map[string]any, tags []string, forFrame bool) ([]previewCard, bool) {
-	values, err := store.PayloadFieldValues(cfg, fields)
+	values, err := store.PayloadFieldValues(cfg, fields, typeName)
 	if err != nil {
 		return nil, false
 	}

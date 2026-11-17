@@ -6,8 +6,8 @@
       "external_ref": "example-system:doc-1:block-2",
       "note_type": "0198c0de-0000-7000-8000-0000000000a1",
       "fields": {
-        "front": "<p>What is the capital of France?</p>",
-        "back": "<p>Paris.</p>"
+        "front": {"markdown": "**What is the capital of France?**"},
+        "back": {"html": "<p>Paris.</p>"}
       },
       "tags": ["geography", "europe"],
       "source_url": "https://example.com/notes/geography#france"

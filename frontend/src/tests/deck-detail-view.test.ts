@@ -161,16 +161,29 @@ describe('DeckDetailView deck deletion entry', () => {
     expect(html).not.toContain('data-testid="deck-delete-open"');
   });
 
+  it('places the primary Start Roaming action immediately after Start Study', () => {
+    const html = renderView([note('n1')], 'owner');
+    const actions = [...html.matchAll(/<a [^>]*class="([^"]+)" data-testid="(deck-start-review|deck-roam-open)"[^>]*>/g)];
+    expect(actions.map((match) => match[2])).toEqual(['deck-start-review', 'deck-roam-open']);
+    expect(actions[0]?.[1]).toContain('bg-primary');
+    expect(actions[1]?.[1]).toContain('bg-primary');
+    expect(actions[1]?.[1]).toContain('text-primary-foreground');
+    const menu = html.indexOf('data-testid="deck-study-menu"');
+    expect(menu).toBeGreaterThan(actions[0]!.index);
+    expect(menu).toBeLessThan(actions[1]!.index);
+    expect(html).toContain('开始漫游');
+  });
+
   it('keeps the actions each non-owner role may use', () => {
     const editor = renderView([note('n1')], 'editor');
     expect(editor).toContain('data-testid="deck-export-open"');
     expect(editor).toContain('data-testid="create-note-link"');
-    expect(editor).toContain('data-testid="deck-tag-review-open"');
+    expect(editor).toContain('data-testid="deck-study-menu"');
     expect(editor).toContain('data-testid="deck-start-review"');
 
     const reader = renderView([note('n1')], 'reader');
     expect(reader).toContain('data-testid="deck-export-open"');
-    expect(reader).toContain('data-testid="deck-tag-review-open"');
+    expect(reader).toContain('data-testid="deck-study-menu"');
     expect(reader).toContain('data-testid="deck-start-review"');
     expect(reader).not.toContain('data-testid="create-note-link"');
     expect(reader).not.toContain('data-testid="deck-delete-open"');

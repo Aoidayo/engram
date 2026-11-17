@@ -83,6 +83,33 @@ describe('sidebar sync on data changes', () => {
     await vi.waitFor(() => expect(get(sidebarDecks).decks.map((d) => d.name)).toEqual(['Alpha']));
   });
 
+  it('defers a deck change that finishes during roaming until the next study refresh', async () => {
+    const client = stubClient([['Alpha'], ['Alpha', 'Beta']]);
+    let roaming = false;
+    const mayRefresh = () => !roaming;
+    await refreshSidebarDecks(client, false, mayRefresh);
+    roaming = true;
+    handleDataChanged(client, 'decks', mayRefresh);
+    expect(client.getDeckQueueCounts).toHaveBeenCalledTimes(1);
+    roaming = false;
+    await refreshSidebarDecks(client, false, mayRefresh);
+    expect(get(sidebarDecks).decks.map((d) => d.name)).toEqual(['Alpha', 'Beta']);
+  });
+
+  it('does not start a queued refresh after navigating into roaming', async () => {
+    const client = stubClient([['Alpha'], ['Beta']]);
+    let roaming = false;
+    const mayRefresh = () => !roaming;
+    const first = refreshSidebarDecks(client, true, mayRefresh);
+    handleDataChanged(client, 'decks', mayRefresh);
+    roaming = true;
+    await first;
+    expect(client.getDeckQueueCounts).toHaveBeenCalledTimes(1);
+    roaming = false;
+    await refreshSidebarDecks(client, false, mayRefresh);
+    expect(get(sidebarDecks).decks.map((d) => d.name)).toEqual(['Beta']);
+  });
+
   it('only marks the list stale on review answers, then refetches on the next navigation', async () => {
     const client = stubClient([['Alpha'], ['Alpha']]);
     await refreshSidebarDecks(client, true);

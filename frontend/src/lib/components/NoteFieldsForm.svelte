@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { t } from '../i18n';
   import { arrayToLines, linesToArray, type FieldSpec } from '../card-fields';
   import Checkbox from './ui/Checkbox.svelte';
@@ -28,6 +29,8 @@
      * without this prop no field gets it.
      */
     faceFields?: readonly string[];
+    /** Selects the editor for each face field without duplicating its regular rich-text editor. */
+    faceEditor?: Snippet<[key: string, label: string, richEditor: Snippet]>;
     /** Prefix for generating data-testid: `<prefix>-<field name>`. */
     testIdPrefix?: string;
     /**
@@ -52,6 +55,7 @@
     specs,
     fields,
     faceFields = [],
+    faceEditor,
     testIdPrefix = 'note-field',
     fieldOptions = {},
     labels = {},
@@ -144,19 +148,26 @@
         {/if}
       </div>
       {#if spec.control === 'textarea' && faceFields.includes(spec.key)}
-        <div class="mt-1.5">
-          <RichTextField
-            value={asString(spec.key)}
-            label={fieldLabel}
-            testId="{testIdPrefix}-{spec.key}"
-            options={fieldOptions[spec.key]}
-            {upload}
-            {pickMedia}
-            {mediaDeckId}
-            {mediaBase}
-            onvalue={(value) => setString(spec.key, value)}
-          />
-        </div>
+        {#snippet richEditor()}
+          <div class="mt-1.5">
+            <RichTextField
+              value={asString(spec.key)}
+              label={fieldLabel}
+              testId="{testIdPrefix}-{spec.key}"
+              options={fieldOptions[spec.key]}
+              {upload}
+              {pickMedia}
+              {mediaDeckId}
+              {mediaBase}
+              onvalue={(value) => setString(spec.key, value)}
+            />
+          </div>
+        {/snippet}
+        {#if faceEditor}
+          {@render faceEditor(spec.key, fieldLabel, richEditor)}
+        {:else}
+          {@render richEditor()}
+        {/if}
       {:else if spec.control === 'textarea'}
         <textarea
           data-testid="{testIdPrefix}-{spec.key}"

@@ -231,7 +231,7 @@ describe('ReviewView scrolling', () => {
     expect(bar().querySelectorAll('[data-rating]')).toHaveLength(4);
 
     const exit = target.querySelector('[data-testid="review-exit"]') as HTMLAnchorElement;
-    expect(exit.getAttribute('href')).toBe('/');
+    expect(exit.getAttribute('href')).toBe('/study/today');
     expect(exit.getAttribute('aria-label')).not.toBe('');
   });
 });

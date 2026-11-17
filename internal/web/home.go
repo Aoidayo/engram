@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// homeRoute serves GET / (the "Today" home page). The two branches are mutually exclusive, and their written order is their priority:
+// homeRoute serves GET / (the roaming overview). The two branches are mutually exclusive, and their written order is their priority:
 //
 //  1. First-run window: while there is no active admin the home page has nothing to show, so send the visitor straight to the setup page,
 //     not even giving them the SPA shell. `/setup` 404s on its own once an admin appears (see setupPage), so this redirect only takes
@@ -21,4 +21,11 @@ func (s *Server) homeRoute(c *gin.Context) {
 		return
 	}
 	s.shell.ServeIndex(c)
+}
+
+// studyTodayPageRoute keeps the scheduled study dashboard separate from the default roaming overview.
+func (s *Server) studyTodayPageRoute(c *gin.Context) {
+	if _, ok := s.requireUser(c); ok {
+		s.shell.ServeIndex(c)
+	}
 }

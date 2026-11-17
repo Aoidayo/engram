@@ -282,7 +282,7 @@ func TestNoteTypePreviewRequiresEditor(t *testing.T) {
 func TestNotePreviewRequiresSessionAndCSRF(t *testing.T) {
 	srv, db, ownerID, cookies, csrf := newNotesServer(t)
 	deck := seedDeck(t, db, ownerID, "Preview")
-	payload, _ := json.Marshal(notePreviewRequest{NoteType: stockNoteTypePublicID(t, db, deck.ID, "basic"), Fields: map[string]any{"front": "a", "back": "b"}})
+	payload, _ := json.Marshal(notePreviewRequest{NoteType: stockNoteTypePublicID(t, db, deck.ID, "basic"), Fields: map[string]any{"front": map[string]any{"markdown": "**a**"}, "back": "b"}})
 	request := func(withCookie, withCSRF bool) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/decks/"+deck.PublicID+"/notes/preview", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")

@@ -49,3 +49,32 @@ func TestShippedSchemaExamplesValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestNoteImportSchemaAcceptsExplicitFieldFormats(t *testing.T) {
+	sch, err := jsonschema.NewCompiler().Compile("../../schema/note-import.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, fieldValue string
+		valid            bool
+	}{
+		{"legacy HTML", `"<p>rich</p>"`, true},
+		{"Markdown", `{"markdown":"**bold**"}`, true},
+		{"explicit empty HTML", `{"html":""}`, true},
+		{"both formats", `{"html":"","markdown":""}`, false},
+		{"non-string Markdown", `{"markdown":7}`, false},
+		{"unknown key", `{"html":"","unknown":1}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := jsonschema.UnmarshalJSON(strings.NewReader(
+				`{"notes":[{"note_type":"basic-id","fields":{"Front":` + tt.fieldValue + `}}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sch.Validate(doc); (err == nil) != tt.valid {
+				t.Errorf("valid = %v, want %v (error %v)", err == nil, tt.valid, err)
+			}
+		})
+	}
+}

@@ -76,7 +76,12 @@ let sessionGeneration = 0;
  * Failure only affects this one place in the sidebar: the previous result is kept and nothing is thrown to the page - a failed nav fetch should not interrupt the page the user is viewing.
  * When the queue counts fail on their own the deck names are still shown, just without numbers.
  */
-export function refreshSidebarDecks(client: ApiClient, force = false): Promise<void> {
+export function refreshSidebarDecks(client: ApiClient, force = false, mayRefresh = () => true): Promise<void> {
+  // A write can finish after the user enters a route that must not read the study queue.
+  if (!mayRefresh()) {
+    if (force) markSidebarStale();
+    return Promise.resolve();
+  }
   const now = Date.now();
   if (inflight) {
     if (force) refreshAgain = true;
@@ -102,7 +107,7 @@ export function refreshSidebarDecks(client: ApiClient, force = false): Promise<v
         inflight = null;
         if (refreshAgain) {
           refreshAgain = false;
-          void refreshSidebarDecks(client, true);
+          void refreshSidebarDecks(client, true, mayRefresh);
         }
       }
     }
@@ -123,12 +128,12 @@ function markSidebarStale(): void {
  * Sync the sidebar from the API layer's change notifications (subscribers of ApiClient.onDataChanged):
  * deck create/rename/delete, card and quota changes refetch immediately; review answers only mark it stale.
  */
-export function handleDataChanged(client: ApiClient, kind: DataChangeKind): void {
+export function handleDataChanged(client: ApiClient, kind: DataChangeKind, mayRefresh = () => true): void {
   if (kind === 'review') {
     markSidebarStale();
     return;
   }
-  void refreshSidebarDecks(client, true);
+  void refreshSidebarDecks(client, true, mayRefresh);
 }
 
 /** Cleared on logout and whenever the session changes, so the next person to log in does not briefly see the previous user's decks. */

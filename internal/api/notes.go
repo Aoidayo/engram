@@ -33,6 +33,7 @@ func (a *API) listNotes(c *gin.Context) {
 		Query:   c.Query("q"),
 		Tag:     c.Query("tag"),
 		Status:  c.Query("status"),
+		Sort:    c.Query("sort"),
 	})
 	notes, total, err := a.ListNotes(ctx, u.ID, d.ID, opts)
 	if err != nil {
@@ -42,6 +43,36 @@ func (a *API) listNotes(c *gin.Context) {
 	out := a.NotesJSON(ctx, u.ID, notes)
 	// The effective values echoed back are exactly the result of NormalizeNoteListOptions, not clamped a second time here.
 	c.JSON(http.StatusOK, gin.H{"notes": out, "total": total, "page": opts.Page, "per_page": opts.PerPage})
+}
+
+type moveNoteRequest struct {
+	NoteID    string `json:"note_id"`
+	TargetID  string `json:"target_id"`
+	Placement string `json:"placement"`
+}
+
+func (a *API) moveNote(c *gin.Context) {
+	u, _ := CurrentUser(c)
+	ctx := c.Request.Context()
+	publicID, ok := pathPublicID(c, "id")
+	if !ok {
+		return
+	}
+	deck, err := a.decks.ByPublicID(ctx, publicID)
+	if err != nil {
+		abortNotFound(c)
+		return
+	}
+	var req moveNoteRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		abortError(c, http.StatusBadRequest, CodeInvalidRequest, "")
+		return
+	}
+	if err := a.MoveNote(ctx, u.ID, deck.ID, req.NoteID, req.TargetID, req.Placement); err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 // listDeckTags lists the tags inside a deck with their note counts, scope: read (the logic lives in the service layer's DeckTags).
@@ -115,6 +146,16 @@ func (a *API) NotesJSON(ctx context.Context, userID uint64, notes []store.Note) 
 	return out
 }
 
+// NoteJSON renders one note for editing. The stored HTML remains the canonical
+// field value; editors receive the original Markdown separately when it exists.
+func (a *API) NoteJSON(ctx context.Context, userID uint64, note *store.Note) map[string]any {
+	out := a.NotesJSON(ctx, userID, []store.Note{*note})[0]
+	if sources := store.MarkdownFieldSources(note.MarkdownFieldsJSON); len(sources) != 0 {
+		out["markdown_fields"] = sources
+	}
+	return out
+}
+
 // noteExtra decodes the note-level metadata stored as JSON text, so a caller reads back the value it wrote.
 // A note without metadata, or a row whose text is not valid JSON, yields nil rather than failing the read.
 func noteExtra(raw *string) any {
@@ -150,7 +191,7 @@ func (a *API) getNote(c *gin.Context) {
 		writeServiceError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, a.NotesJSON(ctx, u.ID, []store.Note{*n})[0])
+	c.JSON(http.StatusOK, a.NoteJSON(ctx, u.ID, n))
 }
 
 // importNotes bulk-adds/updates cards: idempotent per (deck_id, external_ref).
@@ -214,7 +255,7 @@ func (a *API) updateNote(c *gin.Context) {
 		writeServiceError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, a.NotesJSON(ctx, u.ID, []store.Note{*updated})[0])
+	c.JSON(http.StatusOK, a.NoteJSON(ctx, u.ID, updated))
 }
 
 // deleteNote soft-deletes a card (progress is kept, an accidental delete can be undone).

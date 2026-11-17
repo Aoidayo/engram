@@ -160,7 +160,7 @@ type exportDeckIn struct {
 // importNoteIn is the input for a single note; field names match schema/note-import.schema.json.
 type importNoteIn struct {
 	NoteType    string         `json:"note_type,omitempty" jsonschema:"public id of the note type; list_note_types returns the deck's note types and get_note_type their field names"`
-	Fields      map[string]any `json:"fields" jsonschema:"field values keyed by field name; every value is an HTML string (the server maps names to field ids)"`
+	Fields      map[string]any `json:"fields" jsonschema:"field values keyed by name or ID; use an HTML string or a single-key object with a markdown or html string"`
 	ExternalRef string         `json:"external_ref,omitempty" jsonschema:"caller-defined idempotency key, unique per deck"`
 	// NoteID addresses an existing note by public id and rewrites it in place; mutually exclusive with external_ref.
 	NoteID string   `json:"note_id,omitempty" jsonschema:"address an existing note by public id to rewrite in place; mutually exclusive with external_ref"`
@@ -235,7 +235,7 @@ type updateNoteIn struct {
 	NoteID string `json:"note_id" jsonschema:"the public id of the note to update"`
 	// NoteType is the note type public id the new field values belong to.
 	NoteType string         `json:"note_type" jsonschema:"public id of the note type the new field values belong to"`
-	Fields   map[string]any `json:"fields" jsonschema:"new field values keyed by field name; every value is an HTML string"`
+	Fields   map[string]any `json:"fields" jsonschema:"new field values keyed by name or ID; use an HTML string or a single-key object with a markdown or html string"`
 	Tags     []string       `json:"tags,omitempty" jsonschema:"replacement tags"`
 }
 
@@ -405,7 +405,7 @@ func (s *Server) getNote(ctx context.Context, id Identity, in getNoteIn) (any, e
 	if err != nil {
 		return nil, err
 	}
-	return s.api.NotesJSON(ctx, id.User.ID, []store.Note{*n})[0], nil
+	return s.api.NoteJSON(ctx, id.User.ID, n), nil
 }
 
 // listNoteTypes lists a deck's note types: it goes through the same service method as REST `GET /decks/:id/note-types`.
@@ -612,7 +612,7 @@ func (s *Server) updateNote(ctx context.Context, id Identity, in updateNoteIn) (
 	if err != nil {
 		return nil, err
 	}
-	return s.api.NotesJSON(ctx, id.User.ID, []store.Note{*updated})[0], nil
+	return s.api.NoteJSON(ctx, id.User.ID, updated), nil
 }
 
 func (s *Server) deleteNote(ctx context.Context, id Identity, in deleteNoteIn) (any, error) {

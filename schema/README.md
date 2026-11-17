@@ -7,7 +7,7 @@ server remains the source of truth for validation.
 
 | File | Describes |
 |---|---|
-| `note-import.schema.json` | Request body of the bulk note endpoint `POST /api/v1/decks/:id/notes`: `note_type` plus `fields` as a map from field name to HTML string |
+| `note-import.schema.json` | Request body of the bulk note endpoint `POST /api/v1/decks/:id/notes`: `note_type` plus `fields` as a map from field name or ID to a field value |
 | `note-bulk.schema.json` | Request body of the notes bulk action endpoint `POST /api/v1/notes/bulk` |
 
 ## `note-bulk.schema.json`
@@ -46,11 +46,25 @@ The request carries a `notes` array (1 to 500 entries) plus the `dry_run` and
 
 Each note names its note type with `note_type`, the opaque **public id** returned by
 `GET /api/v1/decks/:id/note-types`, and sends `fields` as an object from field name to
-HTML string. There is no per-kind shape any more: every field value is an HTML string,
-including a numeric value (`"100"`) and a boolean (`"true"`), and list-like fields join
-their items with `<br>`. The server maps each field name to the note type's field id and
-rejects an unknown name with a per-row error that names it. A field the payload omits
-becomes the empty string.
+field value. Field IDs are also accepted as keys. An unknown field key is reported
+as a per-row error. A field the payload omits becomes the empty string.
+
+| Field value | Effect |
+|---|---|
+| `"<p>HTML</p>"` | Writes a legacy HTML string. On the same note type, a legacy string preserves existing source only when the stored HTML is unchanged. |
+| `{"markdown":"**bold**"}` | Stores the exact source and writes its rendered HTML. Only eligible fields accept Markdown. |
+| `{"html":"<p>HTML</p>"}` | Writes HTML and discards existing Markdown source, even if the HTML is unchanged. |
+
+Use strings such as `"100"` and `"true"` for structured numeric and boolean fields.
+For list-like fields, join items with `<br>`.
+
+Note-type responses give eligible field IDs in `markdown_field_ids` in config order.
+A stored image-occlusion mask can impose an additional restriction when saving a note.
+Single-note reads and updates still return stored HTML strings in `fields`. If the note
+has saved Markdown source, they also return `markdown_fields` keyed by field ID.
+List responses do not include source. The same input shapes work for single-note
+updates and the session editor's preview. The preview renders the submitted values
+without changing stored notes.
 
 The request names the note type with `note_type` only. There is no `kind` key: the server has
 no field for it, so a note that sends `kind` without `note_type` names no note type and the
@@ -79,7 +93,8 @@ What JSON Schema cannot express and the server enforces instead:
 
 - A note type id must belong to the deck in the path and must exist; the schema only
   requires a non-empty string.
-- A field name must be declared by the note type; the schema accepts any string key.
+- A field name or ID must be declared by the note type; the schema accepts any string key.
+- The note type and existing note content determine which fields can accept Markdown.
 - `numeric` accepts an answer when either tolerance matches; both tolerances are
   optional and their combination is a runtime rule.
 
@@ -106,7 +121,7 @@ syntax-only fallback is `python3 -m json.tool <file>`.
 ## Examples
 
 - `examples/note-import.example.json` — a valid bulk import request exercising five note
-  types, with `fields` as a map from field name to HTML string.
+  types, including legacy HTML and explicit Markdown and HTML field values.
 - `examples/note-bulk.example.json` — a valid bulk tag action on three notes.
 
 Both examples are sanitised: they use `example.com`, a neutral `example-system` source

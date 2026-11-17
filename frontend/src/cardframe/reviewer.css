@@ -39,6 +39,43 @@ body {
    layer and so always outranks them, and the utility classes of engram's own controls sit in a later layer and keep
    their look. */
 @layer base {
+  #qa :where(code:not(pre code)) {
+    padding: 0.1em 0.3em;
+    border-radius: 0.25em;
+    background-color: var(--muted);
+    color: var(--foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
+
+  #qa :where(pre:has(> code)) {
+    overflow-x: auto;
+    padding: 0.75rem 1rem;
+    margin-block: 0.75rem;
+    border-radius: var(--radius);
+    background-color: var(--muted);
+    color: var(--foreground);
+    text-align: left;
+    white-space: pre;
+  }
+
+  #qa :where(pre > code .hljs-keyword, pre > code .hljs-literal, pre > code .hljs-built_in) {
+    color: light-dark(#a31545, #ff9da4);
+  }
+
+  #qa :where(pre > code .hljs-string, pre > code .hljs-regexp, pre > code .hljs-attribute) {
+    color: light-dark(#216733, #a8e6a1);
+  }
+
+  #qa :where(pre > code .hljs-title, pre > code .hljs-type, pre > code .hljs-number, pre > code .hljs-tag, pre > code .hljs-name) {
+    color: light-dark(#16478b, #a6c8ff);
+  }
+
+  #qa :where(pre > code .hljs-comment, pre > code .hljs-quote) {
+    color: light-dark(#526071, #a4adba);
+  }
+
   #qa :where(img, video) {
     display: revert;
   }

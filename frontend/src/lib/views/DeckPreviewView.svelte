@@ -25,7 +25,7 @@
    *
    * The cursor is a position in the whole deck, and one request fetches the page that contains it.
    * Moving inside a fetched page is local; crossing a page boundary fetches the next one. The order
-   * can switch between creation order and note type grouping, which resets the cursor because the
+   * can switch between creation, note type and custom order, which resets the cursor because the
    * card at position N changes. The header carries two jumps: the card number, and the note type
    * selector that the note type order adds, whose options are the server's grouping of the deck.
    * A note step skips the remaining cards of a multi-card note; the server resolves where it lands
@@ -37,6 +37,9 @@
   const perPage = 20;
 
   let sort = $state<DeckPreviewSort>('created');
+  function initialSort(): DeckPreviewSort {
+    return $routeStore.query.sort === 'custom' ? 'custom' : 'created';
+  }
   // Zero-based position across the whole deck, not inside the fetched page.
   let position = $state(0);
   // Pages already fetched, keyed by their 1-based page number, so moving back inside the loaded
@@ -96,11 +99,12 @@
   }
 
   onMount(() => {
+    sort = initialSort();
     if (deckId) void load(1);
   });
 
   function changeSort(value: string): void {
-    const next: DeckPreviewSort = value === 'note_type' ? 'note_type' : 'created';
+    const next: DeckPreviewSort = value === 'custom' || value === 'note_type' ? value : 'created';
     if (next === sort) return;
     sort = next;
     position = 0;
@@ -227,6 +231,7 @@
   const sortOptions = $derived([
     { value: 'created', label: $t('deck.preview.sort.created') },
     { value: 'note_type', label: $t('deck.preview.sort.note_type') },
+    { value: 'custom', label: $t('notes.order.custom') },
   ]);
 </script>
 
@@ -240,7 +245,7 @@
 <Page class={cn('flex min-h-[calc(100dvh-var(--app-header-h,0px))] flex-col', showNav && 'pb-0')}>
   <PageHeader
     title={$t('deck.preview.title')}
-    back={{ href: `/decks/${encodeURIComponent(deckId)}`, label: $t('deck.preview.back'), testId: 'preview-back-to-deck' }}
+    back={{ href: `/decks/${encodeURIComponent(deckId)}${sort === 'created' ? '?sort=created' : ''}`, label: $t('deck.preview.back'), testId: 'preview-back-to-deck' }}
     testId="preview-title"
   >
     {#snippet meta()}

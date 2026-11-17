@@ -377,4 +377,56 @@ describe('NoteEditView cloze alternatives integration', () => {
     const resetMeta = JSON.parse(resetMetaStr);
     expect(resetMeta).toEqual({ cloze_accept: {} });
   });
+
+  it('preserves alternatives and waits for canonical cloze HTML after a Markdown edit', async () => {
+    routeStore.set(matchRoute('/decks/d1/notes/n_edit'));
+    const initialSource = '{{c1::**Paris**}}';
+    const draftSource = '{{c1::**Rome**}}';
+    const rawMeta = JSON.stringify({ cloze_accept: { '1': { Paris: ['City of Light'] } } });
+    const loaded: Note = {
+      id: 'n_edit',
+      deck_id: 'd1',
+      note_type: 'nt_cloze',
+      fields: { f_text: '<p>{{c1::<strong>Paris</strong>}}</p>', f_meta: rawMeta },
+      markdown_fields: { f_text: initialSource },
+      tags: [],
+      created_at: '',
+      updated_at: '',
+      external_ref: null,
+      suspended: false,
+    };
+    const updated: Note = {
+      ...loaded,
+      fields: { f_text: '<p>{{c1::<strong>Rome</strong>}}</p>', f_meta: rawMeta },
+      markdown_fields: { f_text: draftSource },
+    };
+    vi.spyOn(apiClient, 'listNoteTypes').mockResolvedValue({
+      note_types: [{ ...clozeTypeWithMeta, markdown_field_ids: ['f_text'] }],
+    });
+    vi.spyOn(apiClient, 'frameMediaBase').mockResolvedValue('');
+    vi.spyOn(apiClient, 'previewNote').mockResolvedValue({ cards: [] });
+    vi.spyOn(apiClient, 'getNote').mockResolvedValue(loaded);
+    const save = vi.spyOn(apiClient, 'updateNote').mockResolvedValue(updated);
+    target = document.createElement('div');
+    document.body.appendChild(target);
+    instance = mount(NoteEditView, { target });
+    await flush();
+
+    const canonical = () => target.querySelector('[data-testid="cloze-alt-canonical"]')?.textContent?.trim();
+    expect(canonical()).toBe('Paris');
+    const textarea = target.querySelector<HTMLTextAreaElement>('[data-testid="note-field-Text-markdown"]')!;
+    textarea.value = draftSource;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    expect(target.querySelector('[data-testid="cloze-alternatives-editor"]')).toBeNull();
+    expect(target.querySelector('[data-testid="cloze-alternatives-save-first"]')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[data-testid="note-submit"]')!.click();
+    await flush();
+    expect(save.mock.calls[0]?.[1].fields).toMatchObject({
+      Text: { markdown: draftSource },
+      engram_meta: rawMeta,
+    });
+    expect(canonical()).toBe('Rome');
+  });
 });

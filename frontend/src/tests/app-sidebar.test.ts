@@ -77,6 +77,21 @@ describe('AppSidebar', () => {
     authStore.set({ initialized: false, loading: false, authenticated: false, user: null, error: null });
   });
 
+  it('lists Roam before Study in the sidebar navigation', () => {
+    signIn('user');
+    const { html } = render(AppSidebar);
+    expect(html).toMatch(/data-testid="sidebar-roam"[\s\S]*data-testid="sidebar-study"/);
+  });
+
+  it.each([false, true])('omits the study due count when collapsed is %s', (collapsed) => {
+    signIn('user');
+    sidebarDecks.set({ decks: [], totalDue: 36 });
+    const { html } = render(AppSidebar, { props: { collapsed } });
+    const studyLink = html.match(/<a href="\/review"[^>]*>[\s\S]*?<\/a>/)?.[0];
+    expect(studyLink).toContain('学习');
+    expect(studyLink).not.toContain('36');
+  });
+
   it('hides the admin entry from a non-admin user', () => {
     signIn('user');
     const { html } = render(AppSidebar);

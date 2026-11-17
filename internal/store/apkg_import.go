@@ -1073,8 +1073,8 @@ func (s *DeckStore) importPackageInTx(ctx context.Context, tx *gorm.DB, actorUse
 	// snapshot: each would keep the name and the later registration would repoint it at its own
 	// bytes, leaving the first import's notes rendering the second one's file. The row lock makes
 	// the second transaction wait and then read the names the first one committed.
-	if err := lockTargetDeck(ctx, tx, deckID); err != nil {
-		return err
+	if _, err := lockDeckForWrite(tx.WithContext(ctx), deckID); err != nil {
+		return fmt.Errorf("import deck package: %w", err)
 	}
 
 	if targetKind == "replace_deck" {
@@ -1455,6 +1455,13 @@ func writeDeckNote(ctx context.Context, tx *gorm.DB, actorUserID, deckID uint64,
 		return created.ID, true, nil
 	}
 
+	// The GUID lookup can predate a concurrent edit. Lock and reload after
+	// preparing media names so inheritance uses the last committed content.
+	var current Note
+	if err := lockNoteRowsForWrite(tx.WithContext(ctx)).Unscoped().First(&current, old.ID).Error; err != nil {
+		return 0, false, fmt.Errorf("reload note %d: %w", old.ID, err)
+	}
+	old = &current
 	oldValues, perr := ParseFieldValues(old.FieldsJSON)
 	if perr != nil {
 		oldValues = nil
@@ -1473,12 +1480,19 @@ func writeDeckNote(ctx context.Context, tx *gorm.DB, actorUserID, deckID uint64,
 			return 0, false, err
 		}
 	}
+	// Packages carry HTML only. A field that changed or moved to a different
+	// type cannot inherit editor source from the old note.
+	var sourceJSON *string
+	if old.NoteTypeID != nil && *old.NoteTypeID == noteTypeID {
+		sourceJSON = encodeMarkdownFieldSources(unchangedMarkdownSources(target.Config, old, values, nil, target.Name))
+	}
 	updates := map[string]any{
-		"note_type_id": noteTypeID,
-		"fields_json":  string(raw),
-		"search_text":  search,
-		"tags_json":    tags,
-		"updated_at":   now,
+		"note_type_id":         noteTypeID,
+		"fields_json":          string(raw),
+		"markdown_fields_json": sourceJSON,
+		"search_text":          search,
+		"tags_json":            tags,
+		"updated_at":           now,
 	}
 	if err := tx.WithContext(ctx).Model(&Note{}).Where("id = ?", old.ID).Updates(updates).Error; err != nil {
 		return 0, false, fmt.Errorf("update note %d: %w", old.ID, err)
@@ -2044,19 +2058,6 @@ func registerDeckMediaNames(ctx context.Context, tx *gorm.DB, deckID uint64, fil
 		if err := names.Upsert(ctx, deckID, name, files[i].sha256hex); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// lockTargetDeck serialises imports that target the same deck before the media naming decision.
-//
-// The no-op update takes a row lock on PostgreSQL, so a concurrent import waits and then reads the
-// names the first one committed instead of deciding against a snapshot that is about to change.
-// SQLite rejects SELECT ... FOR UPDATE and its production connection is a single one, whose write
-// transaction already serialises the import, so a plain update is all this driver needs.
-func lockTargetDeck(ctx context.Context, tx *gorm.DB, deckID uint64) error {
-	if err := tx.WithContext(ctx).Exec("UPDATE decks SET name = name WHERE id = ?", deckID).Error; err != nil {
-		return fmt.Errorf("import deck package: lock target deck: %w", err)
 	}
 	return nil
 }

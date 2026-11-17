@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { setContext, type Snippet } from 'svelte';
+  import { ROAM_FOCUS, type SetRoamFocus } from './roam-focus';
   import { Dialog as BitsDialog } from 'bits-ui';
   import { Menu } from '@lucide/svelte';
   import { t } from '../../i18n';
@@ -52,11 +53,17 @@
   );
 
   let drawerOpen = $state(false);
+  let roamFocus = $state(false);
+  const hideChrome = $derived(routeName === 'roam' && roamFocus);
+  setContext<SetRoamFocus>(ROAM_FOCUS, (enabled) => { roamFocus = enabled; });
+
+  // Roaming keeps any cached badges without asking the scheduler for a new queue count.
+  const mayRefreshSidebar = () => $authStore.authenticated && routeName !== 'roam' && routeName !== 'roam-today';
 
   // The sidebar's deck list and due counts stay in sync with writes: creating, deleting or renaming decks in a page, or adding/removing cards,
   // never changes the route, and refreshing only "when the page changes" would keep showing a stale list until the whole page is reloaded.
   apiClient.onDataChanged = (kind) => {
-    if ($authStore.authenticated) handleDataChanged(apiClient, kind);
+    if ($authStore.authenticated) handleDataChanged(apiClient, kind, mayRefreshSidebar);
   };
 
   // Changing page closes the drawer: links inside the drawer are handled by the global route proxy and do not trigger closing themselves.
@@ -64,9 +71,7 @@
   $effect(() => {
     void $routeStore.path;
     drawerOpen = false;
-    if ($authStore.authenticated) {
-      void refreshSidebarDecks(apiClient);
-    }
+    void refreshSidebarDecks(apiClient, false, mayRefreshSidebar);
   });
 </script>
 
@@ -74,45 +79,50 @@
   <!-- --app-header-h is the height of the narrow-screen top bar, zero once the bar is hidden; a page that fills the viewport
        below the bar subtracts it, the way the selection bar reads --app-sidebar-w. -->
   <div
-    class="flex min-h-screen bg-background text-foreground [--app-header-h:3.5rem] md:[--app-header-h:0px]"
-    style="--app-sidebar-w: {$sidebarCollapsed ? '4rem' : '15rem'}"
+    class={cn('flex min-h-screen bg-background text-foreground',
+      hideChrome ? '[--app-header-h:0px]' : '[--app-header-h:3.5rem] md:[--app-header-h:0px]')}
+    style="--app-sidebar-w: {hideChrome ? '0px' : $sidebarCollapsed ? '4rem' : '15rem'}"
   >
-    <aside
-      class={cn(
-        'app-sidebar sticky top-0 hidden h-screen shrink-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200 ease-out md:block',
-        $sidebarCollapsed ? 'w-16' : 'w-60'
-      )}
-    >
-      <AppSidebar collapsed={$sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed(!$sidebarCollapsed)} {version} />
-    </aside>
+    {#if !hideChrome}
+      <aside
+        class={cn(
+          'app-sidebar sticky top-0 hidden h-screen shrink-0 border-r border-sidebar-border bg-sidebar transition-[width] duration-200 ease-out md:block',
+          $sidebarCollapsed ? 'w-16' : 'w-60'
+        )}
+      >
+        <AppSidebar collapsed={$sidebarCollapsed} onToggleCollapse={() => setSidebarCollapsed(!$sidebarCollapsed)} {version} />
+      </aside>
+    {/if}
 
     <div class="flex min-w-0 flex-1 flex-col">
       <!-- Narrow-screen top bar: the sidebar folds into a drawer, so only the button that opens it and the brand stay here. -->
-      <header
-        class="sticky top-0 z-30 flex h-(--app-header-h) items-center gap-2 border-b border-border bg-background/85 px-3 backdrop-blur-md md:hidden"
-      >
-        <BitsDialog.Root bind:open={drawerOpen}>
-          <BitsDialog.Trigger
-            class="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
-            aria-label={$t('sidebar.open')}
-            data-testid="sidebar-drawer-trigger"
-          >
-            <Menu class="size-5" aria-hidden="true" />
-          </BitsDialog.Trigger>
-          <BitsDialog.Portal>
-            <BitsDialog.Overlay
-              class="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
-            />
-            <BitsDialog.Content
-              class="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-sidebar-border bg-sidebar shadow-xl duration-200 data-[state=open]:animate-in data-[state=open]:slide-in-from-left data-[state=closed]:animate-out data-[state=closed]:slide-out-to-left"
+      {#if !hideChrome}
+        <header
+          class="sticky top-0 z-30 flex h-(--app-header-h) items-center gap-2 border-b border-border bg-background/85 px-3 backdrop-blur-md md:hidden"
+        >
+          <BitsDialog.Root bind:open={drawerOpen}>
+            <BitsDialog.Trigger
+              class="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
+              aria-label={$t('sidebar.open')}
+              data-testid="sidebar-drawer-trigger"
             >
-              <BitsDialog.Title class="sr-only">{$t('sidebar.label')}</BitsDialog.Title>
-              <AppSidebar inDrawer {version} />
-            </BitsDialog.Content>
-          </BitsDialog.Portal>
-        </BitsDialog.Root>
-        <AppLogo />
-      </header>
+              <Menu class="size-5" aria-hidden="true" />
+            </BitsDialog.Trigger>
+            <BitsDialog.Portal>
+              <BitsDialog.Overlay
+                class="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
+              />
+              <BitsDialog.Content
+                class="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r border-sidebar-border bg-sidebar shadow-xl duration-200 data-[state=open]:animate-in data-[state=open]:slide-in-from-left data-[state=closed]:animate-out data-[state=closed]:slide-out-to-left"
+              >
+                <BitsDialog.Title class="sr-only">{$t('sidebar.label')}</BitsDialog.Title>
+                <AppSidebar inDrawer {version} />
+              </BitsDialog.Content>
+            </BitsDialog.Portal>
+          </BitsDialog.Root>
+          <AppLogo />
+        </header>
+      {/if}
 
       <main class="min-w-0 flex-1">
         {@render children()}

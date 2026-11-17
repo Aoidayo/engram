@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -290,7 +291,9 @@ func (s *DeckStore) DeleteMany(ctx context.Context, ids []uint64, dryRun bool) (
 		if err := tx.Model(&Deck{}).Where("id IN ?", ids).Count(&affected).Error; err != nil {
 			return fmt.Errorf("count decks to delete: %w", err)
 		}
-		for _, id := range ids {
+		orderedIDs := slices.Clone(ids)
+		slices.Sort(orderedIDs)
+		for _, id := range orderedIDs {
 			if err := deleteDeckTx(tx, id); err != nil {
 				return fmt.Errorf("delete deck %d: %w", id, err)
 			}
@@ -327,9 +330,22 @@ func deleteNotesTx(tx *gorm.DB, noteQuery string, args ...any) error {
 	return nil
 }
 
+// lockDeckForWrite takes a deck lock before operations on its notes or media.
+// A no-op update works on both databases; it changes neither the name nor the timestamp.
+func lockDeckForWrite(tx *gorm.DB, deckID uint64) (bool, error) {
+	result := tx.Exec("UPDATE decks SET name = name WHERE id = ?", deckID)
+	if result.Error != nil {
+		return false, fmt.Errorf("lock deck for write: %w", result.Error)
+	}
+	return result.RowsAffected != 0, nil
+}
+
 // deleteDeckTx hard-deletes a deck and all its related rows inside the given transaction (no permission check).
 // Deck deletion and user deletion (removing every deck under a user) share this one cascade, so both clean up the same scope.
 func deleteDeckTx(tx *gorm.DB, deckID uint64) error {
+	if _, err := lockDeckForWrite(tx, deckID); err != nil {
+		return err
+	}
 	if err := deleteNotesTx(tx, "SELECT id FROM notes WHERE deck_id = ?", deckID); err != nil {
 		return err
 	}

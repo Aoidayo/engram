@@ -309,7 +309,7 @@ func (s *NoteStore) ChangeNoteType(ctx context.Context, deckID, sourceID, target
 		}
 
 		var notes []Note
-		if err := tx.WithContext(ctx).Where("deck_id = ? AND note_type_id = ?", deckID, source.ID).
+		if err := lockNoteRowsForWrite(tx.WithContext(ctx)).Where("deck_id = ? AND note_type_id = ?", deckID, source.ID).
 			Order("id ASC").Find(&notes).Error; err != nil {
 			return fmt.Errorf("load notes of note type %d: %w", source.ID, err)
 		}
@@ -317,16 +317,28 @@ func (s *NoteStore) ChangeNoteType(ctx context.Context, deckID, sourceID, target
 		var removedIDs []uint64
 		for i := range notes {
 			note := &notes[i]
-			values := remapNoteFields(tgtCfg, fieldPlan, NoteFieldValues(note.FieldsJSON))
+			oldValues := NoteFieldValues(note.FieldsJSON)
+			values := remapNoteFields(tgtCfg, fieldPlan, oldValues)
+			oldSources := MarkdownFieldSources(note.MarkdownFieldsJSON)
+			reserved := reservedMarkdownFields(tgtCfg, target.Name)
+			movedSources := make(map[string]string)
+			for targetID, sourceID := range fieldPlan {
+				source, hasSource := oldSources[sourceID]
+				_, hasValue := oldValues[sourceID]
+				if hasSource && hasValue && !reserved[targetID] {
+					movedSources[targetID] = source
+				}
+			}
 			raw, err := json.Marshal(values)
 			if err != nil {
 				return fmt.Errorf("encode fields of note %d: %w", note.ID, err)
 			}
 			if err := tx.WithContext(ctx).Model(&Note{}).Where("id = ?", note.ID).Updates(map[string]any{
-				"note_type_id": target.ID,
-				"fields_json":  string(raw),
-				"search_text":  noteSearchText(tgtCfg, values),
-				"updated_at":   now,
+				"note_type_id":         target.ID,
+				"fields_json":          string(raw),
+				"markdown_fields_json": encodeMarkdownFieldSources(movedSources),
+				"search_text":          noteSearchText(tgtCfg, values),
+				"updated_at":           now,
 			}).Error; err != nil {
 				return fmt.Errorf("move note %d: %w", note.ID, err)
 			}

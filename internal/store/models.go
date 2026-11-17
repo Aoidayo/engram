@@ -148,9 +148,11 @@ func (d Deck) AutoplayEnabled() bool { return d.Autoplay == nil || *d.Autoplay }
 
 // Note describes \"a fact\" and holds content only, with no user progress at all.
 type Note struct {
-	ID       uint64 `gorm:"primaryKey" json:"-"`
-	PublicID string `gorm:"column:public_id;uniqueIndex" json:"id"`
-	DeckID   uint64 `gorm:"not null;uniqueIndex:idx_notes_deck_external_ref" json:"deck_id"`
+	// CustomPosition is a deck-wide browse rank. Nil leaves a note in the unpositioned tail.
+	CustomPosition *int64 `gorm:"column:custom_position" json:"-"`
+	ID             uint64 `gorm:"primaryKey" json:"-"`
+	PublicID       string `gorm:"column:public_id;uniqueIndex" json:"id"`
+	DeckID         uint64 `gorm:"not null;uniqueIndex:idx_notes_deck_external_ref" json:"deck_id"`
 	// NoteTypeID names the note type that defines this note's fields and templates, and its field ids are the keys of FieldsJSON.
 	// It stays a pointer because a note may be built before its type is resolved, but the column is NOT NULL: migration 0013
 	// gives every existing note a type and tightens it, and the write path rejects a note that names no type. The first
@@ -159,7 +161,9 @@ type Note struct {
 	NoteTypeID *uint64 `gorm:"column:note_type_id;not null;index" json:"note_type_id,omitempty"`
 	// FieldsJSON maps a field id to that field's HTML value; internal/notetype.Config declares the ids.
 	FieldsJSON string `gorm:"column:fields_json;not null" json:"fields_json"`
-	TagsJSON   string `gorm:"column:tags_json;not null" json:"tags_json"`
+	// MarkdownFieldsJSON holds source only for fields authored in Markdown; rendering still reads FieldsJSON.
+	MarkdownFieldsJSON *string `gorm:"column:markdown_fields_json;type:text" json:"-"`
+	TagsJSON           string  `gorm:"column:tags_json;not null" json:"tags_json"`
 	// SearchText is a derived column that note search matches against: the plain text of the note's searchable fields,
 	// lowered (see NoteStore.prepareNoteFields). The single source of content stays FieldsJSON: every note write
 	// recomputes this column, and no payload carries it. The column is nullable because AutoMigrate adds it to existing

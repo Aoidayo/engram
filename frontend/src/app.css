@@ -39,6 +39,7 @@
   --warning: #d97706;
   /* Overlays (popovers, dropdowns, drawers) */
   --popover: #ffffff;
+  --menu-highlight: var(--muted);
   --overlay: rgb(9 9 11 / 0.4);
   --sidebar: #fafafa;
   --sidebar-border: #ededf0;
@@ -69,6 +70,8 @@
   --success: #34d399;
   --warning: #fbbf24;
   --popover: #18181b;
+  /* A weak fill nearly disappears against the dark popover. */
+  --menu-highlight: #505057;
   --overlay: rgb(0 0 0 / 0.6);
   --sidebar: #0f0f11;
   --sidebar-border: #1f1f23;
@@ -98,6 +101,7 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-popover: var(--popover);
+  --color-menu-highlight: var(--menu-highlight);
   --color-overlay: var(--overlay);
   --color-sidebar: var(--sidebar);
   --color-sidebar-border: var(--sidebar-border);

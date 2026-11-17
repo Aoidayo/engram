@@ -973,7 +973,7 @@
     </div>
     <!-- On a narrow screen the label gives way to the status row; the icon keeps the link's name through aria-label. -->
     <a
-      href="/"
+      href="/study/today"
       class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       aria-label={$t('sidebar.exit_review')}
       data-testid="review-exit"
@@ -1054,7 +1054,7 @@
             {/if}
           </form>
         {/if}
-        <a class="mt-4 inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline font-medium" href="/">
+        <a class="mt-4 inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline font-medium" href="/study/today">
           <ArrowLeft class="size-4" aria-hidden="true" />
           <span>{$t('review.home')}</span>
         </a>

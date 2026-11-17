@@ -51,6 +51,8 @@
     ordinal?: number;
     /** Receives every key press the frame reports; the view maps it onto its own shortcuts. */
     onkey?: (message: CardFrameKey) => void;
+    /** Capture unmodified roam shortcuts on the card surface without scrolling the frame. */
+    roamShortcuts?: boolean;
     /** Receives the answer value a control posted (`answer {value}`). */
     onanswer?: (value: FrameAnswerValue) => void;
     /** Accessible name of the iframe. */
@@ -83,6 +85,7 @@
     avTags = [],
     ordinal = 0,
     onkey,
+    roamShortcuts = false,
     onanswer,
     title = '',
     focusAnswer = true,
@@ -120,6 +123,7 @@
         ordinal,
         seq: showSeq,
         focus: focusAnswer,
+        ...(roamShortcuts ? { roamShortcuts } : {}),
       },
       '*',
     );
@@ -135,7 +139,7 @@
   // One show per face: the first after `ready`, and one after every prop change. The effect reads every prop that `show`
   // carries, so a change to any of them resends the face instead of leaving the frame with a stale one.
   $effect(() => {
-    void [html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, ready, iframe];
+    void [html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, roamShortcuts, ready, iframe];
     sendShow();
   });
 

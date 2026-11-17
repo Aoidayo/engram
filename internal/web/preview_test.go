@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+
 	"strings"
 	"testing"
 	"time"
@@ -427,6 +429,84 @@ func TestDeckPreviewNoteStep(t *testing.T) {
 	} {
 		if rec := previewGet(t, srv, base+query, cookies, false); rec.Code != http.StatusBadRequest {
 			t.Errorf("GET %s = %d, want 400 (body %s)", query, rec.Code, snippet(rec.Body.String()))
+		}
+	}
+}
+
+func TestDeckPreviewCardPosition(t *testing.T) {
+	srv, db, ownerID, cookies, csrf := newNotesServer(t)
+	deck := seedReviewDeck(t, db, ownerID, "Card position deck")
+	first := seedBasic(t, db, deck.ID, "First", "Answer")
+	second := seedBasic(t, db, deck.ID, "Second", "Answer")
+	if err := store.NewNoteStore(db).MoveInDeck(context.Background(), deck.ID, second.PublicID, first.PublicID, false); err != nil {
+		t.Fatal(err)
+	}
+	preview := "/api/v1/decks/" + deck.PublicID + "/preview/"
+	page := decodePreviewPage(t, previewGet(t, srv, preview+"cards", cookies, false))
+	if len(page.Cards) != 2 {
+		t.Fatalf("preview returned %d cards, want 2", len(page.Cards))
+	}
+	endpoint := preview + "card-position"
+	query := endpoint + "?card=" + page.Cards[0].CardID
+	assertPosition := func(rec *httptest.ResponseRecorder, want int64) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body %s", rec.Code, snippet(rec.Body.String()))
+		}
+		var body struct {
+			Position *int64 `json:"position"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if want == 0 && body.Position == nil {
+			return
+		}
+		if body.Position == nil || *body.Position != want {
+			t.Errorf("position response = %s, want %d", rec.Body.String(), want)
+		}
+	}
+
+	assertPosition(previewGet(t, srv, query, cookies, false), 1)
+	assertPosition(previewGet(t, srv, query+"&sort=custom", cookies, false), 2)
+	assertPosition(previewGet(t, srv, endpoint+"?card=unknown", cookies, false), 0)
+	if got := previewGet(t, srv, endpoint, cookies, false).Code; got != http.StatusBadRequest {
+		t.Errorf("without card: status = %d, want 400", got)
+	}
+	if got := previewGet(t, srv, query, nil, false).Code; got != http.StatusUnauthorized {
+		t.Errorf("anonymous: status = %d, want 401", got)
+	}
+	readerID, readerCookies, _ := createUserAndLogin(t, srv, db, "position-reader")
+	if got := previewGet(t, srv, query, readerCookies, false).Code; got != http.StatusForbidden {
+		t.Errorf("unrelated user: status = %d, want 403", got)
+	}
+	grantRole(t, srv, deck.ID, readerID, store.RoleReader, cookies, csrf)
+	assertPosition(previewGet(t, srv, query, readerCookies, false), 1)
+}
+
+func TestDeckPreviewTagScope(t *testing.T) {
+	srv, db, ownerID, cookies, _ := newNotesServer(t)
+	deck := seedReviewDeck(t, db, ownerID, "Tagged preview")
+	seedBasic(t, db, deck.ID, "Excluded", "Answer", "alpha-extra")
+	first := seedBasic(t, db, deck.ID, "First", "Answer", "ALPHA")
+	second := seedBasic(t, db, deck.ID, "Second", "Answer", "B+")
+	base := "/api/v1/decks/" + deck.PublicID + "/preview/"
+	tags := "&tag=alpha&tag=B%2B"
+	for i, note := range []*store.Note{first, second} {
+		query := base + "cards?sort=note_type&per_page=1&page=" + strconv.Itoa(i+1) + tags
+		body := decodePreviewPage(t, previewGet(t, srv, query, cookies, false))
+		if body.Total != 2 || len(body.Cards) != 1 || body.Cards[0].NoteID != note.PublicID {
+			t.Fatalf("filtered page %d: total %d, card count %d", i+1, body.Total, len(body.Cards))
+		}
+		if len(body.NoteTypes) != 1 || body.NoteTypes[0].Count != 2 {
+			t.Fatalf("filtered note types = %+v, want one section of two", body.NoteTypes)
+		}
+		position := base + "card-position?card=" + body.Cards[0].CardID
+		if got := previewGet(t, srv, position+tags, cookies, false).Body.String(); got != `{"position":`+strconv.Itoa(i+1)+`}` {
+			t.Errorf("filtered card position = %s, want %d", got, i+1)
+		}
+		if got := previewGet(t, srv, position+"&tag=alpha-extra", cookies, false).Body.String(); got != `{"position":null}` {
+			t.Errorf("excluded card position = %s, want null", got)
 		}
 	}
 }

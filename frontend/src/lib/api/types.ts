@@ -33,6 +33,18 @@ export interface Deck {
   paused?: boolean;
 }
 
+/** A visible deck in the roaming overview; card_count includes all browseable cards. */
+export interface RoamDeck {
+  id: string;
+  name: string;
+  description: string;
+  card_count: number;
+}
+
+export interface RoamDecksResponse {
+  decks: RoamDeck[];
+}
+
 /** PUT /api/v1/decks/:id/paused response (Go: DeckPauseStatus). */
 export interface DeckPauseStatus {
   deck_id: string;
@@ -159,6 +171,8 @@ export interface Note {
   /** Public id of the note's note type, or null for a note written before note types existed. */
   note_type?: string | null;
   fields: Record<string, unknown>;
+  /** Original Markdown keyed by field ID, present only on single-note responses with saved sources. */
+  markdown_fields?: Record<string, string>;
   tags: string[];
   created_at: string;
   updated_at: string;
@@ -184,6 +198,7 @@ export interface NotesResponse {
 export interface UpdateNoteRequest {
   /** Public id of the note type the fields belong to. */
   note_type: string;
+  /** Accepts legacy HTML strings, { markdown: string }, or { html: string } to remove saved Markdown. */
   fields: Record<string, unknown>;
   tags?: string[];
 }
@@ -313,6 +328,8 @@ export interface NoteType {
   name: string;
   version: number;
   config: NoteTypeConfig;
+  /** Eligible Markdown field IDs in config order. */
+  markdown_field_ids?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -561,6 +578,7 @@ export interface FrameMediaBaseResponse {
  * internal/store/note.go:NoteListOptions
  */
 export interface NoteListParams {
+  sort?: 'custom';
   page?: number;
   per_page?: number;
   q?: string;
@@ -571,7 +589,8 @@ export interface NoteListParams {
 /**
  * Request body of the bulk write contract.
  *
- * Every note names its note type public id; fields is a Record whose keys are the selected note type's field names.
+ * Every note names its note type public id. Fields are keyed by field name or ID
+ * and accept the same formats as UpdateNoteRequest.
  */
 export interface CreateNotesRequest {
   notes: Array<{
@@ -1044,7 +1063,7 @@ export interface DeckPreviewCard {
 }
 
 /** The two orders a deck preview can request; the server falls back to `created` for anything else. */
-export type DeckPreviewSort = 'created' | 'note_type';
+export type DeckPreviewSort = 'created' | 'note_type' | 'custom';
 
 /**
  * One note type's block in the note type order: how many cards it holds and the 1-based position of

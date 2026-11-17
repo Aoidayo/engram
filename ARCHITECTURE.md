@@ -238,8 +238,9 @@ table lists the internal packages; the `frontend` package `internal/web` embeds 
   (`ErrNoteTypeInUse`). A type whose notes are all soft-deleted is deleted only when the request
   carries `confirm_purge=true`: that hard-deletes those notes, their cards, `card_states` and
   `media_notes` rows through the deck deletion's own note cascade, while the `reviews` rows stay.
-- **Notes and note types.** `notes` carries `note_type_id`, `fields_json`, `source_url` and
-  `extra_json`, and no kind column: every read and write path works through the note type.
+- **Notes and note types.** `notes` carries `note_type_id`, `fields_json`, `markdown_fields_json`,
+  `source_url` and `extra_json`. There is no kind column; every read and write path works through
+  the note type.
   `fields_json` maps a field id to that field's HTML value, and `search_text` is derived from the
   plain text of the fields not marked `exclude_from_search`. Migration 0012 creates one engram
   stock note type per (deck, kind) and rewrites every note's field values from Markdown to HTML,
@@ -251,14 +252,18 @@ table lists the internal packages; the `frontend` package `internal/web` embeds 
   `cmd/engram check-migration` runs the same read-only pre-flight check migration 0012
   enforces and reports blocking and warning notes without writing. `source_url` and `extra_json`
   are nullable TEXT.
-- **Field values are HTML.** A field value is an HTML string; nothing else is stored. The note
-  write path takes that shape: `fields` maps a field name to an HTML string. A write also accepts
-  an array, boolean or number and stores its text form, so an older client that still sends a
-  typed value is not rejected; every note response returns each field's stored HTML string
-  unchanged, keyed by field id, so an editor round-trips content without interpreting it. Anki
-  `.apkg` is the only deck package format for import and export. It does not carry a note's
-  `external_ref`, `extra` or `source_url`: Anki drops `notes.data` on import, so it cannot
-  preserve these values through an Anki round trip.
+- **Field values are HTML.** Every note response still returns the stored HTML in `fields`,
+  keyed by field id. Review, search, media mapping and package export read that HTML. Note writes
+  continue to accept legacy strings, arrays, booleans and numbers. An eligible field may also
+  receive a `{"markdown":"…"}` object. The same Goldmark conversion handles draft preview and
+  writes, and it does not pass raw HTML through. A Markdown write stores the rendered HTML
+  and original Markdown in the same transaction. The originals are a field-id map in the nullable
+  TEXT column `markdown_fields_json`; ordinary HTML fields have no entry. Single-note reads and
+  updates return the map as `markdown_fields` when it is nonempty. An unchanged legacy HTML
+  write keeps the corresponding original. A changed HTML value or an explicit `{"html":"…"}`
+  object discards it. Anki `.apkg` is the only deck package format for import and export. It
+  carries the rendered fields, not the Markdown originals. It also does not carry a note's
+  `external_ref`, `extra` or `source_url`: Anki drops `notes.data` on import.
 - **Cloze answers.** `cloze_blanks` grades against each deletion's canonical text and optional
   literal alternatives in the exact-name `engram_meta` note field. Every note type whose template
   uses `cloze_blanks` carries that field automatically: the store adds it on create, update, copy
@@ -375,6 +380,20 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   sandboxed document, applies the toolbar's range commands (`commands.ts`), handles paste and drop,
   switches between the rich surface, the plain-text textarea and the HTML source textarea, and posts
   `change`, `height` and upload requests back to the parent.
+- The note editor has one page-wide switch between rich text and Markdown. It receives the
+  eligible field ids from the note type response and keeps the existing specialized editors.
+  Markdown originals are edited as text, not parsed in the parent document. The switch alone
+  does not convert fields. Both modes send drafts through the same preview endpoint, whose
+  HTML is shown only inside the card frame. Rich text always previews live. In Markdown mode,
+  the preview stays hidden until the author requests it and the result does not change until
+  the next request. The browser remembers an explicit opt-in to live Markdown previews. When
+  enabled, Markdown edits use a shorter debounce with a maximum wait for continuous typing.
+  The previous preview stays visible while it updates. The Markdown textarea grows with
+  its content when the browser supports content sizing. Pasting an image uploads it through
+  the same deck media route as the rich-text editor and inserts a reference to the deck-scoped
+  media name after upload. The card frame styles inline code and fenced code blocks. It
+  highlights fenced blocks only when their language label is recognized. These display
+  rules do not alter stored HTML or Markdown.
 - `frontend/src/lib/components/CardFrame.svelte` is the only way a view embeds a card face: it owns
   the sandboxed iframe, sends `show` (with the card ordinal, side and media base) and `theme`, and
   forwards the frame's key presses and `answer {value}` messages to the view. The message contract
@@ -401,6 +420,14 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   administrator-written HTML and CSS are only ever rendered inside a sandbox. The SPA's remaining
   HTML sinks are the per-item grading breakdown and the option labels `RadioGroup` renders, and
   `frontend/src/tests/html-sink-allowlist.test.ts` lists each of them with its reason.
+- The deck's note list defaults to the saved custom order. Newest-first remains an explicit
+  sort option. In the unfiltered custom list, a deck editor can drag a note by its handle or
+  use the handle's arrow keys to move it within the current page. The row moves before the
+  request completes and returns to its previous position if the save fails. `POST /api/v1/decks/:id/notes/reorder`
+  saves the browse order in nullable `notes.custom_position` ranks within a transaction.
+  The first move ranks the existing notes. Unranked notes follow ranked notes from oldest
+  to newest by creation time, so new notes append to the end of the custom order.
+  This order is shared by deck members. It does not affect scheduling or Anki packages.
 - `frontend/src/lib/views/DeckPreviewView.svelte` is the deck content preview: one card at a time,
   front above back, with a cursor that steps card by card, a previous/next button pair, an editable
   card number, a note-step pair that skips the rest of the current note, and an order switch. In the
@@ -413,7 +440,28 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   asks the session endpoint `GET /api/v1/decks/:id/preview/note-step` where it lands, because a
   note's cards can cross a page and need not be adjacent in the list; the server resolves the
   neighbouring note in the same order the card list uses and returns the first card's position, or
-  null when the deck has no other note in that direction.
+  null when the deck has no other note in that direction. The custom order groups each note's
+  visible cards by template ordinal under the same note order as the list.
+- The signed-in homepage (`/`) is Roam Today. It lists visible decks and card counts from
+  `GET /api/v1/roam/decks`. The sidebar groups this overview with `/roam`, apart from Study
+  Today (`/study/today`) and scheduled study (`/review`). First-run setup still precedes the
+  homepage. The overview counts visible content, not study states or queue allowances.
+- `/roam` selects one accessible deck and shows one face at a time using the existing preview
+  cards endpoint and sandboxed frame. It defaults to the deck's saved custom order.
+  A tagged session records repeatable `tag` parameters in its address. Card pages, grouped
+  counts and return-card positions all include only cards whose notes carry any selected tag.
+  Sequential and custom browsing reuse the preview's creation and custom orders. Random browsing
+  makes a lazy seeded permutation of the creation order. The roaming address carries the
+  cursor and random seed. Returning from the editor also carries the card ID. If the card
+  moved, the preview's reader-only position endpoint resolves its new location. New cards
+  join the end of a random session's original pool. Switching cards
+  resets the visible face. The page never reads the study queue or submits ratings. Space flips
+  the card and the arrow keys change cards. Owners and editors can open the editor with E or the
+  toolbar button. Flipping a roaming card does not jump to the answer.
+  The card frame's optional `roamShortcuts` flag forwards keys without scrolling the frame or
+  overriding focused controls. Full-screen roaming hides the shell navigation without remounting
+  the card, and its top bar displays the deck and cursor. The address retains the mode across
+  editor visits and reloads.
 - `frontend/src/lib/format.ts` is the only place numbers, percentages, byte counts, dates and raw field
   values become text; components pass the current locale. Dates and times are shown in the account's timezone, which
   the session payload carries and `timeZoneStore` (`frontend/src/lib/auth`) exposes, never in the browser's; an empty

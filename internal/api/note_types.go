@@ -23,13 +23,15 @@ import (
 // the field ids, field names, templates and CSS it needs to build a note payload. The decoded form is
 // the same value the store validated on write; nothing is reshaped.
 type NoteTypeJSON struct {
-	ID        string          `json:"id"`
-	DeckID    string          `json:"deck_id"`
-	Name      string          `json:"name"`
-	Version   int             `json:"version"`
-	Config    notetype.Config `json:"config"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	ID      string          `json:"id"`
+	DeckID  string          `json:"deck_id"`
+	Name    string          `json:"name"`
+	Version int             `json:"version"`
+	Config  notetype.Config `json:"config"`
+	// MarkdownFieldIDs lists eligible fields in config order. A stored mask can impose a further restriction.
+	MarkdownFieldIDs []string  `json:"markdown_field_ids"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // NoteTypeListResponse is the response body of the note type list.
@@ -82,13 +84,14 @@ func (a *API) NoteTypeJSON(nt *store.NoteType, deckPublicID string) (NoteTypeJSO
 		return NoteTypeJSON{}, err
 	}
 	return NoteTypeJSON{
-		ID:        nt.PublicID,
-		DeckID:    deckPublicID,
-		Name:      nt.Name,
-		Version:   nt.Version,
-		Config:    cfg,
-		CreatedAt: nt.CreatedAt,
-		UpdatedAt: nt.UpdatedAt,
+		ID:               nt.PublicID,
+		DeckID:           deckPublicID,
+		Name:             nt.Name,
+		Version:          nt.Version,
+		Config:           cfg,
+		MarkdownFieldIDs: store.MarkdownFieldIDs(cfg, nt.Name),
+		CreatedAt:        nt.CreatedAt,
+		UpdatedAt:        nt.UpdatedAt,
 	}, nil
 }
 

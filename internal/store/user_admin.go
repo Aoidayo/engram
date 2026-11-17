@@ -153,7 +153,7 @@ var userCleanups = []userCleanup{
 func DeleteUserTx(ctx context.Context, tx *gorm.DB, userID uint64) error {
 	tx = tx.WithContext(ctx)
 	var deckIDs []uint64
-	if err := tx.Model(&Deck{}).Where("owner_user_id = ?", userID).Pluck("id", &deckIDs).Error; err != nil {
+	if err := tx.Model(&Deck{}).Where("owner_user_id = ?", userID).Order("id ASC").Pluck("id", &deckIDs).Error; err != nil {
 		return fmt.Errorf("delete user data: list owned decks: %w", err)
 	}
 	for _, id := range deckIDs {

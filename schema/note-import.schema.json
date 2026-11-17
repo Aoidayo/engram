@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.com/schema/note-import.schema.json",
   "title": "Note import request",
-  "description": "Request body for POST /api/v1/decks/:id/notes, the bulk create or update endpoint. One request carries at most 500 notes. Each note names a note type of the deck in the path and sends its field values as a map from field name to HTML string. The server remains the source of truth for validation, but this schema mirrors the same constraints so external tools and agents can validate and generate request bodies before sending them.",
+  "description": "Request body for POST /api/v1/decks/:id/notes, the bulk create or update endpoint. One request carries at most 500 notes. Each note names a note type of the deck in the path and sends field values keyed by field name or ID. The server remains the source of truth for validation, but this schema mirrors the same constraints so external tools and agents can validate and generate request bodies before sending them.",
   "type": "object",
   "required": ["notes"],
   "properties": {
@@ -29,9 +29,35 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "fieldValue": {
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Legacy HTML without a content format marker."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "markdown": { "type": "string" }
+          },
+          "required": ["markdown"],
+          "additionalProperties": false,
+          "description": "Markdown source for an eligible field. The server stores the source and renders its canonical HTML."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "html": { "type": "string" }
+          },
+          "required": ["html"],
+          "additionalProperties": false,
+          "description": "Explicit HTML. This replaces the canonical HTML and discards any saved Markdown for the field."
+        }
+      ]
+    },
     "note": {
       "title": "Note",
-      "description": "One note. It names its note type with 'note_type', and 'fields' maps a field name of that note type to its HTML value.",
+      "description": "One note. It names its note type with 'note_type', and 'fields' maps each submitted field name or ID to its value.",
       "type": "object",
       "required": ["note_type", "fields"],
       "properties": {
@@ -39,14 +65,14 @@
           "type": "string",
           "minLength": 1,
           "pattern": "\\S",
-          "description": "Opaque public id of a note type of the deck in the path, as returned by GET /api/v1/decks/:id/note-types. The server trims surrounding whitespace, so a whitespace-only value is treated as missing and rejected. The server maps every field name to the matching field id of this note type."
+          "description": "Opaque public id of a note type of the deck in the path, as returned by GET /api/v1/decks/:id/note-types. The server trims surrounding whitespace, so a whitespace-only value is treated as missing and rejected. The server resolves field names to IDs of this note type."
         },
         "fields": {
           "type": "object",
           "additionalProperties": {
-            "type": "string"
+            "$ref": "#/$defs/fieldValue"
           },
-          "description": "Field values keyed by the note type's field name; every value is an HTML string, never Markdown and never a typed value such as a boolean, number or array. A field the payload omits becomes the empty string. An unknown field name is rejected and named in the per-row error."
+          "description": "Field values keyed by the note type's field name or ID. A field the payload omits becomes the empty string. An unknown field is rejected and named in the per-row error."
         },
         "external_ref": {
           "type": "string",
