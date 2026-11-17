@@ -56,9 +56,9 @@ func TestMoveNoteInDeckCustomOrder(t *testing.T) {
 		}
 	}
 
-	check("?sort=custom", last.PublicID, middle.PublicID, first.PublicID)
-	move(first.PublicID, last.PublicID, "before", ownerKey, http.StatusNoContent)
-	check("?sort=custom", first.PublicID, last.PublicID, middle.PublicID)
+	check("?sort=custom", first.PublicID, middle.PublicID, last.PublicID)
+	move(first.PublicID, last.PublicID, "after", ownerKey, http.StatusNoContent)
+	check("?sort=custom", middle.PublicID, last.PublicID, first.PublicID)
 	check("?sort=custom&page=2&per_page=1", last.PublicID)
 	check("", last.PublicID, middle.PublicID, first.PublicID)
 	for _, tc := range []struct {
@@ -74,7 +74,7 @@ func TestMoveNoteInDeckCustomOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { move(tc.note, tc.target, tc.placement, tc.key, tc.want) })
 	}
 	move(middle.PublicID, first.PublicID, "after", ownerKey, http.StatusNoContent)
-	check("?sort=custom", first.PublicID, middle.PublicID, last.PublicID)
+	check("?sort=custom", last.PublicID, first.PublicID, middle.PublicID)
 	added := seedNote(t, env, deck.ID, owner.ID, "Added later")
-	check("?sort=custom", first.PublicID, middle.PublicID, last.PublicID, added.PublicID)
+	check("?sort=custom", last.PublicID, first.PublicID, middle.PublicID, added.PublicID)
 }
