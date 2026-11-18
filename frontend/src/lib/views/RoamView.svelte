@@ -909,7 +909,7 @@
               <h2 class="shrink-0 text-xs font-medium text-muted-foreground" data-testid="roam-side">
                 {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
               </h2>
-              {#if card.tags?.length}
+              {#if back && card.tags?.length}
                 <ul aria-label={$t('roam.tags.label')} class="flex min-w-0 flex-wrap gap-1.5" data-testid="roam-card-tags">
                   {#each card.tags as tag (tag)}
                     <li class="max-w-full break-all rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{tag}</li>

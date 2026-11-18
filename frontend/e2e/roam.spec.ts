@@ -806,7 +806,7 @@ test('roam checks cloze, Anki-style type-in and true-false without submitting a 
   await expect(blanks.nth(0)).toHaveValue('');
 });
 
-test('roam shows the current note tags on both sides, including in full screen', async ({ page }) => {
+test('roam shows the current note tags only on the back, including in full screen', async ({ page }) => {
   await signIn(page);
   const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Roam card tags' });
   expect(deck.status).toBe(201);
@@ -824,12 +824,17 @@ test('roam shows the current note tags on both sides, including in full screen',
   expect(created.json).toMatchObject({ created: 2 });
   await page.goto(`/roam?deck=${id}&order=created`);
   const chips = page.getByTestId('roam-card-tags');
-  await expect(chips.getByRole('listitem')).toHaveText(tags);
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Tagged question');
+  await expect(chips).toHaveCount(0);
   await page.getByTestId('roam-focus-enter').click();
   await page.getByTestId('roam-flip').click();
   await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa')).toContainText('Answer');
   await expect(chips.getByRole('listitem')).toHaveText(tags);
+  await page.getByTestId('roam-flip').click();
+  await expect(chips).toHaveCount(0);
   await page.getByTestId('roam-next').click();
   await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Untagged question');
+  await page.getByTestId('roam-flip').click();
+  await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa')).toContainText('Answer');
   await expect(chips).toHaveCount(0);
 });
