@@ -474,6 +474,12 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   a separate sandbox for an immediate return. Background pre-rendering and retention exclude
   faces with scripts or media controls. For a card with two safe faces, the reader prepares
   the answer in a separate sandbox after the question is shown. Flipping reuses those frames.
+  A manual download keeps every card in the current tag and order scope in memory for the
+  current visit. It fetches pages of up to 100 without creating card frames. The reader-only
+  preview media endpoint returns local media names and one frame media base. A background
+  queue prefetches those URLs through the browser cache. Leaving the page or changing the
+  card scope cancels pending requests and clears the in-memory cards. It does not provide
+  persistent offline access.
   The question picker pages through plain-text front summaries in the current session order.
   Selecting a summary or entering a position jumps without touching review state.
   The page never reads the study queue or submits ratings. Space flips the card and the arrow

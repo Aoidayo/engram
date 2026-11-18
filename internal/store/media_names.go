@@ -159,28 +159,49 @@ func (s *MediaNoteTypeStore) List(ctx context.Context, noteTypeID uint64) ([]str
 	return names, nil
 }
 
-// DeckReferencedMediaBytes counts stored bytes once per blob, even when multiple notes or
-// template names link to it. The deck list must not count orphan uploads or deleted notes.
+// deckReferencedMediaHashes uses both reference indexes so the estimate and
+// preload use the same set of local blobs.
+const deckReferencedMediaHashes = `
+	SELECT refs.media_sha AS sha256
+	FROM media_notes AS refs
+	JOIN notes ON notes.id = refs.note_id
+	WHERE notes.deck_id = ? AND notes.deleted_at IS NULL
+	UNION
+	SELECT names.sha256
+	FROM media_note_types AS refs
+	JOIN note_types AS types ON types.id = refs.note_type_id
+	JOIN media_names AS names ON names.deck_id = types.deck_id AND names.name = refs.media_name
+	WHERE types.deck_id = ?
+`
+
+// DeckReferencedMediaBytes counts each referenced blob once, regardless of aliases.
 func (s *MediaNameStore) DeckReferencedMediaBytes(ctx context.Context, deckID uint64) (int64, error) {
 	var size int64
 	err := s.db.WithContext(ctx).Raw(`
 		SELECT COALESCE(SUM(media.bytes), 0)
 		FROM media
-		JOIN (
-			SELECT refs.media_sha AS sha256
-			FROM media_notes AS refs
-			JOIN notes ON notes.id = refs.note_id
-			WHERE notes.deck_id = ? AND notes.deleted_at IS NULL
-			UNION
-			SELECT names.sha256
-			FROM media_note_types AS refs
-			JOIN note_types AS types ON types.id = refs.note_type_id
-			JOIN media_names AS names ON names.deck_id = types.deck_id AND names.name = refs.media_name
-			WHERE types.deck_id = ?
-		) AS blobs ON blobs.sha256 = media.sha256
+		JOIN (`+deckReferencedMediaHashes+`) AS blobs ON blobs.sha256 = media.sha256
 	`, deckID, deckID).Scan(&size).Error
 	if err != nil {
 		return 0, fmt.Errorf("sum referenced media for deck %d: %w", deckID, err)
 	}
 	return size, nil
+}
+
+// DeckReferencedMediaNames lists the URLs' file names. A blob can be served at
+// more than one URL because a card or stylesheet can refer to any of its aliases.
+func (s *MediaNameStore) DeckReferencedMediaNames(ctx context.Context, deckID uint64) ([]string, error) {
+	names := []string{}
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT names.name
+		FROM media_names AS names
+		JOIN media ON media.sha256 = names.sha256
+		JOIN (`+deckReferencedMediaHashes+`) AS blobs ON blobs.sha256 = names.sha256
+		WHERE names.deck_id = ?
+		ORDER BY names.name
+	`, deckID, deckID, deckID).Scan(&names).Error
+	if err != nil {
+		return nil, fmt.Errorf("list referenced media names for deck %d: %w", deckID, err)
+	}
+	return names, nil
 }

@@ -2112,4 +2112,11 @@ export const zhCN: LocaleCatalog = {
   'decks.download_size.label': '下载大小',
   'decks.download_size.hint': '漫游全量卡片数据的 gzip 估算大小，加上引用的本地媒体文件大小。相同文件只计一次，不含外链媒体。',
   'decks.download_size.value': '{value} MB',
+  'roam.download.start': '下载当前卡组',
+  'roam.download.filtered': '下载筛选结果',
+  'roam.download.cards': '正在下载卡片 {current} / {total}',
+  'roam.download.media': '正在预取本地媒体 {current} / {total}',
+  'roam.download.done': '卡片已载入，已预取本地媒体。',
+  'roam.download.partial': '卡片已载入，部分本地媒体未能预取。',
+  'roam.download.error': '未能下载卡片，请重试。',
 };

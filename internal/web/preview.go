@@ -38,6 +38,7 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 	}
 	router.GET("/decks/:id/preview", s.deckPreviewPageRoute)
 	router.GET("/api/v1/decks/:id/preview/cards", s.deckPreviewCards)
+	router.GET("/api/v1/decks/:id/preview/media", s.deckPreviewMedia)
 	router.POST("/api/v1/decks/:id/preview/answer", s.sessions.CSRFMiddleware(), s.deckPreviewAnswer)
 	router.GET("/api/v1/decks/:id/preview/note-step", s.deckPreviewNoteStep)
 	router.GET("/api/v1/decks/:id/preview/card-position", s.deckPreviewCardPosition)
@@ -229,6 +230,24 @@ func estimatePreviewGzipBytes(sample previewCardsResponse) (int64, error) {
 		return 0, err
 	}
 	return int64(compressed.Len()) * sample.Total / int64(len(sample.Cards)), nil
+}
+
+// deckPreviewMedia returns only local media names. The client uses one media
+// base for every downloaded face so the preload and the frames request the same URLs.
+func (s *Server) deckPreviewMedia(c *gin.Context) {
+	deck, user, ok := s.previewDeck(c)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	names, err := store.NewMediaNameStore(s.db).DeckReferencedMediaNames(ctx, deck.ID)
+	if err != nil {
+		s.logger.Error("list preview media failed", "deck_id", deck.ID, "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"media_base": s.frameMediaBase(ctx, user.ID, deck.ID), "names": names})
 }
 
 // deckPreviewAnswer checks an attempt against the current card content. It never reads

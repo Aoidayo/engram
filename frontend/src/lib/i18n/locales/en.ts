@@ -2113,4 +2113,11 @@ export const en: LocaleCatalog = {
   'decks.download_size.label': 'Download size',
   'decks.download_size.hint': 'Estimated gzip size of all cards in Roam plus the size of referenced local media. Duplicate files count once. External media are excluded.',
   'decks.download_size.value': '{value} MB',
+  'roam.download.start': 'Download deck',
+  'roam.download.filtered': 'Download filtered cards',
+  'roam.download.cards': 'Downloading cards {current} / {total}',
+  'roam.download.media': 'Prefetching local media {current} / {total}',
+  'roam.download.done': 'Cards loaded and local media prefetched.',
+  'roam.download.partial': 'Cards loaded. Some local media could not be prefetched.',
+  'roam.download.error': 'Could not download cards. Try again.',
 };

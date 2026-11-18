@@ -1206,7 +1206,7 @@ export class ApiClient {
   async deckPreviewCards(
     deckId: string,
     input: { page?: number; perPage?: number; sort?: DeckPreviewSort; tags?: string[] } = {},
-    options?: CardFaceRequestOptions,
+    options?: CardFaceRequestOptions & { signal?: AbortSignal },
   ): Promise<DeckPreviewCardsResponse> {
     const params = new URLSearchParams();
     if (input.page !== undefined) params.set('page', String(input.page));
@@ -1216,7 +1216,13 @@ export class ApiClient {
     const query = params.toString();
     return this.request<DeckPreviewCardsResponse>(
       `/api/v1/decks/${encodeURIComponent(deckId)}/preview/cards${query ? `?${query}` : ''}`,
-      { headers: frameHeaders(options) },
+      { headers: frameHeaders(options), signal: options?.signal },
+    );
+  }
+
+  async deckPreviewMedia(deckId: string, signal: AbortSignal): Promise<{ media_base: string; names: string[] }> {
+    return this.request<{ media_base: string; names: string[] }>(
+      `/api/v1/decks/${encodeURIComponent(deckId)}/preview/media`, { signal },
     );
   }
 
