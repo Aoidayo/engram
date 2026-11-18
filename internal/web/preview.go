@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -132,13 +134,18 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 	if !ok {
 		return
 	}
+	const sizeSampleCards = 100
+	sizeOnly := c.Query("size_only") == "1"
+	if sizeOnly {
+		opts = store.CardListOptions{Page: 1, PerPage: sizeSampleCards, Sort: store.CardListSortCustom}
+	}
 	cards, total, err := s.cards.ListByDeck(c.Request.Context(), deck.ID, opts)
 	if err != nil {
 		s.logger.Error("list deck preview cards failed", "deck_id", deck.ID, "error", err)
 		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
 		return
 	}
-	forFrame := frameOutputRequested(c)
+	forFrame := sizeOnly || frameOutputRequested(c)
 	views := make([]previewCardFace, 0, len(cards))
 	for i := range cards {
 		card := &cards[i]
@@ -179,6 +186,22 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 		PerPage: opts.PerPage,
 		Sort:    opts.Sort,
 	}
+	if sizeOnly {
+		size, err := estimatePreviewGzipBytes(response)
+		if err != nil {
+			s.logger.Error("estimate deck download size failed", "deck_id", deck.ID, "error", err)
+			writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+			return
+		}
+		mediaBytes, err := store.NewMediaNameStore(s.db).DeckReferencedMediaBytes(c.Request.Context(), deck.ID)
+		if err != nil {
+			s.logger.Error("sum deck download media failed", "deck_id", deck.ID, "error", err)
+			writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"gzip_bytes": size, "media_bytes": mediaBytes})
+		return
+	}
 	// The grouping costs one count query and only the note type order uses it: a jump target is a
 	// position in that order, so the creation order has nothing to jump to.
 	if opts.Sort == store.CardListSortNoteType {
@@ -191,6 +214,21 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 		response.NoteTypes = previewNoteTypeSections(counts)
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+// estimatePreviewGzipBytes scales a capped sample so the deck list can report sizes without rendering large decks in full.
+func estimatePreviewGzipBytes(sample previewCardsResponse) (int64, error) {
+	if len(sample.Cards) == 0 {
+		return 0, nil
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	encodeErr := json.NewEncoder(writer).Encode(sample)
+	closeErr := writer.Close()
+	if err := errors.Join(encodeErr, closeErr); err != nil {
+		return 0, err
+	}
+	return int64(compressed.Len()) * sample.Total / int64(len(sample.Cards)), nil
 }
 
 // deckPreviewAnswer checks an attempt against the current card content. It never reads

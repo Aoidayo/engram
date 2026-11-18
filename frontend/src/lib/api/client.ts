@@ -1220,6 +1220,14 @@ export class ApiClient {
     );
   }
 
+  /** Estimate the card download size and sum its referenced media without downloading the content. */
+  async getDeckDownloadSize(deckId: string, signal: AbortSignal): Promise<{ gzip_bytes: number; media_bytes: number }> {
+    return this.request<{ gzip_bytes: number; media_bytes: number }>(
+      `/api/v1/decks/${encodeURIComponent(deckId)}/preview/cards?size_only=1`,
+      { signal },
+    );
+  }
+
   /**
    * Resolve where the preview's note stepping lands (GET /api/v1/decks/:id/preview/note-step): the
    * 1-based position of the first card of the adjacent note in the given order, or null when the

@@ -2109,4 +2109,7 @@ export const zhCN: LocaleCatalog = {
   'roam.answer_failed': '无法核对答案，请检查输入后重试。',
   'note_edit.cloze_alternatives.identify': '识别当前填空',
   'note_edit.cloze_alternatives.identify_failed': '无法识别当前填空，请重试。',
+  'decks.download_size.label': '下载大小',
+  'decks.download_size.hint': '漫游全量卡片数据的 gzip 估算大小，加上引用的本地媒体文件大小。相同文件只计一次，不含外链媒体。',
+  'decks.download_size.value': '{value} MB',
 };

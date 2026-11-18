@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -597,5 +599,89 @@ func TestDeckPreviewAnswerChecksWithoutScheduling(t *testing.T) {
 	afterStates, afterReviews := progress()
 	if !reflect.DeepEqual(beforeStates, afterStates) || beforeReviews != afterReviews {
 		t.Fatal("checking preview answers changed scheduling progress")
+	}
+}
+
+func TestDeckPreviewDownloadSize(t *testing.T) {
+	srv, db, ownerID, cookies, _ := newNotesServer(t)
+	deck := seedReviewDeck(t, db, ownerID, "Download size deck")
+	path := "/api/v1/decks/" + deck.PublicID + "/preview/cards?size_only=1"
+	read := func(want int, session []*http.Cookie) (cardBytes, mediaBytes int64) {
+		t.Helper()
+		rec := previewGet(t, srv, path, session, false)
+		if rec.Code != want {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body)
+		}
+		if want != http.StatusOK {
+			return 0, 0
+		}
+		var out map[string]int64
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out) != 2 {
+			t.Fatalf("expected only gzip_bytes and media_bytes, got %q (%v)", rec.Body, err)
+		}
+		if _, ok := out["media_bytes"]; !ok {
+			t.Fatalf("missing media_bytes: %q", rec.Body)
+		}
+		if _, ok := out["gzip_bytes"]; !ok {
+			t.Fatalf("missing gzip_bytes: %q", rec.Body)
+		}
+		return out["gzip_bytes"], out["media_bytes"]
+	}
+	if cards, media := read(http.StatusOK, cookies); cards != 0 || media != 0 {
+		t.Fatalf("empty deck estimates %d card bytes and %d media bytes, want zero", cards, media)
+	}
+	note := seedBasic(t, db, deck.ID, "Question", "Answer")
+	duplicate := seedBasic(t, db, deck.ID, "Another question", "Answer")
+	deleted := seedBasic(t, db, deck.ID, "Deleted question", "Answer")
+	foreignDeck := seedReviewDeck(t, db, ownerID, "Another deck")
+	foreign := seedBasic(t, db, foreignDeck.ID, "Other question", "Answer")
+	for _, sha := range []string{"shared", "template", "deleted", "foreign", "orphan"} {
+		if err := db.Create(&store.Media{Sha256: sha, Bytes: 700, RelPath: sha, Mime: "image/png"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ref := range []store.MediaNote{
+		{NoteID: note.ID, MediaSha: "shared"},
+		{NoteID: duplicate.ID, MediaSha: "shared"},
+		{NoteID: deleted.ID, MediaSha: "deleted"},
+		{NoteID: foreign.ID, MediaSha: "foreign"},
+	} {
+		if err := db.Create(&ref).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Delete(deleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	names := store.NewMediaNameStore(db)
+	for name, sha := range map[string]string{"_shared.png": "shared", "_template.png": "template", "_orphan.png": "orphan"} {
+		if err := names.Upsert(t.Context(), deck.ID, name, sha); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.NewMediaNoteTypeStore(db).Replace(t.Context(), *note.NoteTypeID, []string{"_shared.png", "_template.png"}); err != nil {
+		t.Fatal(err)
+	}
+	if cards, media := read(http.StatusOK, cookies); cards <= 0 || media != 1400 {
+		t.Fatalf("deck estimates %d card bytes and %d media bytes, want positive card bytes and 1400 media bytes", cards, media)
+	}
+	read(http.StatusUnauthorized, nil)
+	_, stranger, _ := createUserAndLogin(t, srv, db, "size-stranger")
+	read(http.StatusForbidden, stranger)
+}
+
+func TestEstimatePreviewGzipBytesScalesCappedSample(t *testing.T) {
+	base := previewCardsResponse{Cards: []previewCardFace{{Front: CardFace{HTML: "Question"}}}, Total: 123, Page: 1, PerPage: 100}
+	got, err := estimatePreviewGzipBytes(base)
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if err := json.NewEncoder(writer).Encode(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(compressed.Len()) * base.Total; err != nil || got != want {
+		t.Fatalf("estimated size = %d (%v), want %d", got, err, want)
 	}
 }

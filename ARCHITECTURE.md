@@ -449,6 +449,10 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   `GET /api/v1/roam/decks`. The sidebar groups this overview with `/roam`, apart from Study
   Today (`/study/today`) and scheduled study (`/review`). First-run setup still precedes the
   homepage. The overview counts visible content, not study states or queue allowances.
+- The deck list requests download sizes after rendering the rows. The reader-only preview
+  endpoint accepts `size_only=1` and returns byte counts instead of card faces. It estimates
+  gzip bytes from at most the first 100 cards in custom order and scales the sample when
+  the deck is larger. It adds the stored bytes of referenced local media, once per blob.
 - `/roam` selects one accessible deck and shows one face at a time using the existing preview
   cards endpoint and sandboxed frame. It defaults to the deck's saved custom order.
   Submitting an attempt on flip uses `POST /api/v1/decks/:id/preview/answer`. The endpoint

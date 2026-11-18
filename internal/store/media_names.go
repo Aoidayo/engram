@@ -158,3 +158,29 @@ func (s *MediaNoteTypeStore) List(ctx context.Context, noteTypeID uint64) ([]str
 	}
 	return names, nil
 }
+
+// DeckReferencedMediaBytes counts stored bytes once per blob, even when multiple notes or
+// template names link to it. The deck list must not count orphan uploads or deleted notes.
+func (s *MediaNameStore) DeckReferencedMediaBytes(ctx context.Context, deckID uint64) (int64, error) {
+	var size int64
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT COALESCE(SUM(media.bytes), 0)
+		FROM media
+		JOIN (
+			SELECT refs.media_sha AS sha256
+			FROM media_notes AS refs
+			JOIN notes ON notes.id = refs.note_id
+			WHERE notes.deck_id = ? AND notes.deleted_at IS NULL
+			UNION
+			SELECT names.sha256
+			FROM media_note_types AS refs
+			JOIN note_types AS types ON types.id = refs.note_type_id
+			JOIN media_names AS names ON names.deck_id = types.deck_id AND names.name = refs.media_name
+			WHERE types.deck_id = ?
+		) AS blobs ON blobs.sha256 = media.sha256
+	`, deckID, deckID).Scan(&size).Error
+	if err != nil {
+		return 0, fmt.Errorf("sum referenced media for deck %d: %w", deckID, err)
+	}
+	return size, nil
+}

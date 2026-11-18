@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { t } from '../i18n';
+  import { localeStore, t } from '../i18n';
   import { apiClient, ApiClientError } from '../api';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
   import Dialog from '../components/ui/Dialog.svelte';
@@ -25,6 +25,24 @@
   let error = $state<ApiClientError | Error | null>(null);
   let decks = $state<Deck[]>([]);
   let queueCounts = $state<Record<string, DeckQueueCount>>({});
+
+  let downloadSizes = $state<Record<string, number>>({});
+  let sizeRequest: AbortController | undefined;
+  const sizeFormat = $derived(new Intl.NumberFormat($localeStore, {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }));
+
+  async function fetchDownloadSizes(current: Deck[], request: AbortController): Promise<void> {
+    for (const deck of current) {
+      if (request.signal.aborted) return;
+      try {
+        const { gzip_bytes, media_bytes } = await apiClient.getDeckDownloadSize(deck.id, request.signal);
+        if (!request.signal.aborted) downloadSizes[deck.id] = gzip_bytes + media_bytes;
+      } catch {
+        // A size calculation failure must not block opening the deck.
+      }
+    }
+  }
 
   // New deck dialog state
   let showCreateModal = $state(false);
@@ -77,6 +95,10 @@
    * Request the backend deck list (GET /api/v1/decks)
    */
   async function fetchDecks(): Promise<void> {
+    sizeRequest?.abort();
+    const request = new AbortController();
+    sizeRequest = request;
+    downloadSizes = {};
     loading = true;
     error = null;
     try {
@@ -84,6 +106,7 @@
       decks = res.decks;
       const counts = await apiClient.getDeckQueueCounts();
       queueCounts = Object.fromEntries(counts.decks.map((count) => [count.deck_id, count]));
+      if (!request.signal.aborted) void fetchDownloadSizes(res.decks, request);
     } catch (err) {
       error = err instanceof Error ? err : new Error(String(err));
     } finally {
@@ -381,7 +404,10 @@
     fetchDecks();
     fetchInvites();
     window.addEventListener('keydown', handleKeydown);
-    return () => window.removeEventListener('keydown', handleKeydown);
+    return () => {
+      sizeRequest?.abort();
+      window.removeEventListener('keydown', handleKeydown);
+    };
   });
 </script>
 
@@ -494,6 +520,7 @@
         <span class="hidden w-36 sm:block">{$t('list.col.today')}</span>
         <span class="hidden w-40 lg:block" title={$t('decks.progress_hint')}>{$t('list.col.progress')}</span>
         <span class="hidden w-24 md:block" title={$t('home.deck_limits')}>{$t('list.col.limits')}</span>
+        <span class="w-24 text-right" title={$t('decks.download_size.hint')}>{$t('decks.download_size.label')}</span>
         <span class="w-24" aria-hidden="true"></span>
       </div>
       {#each decks as deck (deck.id)}
@@ -533,6 +560,12 @@
           </div>
           <span class="hidden w-24 text-[13px] tabular-nums text-muted-foreground md:block {deck.paused ? 'opacity-50' : ''}" title={$t('home.deck_limits')}>
             {deck.new_per_day} / {deck.reviews_per_day}
+          </span>
+          <span data-testid={`deck-download-size-${deck.id}`} title={$t('decks.download_size.hint')}
+            class="w-24 shrink-0 whitespace-nowrap text-right text-[13px] tabular-nums text-muted-foreground">
+            {downloadSizes[deck.id] === undefined ? '—' : $t('decks.download_size.value', {
+              value: sizeFormat.format(downloadSizes[deck.id]! / 1_000_000),
+            })}
           </span>
           <div class="{listClasses.rowAction} flex w-24 justify-end">
             <!-- The play icon means "review" across the app (sidebar, selection bar); naming a deck reviews it even while paused. -->

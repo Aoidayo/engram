@@ -2110,4 +2110,7 @@ export const en: LocaleCatalog = {
   'roam.answer_failed': 'Could not check this answer. Check your input and try again.',
   'note_edit.cloze_alternatives.identify': 'Identify blanks in draft',
   'note_edit.cloze_alternatives.identify_failed': 'Could not identify blanks in the draft. Try again.',
+  'decks.download_size.label': 'Download size',
+  'decks.download_size.hint': 'Estimated gzip size of all cards in Roam plus the size of referenced local media. Duplicate files count once. External media are excluded.',
+  'decks.download_size.value': '{value} MB',
 };
