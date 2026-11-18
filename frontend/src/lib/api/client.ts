@@ -849,6 +849,14 @@ export class ApiClient {
     });
   }
 
+  async previewClozeText(deckId: string, noteTypeID: string, field: string, source: string): Promise<{ cloze_html: string }> {
+    if (!this.csrfToken) await this.getSession();
+    return this.request<{ cloze_html: string }>(`/api/v1/decks/${encodeURIComponent(deckId)}/notes/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ note_type: noteTypeID, cloze_only: true, fields: { [field]: { markdown: source } } }),
+    });
+  }
+
   /**
    * Preview a note against an unsaved note type config: the same endpoint as previewNote, with `config` in place of a
    * stored type. The note type help renders its worked examples this way without creating a type. fields is keyed by the

@@ -415,6 +415,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   edits only its `cloze_accept` capability as JSON values and preserves unknown capabilities.
   `cloze-alternatives.ts` mirrors the existing cloze extraction semantics for number-and-text
   associations; the editor shows canonical text and occurrence context as text, not stored HTML.
+  For an unsaved Markdown cloze field, the editor asks the note preview endpoint for the
+  canonical field HTML without rendering either card face. It only uses a response that
+  matches the current draft. The request neither opens the card preview nor saves the note.
   `frontend/src/lib/components/MailPreviewFrame.svelte` is the admin mail-template preview: it puts
   the complete server-rendered mail document into a sandboxed iframe with no script permission, so
   administrator-written HTML and CSS are only ever rendered inside a sandbox. The SPA's remaining

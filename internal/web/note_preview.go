@@ -20,8 +20,9 @@ type notePreviewRequest struct {
 	NoteType string `json:"note_type"`
 	// Config is an unsaved note type config, rendered without creating a type. The note type help renders its worked
 	// examples this way, with sample values, so a reader sees the faces a real note of that shape produces.
-	Config *notetype.Config `json:"config"`
-	Fields map[string]any   `json:"fields"`
+	Config    *notetype.Config `json:"config"`
+	Fields    map[string]any   `json:"fields"`
+	ClozeOnly bool             `json:"cloze_only"`
 	// Tags fill {{Tags}}. A preview has no stored note to read them from, so the caller supplies them.
 	Tags []string `json:"tags"`
 }
@@ -93,6 +94,27 @@ func (s *Server) notePreview(c *gin.Context) {
 			return
 		}
 		cfg = *req.Config
+	}
+	if req.ClozeOnly {
+		// Use the same Markdown conversion as a save so alternative keys match the grader.
+		values, err := store.PayloadFieldValues(cfg, req.Fields, typeName)
+		if err == nil {
+			for _, tmpl := range cfg.Templates {
+				if tmpl.Answer == nil || tmpl.Answer.Control != "cloze_blanks" {
+					continue
+				}
+				bound := tmpl.Answer.Bindings["text"]
+				for _, field := range cfg.Fields {
+					if field.ID == bound || field.Name == bound {
+						c.JSON(http.StatusOK, gin.H{"cloze_html": values[field.ID]})
+						return
+					}
+				}
+				break
+			}
+		}
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return
 	}
 	// Preview renders the same card faces as the review path. The media base travels on each face; the relative media
 	// names are handed out only when the caller declares the HTML is for the frame, because without the frame's <base> a

@@ -285,3 +285,41 @@ test('only Markdown defaults to manual preview and refreshes only on demand', as
   await expect(live).toBeChecked();
   await expect(panel).toHaveCount(1);
 });
+
+test('Markdown cloze alternatives can be set before creating the note', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Markdown cloze alternatives' });
+  expect(deck.status).toBe(201);
+  const { id: deckId } = deck.json as { id: string };
+  const type = await api(page, 'POST', `/api/v1/decks/${deckId}/note-types`, { stock_id: 'engram:cloze' });
+  expect(type.status).toBe(201);
+  await page.goto(`/decks/${deckId}/notes/new`);
+  await page.getByTestId('note-editor-mode-markdown').click();
+  const text = page.getByTestId('note-field-text-markdown');
+  const source = 'Hello {{c1::world}}.\n\nBye {{c1::**bye**}}\n\n{{c1::123}}';
+  const identify = page.getByTestId('cloze-identify-draft');
+  await text.fill('A previous draft: {{c1::old}}');
+  await identify.click();
+  await expect(page.getByTestId('cloze-alt-canonical')).toHaveText(['old']);
+  await text.fill(source);
+  await expect(page.getByTestId('cloze-alt-canonical')).toHaveCount(0);
+  await identify.click();
+  await expect(page.getByTestId('cloze-alt-canonical')).toHaveText(['world', 'bye', '123']);
+  await page.getByTestId('cloze-alt-input-1-1').fill('world');
+  await page.getByTestId('cloze-alt-add-btn-1-1').click();
+  await expect(page.getByTestId('note-preview-panel')).toBeHidden();
+  await page.getByTestId('note-submit').click();
+  await expect(page).toHaveURL(new RegExp(`/decks/${deckId}$`));
+
+  const noteId = await onlyNote(page, deckId);
+  const note = await api(page, 'GET', `/api/v1/notes/${noteId}`);
+  expect(note.json).toMatchObject({ markdown_fields: { text: source } });
+  await page.goto(`/roam?deck=${deckId}`);
+  const blanks = page.frameLocator('iframe[data-side="question"]:visible').locator('input.answer-input');
+  await expect(blanks).toHaveCount(3);
+  for (const [index, value] of ['world', 'world', '123'].entries()) {
+    await blanks.nth(index).fill(value);
+  }
+  await blanks.last().press('Enter');
+  await expect(page.getByTestId('roam-answer-feedback')).toContainText('100%');
+});

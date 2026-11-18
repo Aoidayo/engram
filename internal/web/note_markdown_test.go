@@ -165,3 +165,42 @@ func TestNameOnlyImageOcclusionMaskDoesNotAcceptMarkdown(t *testing.T) {
 		})
 	}
 }
+
+func TestNotePreviewClozeDraftReturnsCanonicalHTML(t *testing.T) {
+	srv, db, ownerID, cookies, csrf := newNotesServer(t)
+	deck := seedDeck(t, db, ownerID, "Markdown cloze draft")
+	path := "/api/v1/decks/" + deck.PublicID + "/notes/preview"
+	cloze := stockNoteTypePublicID(t, db, deck.ID, "cloze")
+	basic := stockNoteTypePublicID(t, db, deck.ID, "basic")
+	for _, tc := range []struct {
+		name, noteType string
+		source         any
+		status         int
+	}{
+		{"draft", cloze, "{{c1::**bye**}}", http.StatusOK},
+		{"invalid Markdown payload", cloze, 17, http.StatusBadRequest},
+		{"not a cloze type", basic, "Text", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			field := "text"
+			if tc.noteType == basic {
+				field = "front"
+			}
+			rec := postJSONWithCSRF(t, srv, path, map[string]any{
+				"note_type": tc.noteType, "cloze_only": true,
+				"fields": map[string]any{field: map[string]any{"markdown": tc.source}},
+			}, cookies, csrf)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+			if tc.status == http.StatusOK {
+				var out struct {
+					HTML string `json:"cloze_html"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.HTML != "<p>{{c1::<strong>bye</strong>}}</p>\n" {
+					t.Fatalf("cloze_html = %q, err = %v", out.HTML, err)
+				}
+			}
+		})
+	}
+}

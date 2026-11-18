@@ -232,7 +232,30 @@
     return field?.name ?? '';
   });
   const showClozeAlternatives = $derived(hasMetaField && Boolean(clozeTextFieldName));
-  const clozeTextHTML = $derived(specializedEditorHTML(fieldsByName.get(clozeTextFieldName)));
+  const clozeField = $derived(fieldsByName.get(clozeTextFieldName));
+  const clozeFormat = $derived(fieldFormat(clozeField?.id));
+  const clozeSource = $derived(clozeFormat === 'html' ? undefined : clozeFormat?.markdown);
+  const clozeDraftKey = $derived(JSON.stringify([noteTypeId, clozeField?.id, clozeSource]));
+  let clozeDraft = $state<{ key: string; html: string } | null>(null);
+  let clozeRequest = $state<{ key: string; failed: boolean } | null>(null);
+  const clozeTextHTML = $derived(specializedEditorHTML(clozeField)
+    ?? (clozeDraft?.key === clozeDraftKey ? clozeDraft.html : null));
+
+  async function identifyClozeDraft(): Promise<void> {
+    if (!clozeField || clozeSource === undefined) return;
+    const key = clozeDraftKey;
+    if (clozeRequest?.key === key && !clozeRequest.failed) return;
+    clozeRequest = { key, failed: false };
+    const request = clozeRequest;
+    try {
+      const { cloze_html } = await apiClient.previewClozeText(deckId, noteTypeId, clozeField.name, clozeSource);
+      if (disposed || clozeRequest !== request) return;
+      if (clozeDraftKey === key) clozeDraft = { key, html: cloze_html };
+      clozeRequest = null;
+    } catch {
+      if (!disposed && clozeRequest === request) clozeRequest = { key, failed: true };
+    }
+  }
 
   // Note type dropdown: the list and its order come from the server, empty while the metadata is not ready.
   const typeOptions = $derived(noteTypes.map((entry) => ({ value: entry.id, label: entry.name })));
@@ -982,9 +1005,14 @@
 
             {#if showClozeAlternatives && clozeTextFieldName}
               {#if clozeTextHTML === null}
-                <p class="text-sm text-muted-foreground" data-testid="cloze-alternatives-save-first">
-                  {$t(isCreate ? 'note_edit.mode.cloze_create_first' : 'note_edit.mode.cloze_save_first')}
-                </p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" testId="cloze-identify-draft"
+                    loading={clozeRequest?.key === clozeDraftKey && !clozeRequest.failed}
+                    onclick={() => void identifyClozeDraft()}>{$t('note_edit.cloze_alternatives.identify')}</Button>
+                  {#if clozeRequest?.key === clozeDraftKey && clozeRequest.failed}
+                    <p role="alert" class="text-sm text-destructive-foreground">{$t('note_edit.cloze_alternatives.identify_failed')}</p>
+                  {/if}
+                </div>
               {:else}
                 <ClozeAlternativesEditor
                   textFieldValue={clozeTextHTML}

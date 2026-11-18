@@ -1246,7 +1246,7 @@ export const en: LocaleCatalog = {
   'help.stats.tag.retention': 'Share of due reviews with this tag over the last 30 days that you got right (any rating except Again). Shows N/A when there were none.',
   'help.stats.retention_buckets_label': 'Memory strength',
   // ---- Note field syntax help (NoteFieldsForm popovers) ----
-  'note_help.text': 'Mark each part to hide with {{c1::text}}.\nDeletions with the same number are tested together on one card, and each number makes its own card; the other deletions show their answer as context.\nSeparate accepted answers with |: {{c1::answer|alternative}}; the first one is the standard form.\nWhen the whole blank sits inside a formula, separate accepted answers with \\alt: \\({{c1::a \\alt b}}\\) (a | inside a formula is TeX).\nAdd a hint with {{c1::answer::hint}}; it appears in the blank during review.',
+  'note_help.text': 'Mark each part to hide with {{c1::text}}.\nDeletions with the same number are tested together on one card, and each number makes its own card; the other deletions show their answer as context.\nAdd other accepted wordings in Cloze alternatives. A pipe in the text is treated literally.\nAdd a hint with {{c1::answer::hint}}; it appears in the blank during review.',
   // ---- Form field help popovers (presets, review) ----
   'help.presets.retention': 'The chance of still remembering a card when it comes due, as a decimal between 0 and 1, e.g. 0.9.\nHigher values mean shorter intervals and more reviews each day.',
   'help.presets.learning_steps': 'Intervals for a new card while you first learn it; after the last step FSRS takes over scheduling.\nComma-separated, with units s / m / h / d (minutes when no unit is given), e.g. 1m,10m.\nLeave empty to disable.',
@@ -2053,8 +2053,6 @@ export const en: LocaleCatalog = {
   'note_edit.mode.replace_markdown': 'Replace with Markdown',
   'note_edit.mode.replace_markdown_desc': 'Clear this field and start with an empty Markdown editor. The existing rich text will not be converted.',
   'note_edit.mode.confirm': 'Confirm',
-  'note_edit.mode.cloze_create_first': 'Create the note before adding cloze alternatives to the Markdown text.',
-  'note_edit.mode.cloze_save_first': 'Save the Markdown text before editing its cloze alternatives.',
   'note_edit.mode.occlusion_create_first': 'Create the note before editing masks on the Markdown image.',
   'note_edit.mode.occlusion_save_first': 'Save the Markdown image before editing its masks.',
   "notes.order.label": "Card list order",
@@ -2110,4 +2108,6 @@ export const en: LocaleCatalog = {
   'roam.image.failed': 'Could not load the image.',
   'roam.image.close': 'Close',
   'roam.answer_failed': 'Could not check this answer. Check your input and try again.',
+  'note_edit.cloze_alternatives.identify': 'Identify blanks in draft',
+  'note_edit.cloze_alternatives.identify_failed': 'Could not identify blanks in the draft. Try again.',
 };
