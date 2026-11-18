@@ -1216,12 +1216,12 @@ export class ApiClient {
     const query = params.toString();
     return this.request<DeckPreviewCardsResponse>(
       `/api/v1/decks/${encodeURIComponent(deckId)}/preview/cards${query ? `?${query}` : ''}`,
-      { headers: frameHeaders(options), signal: options?.signal },
+      { headers: frameHeaders(options), signal: options?.signal, cache: options?.signal ? 'no-store' : undefined },
     );
   }
 
-  async deckPreviewMedia(deckId: string, signal: AbortSignal): Promise<{ media_base: string; names: string[] }> {
-    return this.request<{ media_base: string; names: string[] }>(
+  async deckPreviewMedia(deckId: string, signal: AbortSignal): Promise<{ media_base: string; files: Array<{ name: string; version: string }> }> {
+    return this.request<{ media_base: string; files: Array<{ name: string; version: string }> }>(
       `/api/v1/decks/${encodeURIComponent(deckId)}/preview/media`, { signal },
     );
   }

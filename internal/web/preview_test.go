@@ -668,10 +668,15 @@ func TestDeckPreviewDownloadSize(t *testing.T) {
 	manifest := "/api/v1/decks/" + deck.PublicID + "/preview/media"
 	rec := previewGet(t, srv, manifest, cookies, false)
 	var listed struct {
-		Names []string `json:"names"`
+		Files []struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"files"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listed); rec.Code != http.StatusOK || err != nil || !slices.Equal(listed.Names, []string{"_shared.png", "_template.png"}) {
-		t.Fatalf("unexpected media manifest: status %d, names %v, decode error %v", rec.Code, listed.Names, err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); rec.Code != http.StatusOK || err != nil ||
+		len(listed.Files) != 2 || listed.Files[0].Name != "_shared.png" || listed.Files[0].Version != "shared" ||
+		listed.Files[1].Name != "_template.png" || listed.Files[1].Version != "template" {
+		t.Fatalf("unexpected media manifest: status %d, files %v, decode error %v", rec.Code, listed.Files, err)
 	}
 	if rec := previewGet(t, srv, manifest, nil, false); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous media manifest status = %d, want 401", rec.Code)

@@ -476,10 +476,12 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   the answer in a separate sandbox after the question is shown. Flipping reuses those frames.
   A manual download keeps every card in the current tag and order scope in memory for the
   current visit. It fetches pages of up to 100 without creating card frames. The reader-only
-  preview media endpoint returns local media names and one frame media base. A background
-  queue prefetches those URLs through the browser cache. Leaving the page or changing the
-  card scope cancels pending requests and clears the in-memory cards. It does not provide
-  persistent offline access.
+  preview media endpoint returns local names, content hashes and one frame media base. A
+  background queue skips already-prefetched hashes while that base is reusable. It reloads
+  changed aliases and retries failed files. An update reads the current card count from its
+  first page. It replaces the previous snapshot only after the new card fetch succeeds and
+  the media attempts finish. Cancellation preserves the previous snapshot. Leaving the page
+  or changing the scope clears it. The download does not provide persistent offline access.
   The question picker pages through plain-text front summaries in the current session order.
   Selecting a summary or entering a position jumps without touching review state.
   The page never reads the study queue or submits ratings. Space flips the card and the arrow

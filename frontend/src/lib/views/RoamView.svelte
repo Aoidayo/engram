@@ -41,9 +41,13 @@
   const frameRenderTimeoutMs = 15_000;
   let pages = new Map<number, DeckPreviewCardsResponse>();
   const inFlightPages = new WeakMap<typeof pages, Map<number, Promise<DeckPreviewCardsResponse>>>();
+  type DownloadMedia = { base: string; issuedAt: number; versions: Map<string, string> };
   let downloadedPages = new Map<number, DeckPreviewCardsResponse>();
+  let downloadedMedia: DownloadMedia | null = null;
+  let frameRevision = $state(0);
   let downloadRequest: AbortController | null = null;
-  let downloadState = $state<'idle' | 'cards' | 'media' | 'done' | 'partial' | 'error'>('idle');
+  let savedDownloadState: 'idle' | 'done' | 'partial' = 'idle';
+  let downloadState = $state<'idle' | 'cards' | 'media' | 'done' | 'partial' | 'error' | 'update_error'>('idle');
   let downloadCount = $state(0);
   let downloadTotal = $state(0);
   const downloading = $derived(downloadState === 'cards' || downloadState === 'media');
@@ -58,6 +62,9 @@
   let decks = $state<Deck[]>([]);
   let deckId = $state('');
   let selectedTags = $state<string[]>([]);
+  const downloadLabel = $derived(downloading ? 'common.cancel' :
+    downloadState === 'done' || downloadState === 'partial' || downloadState === 'update_error'
+      ? 'roam.download.update' : selectedTags.length ? 'roam.download.filtered' : 'roam.download.start');
   let tagsOpen = $state(false);
   let tagsLoading = $state(false);
   let tagsFailed = $state(false);
@@ -112,13 +119,13 @@
   });
 
   const frameSlots = $derived.by(() => {
-    const key = `bootstrap-${bootstrapEpoch}`;
+    const key = `bootstrap-${bootstrapEpoch}-${frameRevision}`;
     if (!card) return bootstrapOpen ? [{ key, card: null, answer: false }] : [];
     const cards = [card, pendingCard ?? warmCard, recent?.card];
     const unique = new Map<string, DeckPreviewCard>();
     for (const item of cards) {
       if (item) {
-        const slot = item.card_id === bootstrapCardId ? key : `card-${item.card_id}`;
+        const slot = item.card_id === bootstrapCardId ? key : `card-${item.card_id}-${frameRevision}`;
         if (!unique.has(slot)) unique.set(slot, item);
       }
     }
@@ -311,81 +318,154 @@
     return offset;
   }
 
-  function resetDownload(): void {
+  function cancelDownload(): void {
     downloadRequest?.abort();
     downloadRequest = null;
+    downloadState = savedDownloadState;
+  }
+
+  function resetDownload(): void {
+    savedDownloadState = 'idle';
+    cancelDownload();
     downloadedPages = new Map();
-    downloadState = 'idle';
+    downloadedMedia = null;
+  }
+
+  function applyDownload(cache: Map<number, DeckPreviewCardsResponse>, offsets: Map<string, number>, count: number, mediaChanged: boolean): void {
+    const currentID = card?.card_id;
+    downloadedPages = cache;
+    // In-flight navigation and old preloaded frames must not bring back a deleted or edited card.
+    requestToken++;
+    clearTimeout(frameFallback);
+    pages = new Map();
+    pendingCard = null;
+    recent = null;
+    clearWarmCard();
+    questionsRequest++;
+    questionsOpen = false;
+    imagePreview = null;
+    retainedProgress = null;
+    returnCard = undefined;
+    cardLoading = false;
+    cardFailed = false;
+    checkingAnswer = false;
+    checkFailed = false;
+    cancelRequestedAnswer();
+    if (shufflePool !== undefined && count < shufflePool) {
+      shufflePool = count;
+      sequence = null;
+      visited = [];
+    }
+    total = count;
+    const offset = currentID ? offsets.get(currentID) : undefined;
+    cursor = count === 0 ? 0 : offset === undefined
+      ? Math.min(cursor, count - 1)
+      : indexOfOffset(offset, count, order);
+    const target = position(cursor, count, order);
+    const next = count > 0 && target !== undefined
+      ? cache.get(Math.floor(target / perPage) + 1)?.cards[target % perPage]
+      : undefined;
+    if (!mediaChanged && next && card && cardShown && JSON.stringify(next) === JSON.stringify(card)) {
+      displayedIndex = cursor;
+      prepareNearbyFrames();
+    } else {
+      clearPreparedAnswer();
+      frameRevision++;
+      card = next ?? null;
+      displayedIndex = cursor;
+      cardShown = false;
+      back = false;
+      bootstrapOpen = false;
+    }
+    writeAddress();
   }
 
   async function downloadDeck(): Promise<void> {
     if (downloading) {
-      resetDownload();
+      cancelDownload();
       return;
     }
-    if (!deckId || !total || cardLoading) return;
+    if (!deckId || total === null || cardLoading) return;
     const request = new AbortController();
     downloadRequest = request;
     const { signal } = request;
-    const count = total;
     const id = deckId;
     const tags = [...selectedTags];
     const sort = order === 'custom' ? 'custom' : 'created';
     const cache = new Map<number, DeckPreviewCardsResponse>();
     const batchSize = perPage * 5;
-    const seen = new Set<string>();
+    const offsets = new Map<string, number>();
+    const previous = downloadedMedia;
+    let count = total;
     downloadCount = 0;
     downloadTotal = count;
     downloadState = 'cards';
     try {
-      // Download all cards in the current browse scope in capped batches, then index them
-      // by the same page size as navigation. This does not mount additional card frames.
+      // Reuse the previous token's URLs for unchanged media, but renew well before its expiry.
       const media = await apiClient.deckPreviewMedia(id, signal).catch(() => null);
       if (signal.aborted) return;
-      for (let page = 1; page <= Math.ceil(count / batchSize); page++) {
+      const now = Date.now();
+      const reuseBase = Boolean(media?.media_base && previous && now - previous.issuedAt < 60 * 60 * 1000);
+      const base = reuseBase ? previous!.base : media?.media_base ?? '';
+      const versions = new Map<string, string>();
+      for (let page = 1; page === 1 || page <= Math.ceil(count / batchSize); page++) {
         const batch = await apiClient.deckPreviewCards(id, { page, perPage: batchSize, sort, tags }, { frame: true, signal });
         if (signal.aborted) return;
+        if (page === 1) {
+          count = batch.total;
+          downloadTotal = count;
+        }
         if (batch.total !== count || batch.page !== page || batch.per_page !== batchSize ||
           batch.cards.length !== Math.min(batchSize, count - (page - 1) * batchSize)) {
           throw new Error('Roam deck changed while downloading');
         }
         for (const item of batch.cards) {
-          if (seen.has(item.card_id)) throw new Error('Duplicate card while downloading');
-          seen.add(item.card_id);
-          if (media?.media_base) {
-            item.front.media_base = media.media_base;
-            item.back.media_base = media.media_base;
+          if (offsets.has(item.card_id)) throw new Error('Duplicate card while downloading');
+          offsets.set(item.card_id, offsets.size);
+          if (base) {
+            item.front.media_base = base;
+            item.back.media_base = base;
           }
         }
         for (let index = 0; index < batch.cards.length; index += perPage) {
           const at = (page - 1) * (batchSize / perPage) + (index / perPage) + 1;
           cache.set(at, { cards: batch.cards.slice(index, index + perPage), total: count, page: at, per_page: perPage, sort });
         }
-        downloadCount = seen.size;
+        downloadCount = offsets.size;
       }
-      downloadedPages = cache;
       let failedMedia = media === null;
-      const names = media?.names ?? [];
+      const files = (media?.files ?? []).filter(({ name, version }) => {
+        if (!reuseBase || previous?.versions.get(name) !== version) return true;
+        versions.set(name, version);
+        return false;
+      });
       downloadCount = 0;
-      downloadTotal = names.length;
+      downloadTotal = files.length;
       downloadState = 'media';
       let next = 0;
       const worker = async () => {
-        while (!signal.aborted && next < names.length) {
-          const url = roamMediaURL(media?.media_base ?? '', names[next++]!, window.location.origin);
+        while (!signal.aborted && next < files.length) {
+          const { name, version } = files[next++]!;
           try {
+            const url = roamMediaURL(base, name, window.location.origin);
             if (!url) throw new Error('Invalid deck media URL');
-            await preloadRoamMedia(url, signal);
+            await preloadRoamMedia(url, signal, reuseBase);
+            versions.set(name, version);
           } catch {
             failedMedia = true;
           }
           if (!signal.aborted) downloadCount++;
         }
       };
-      await Promise.all(Array.from({ length: Math.min(3, names.length) }, worker));
-      if (!signal.aborted) downloadState = failedMedia ? 'partial' : 'done';
+      await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
+      if (signal.aborted) return;
+      downloadedMedia = base ? { base, issuedAt: reuseBase ? previous!.issuedAt : now, versions } : null;
+      const mediaChanged = reuseBase && files.some(({ name, version }) => versions.get(name) === version);
+      applyDownload(cache, offsets, count, mediaChanged);
+      savedDownloadState = failedMedia ? 'partial' : 'done';
+      downloadState = savedDownloadState;
     } catch {
-      if (!signal.aborted) downloadState = 'error';
+      if (!signal.aborted) downloadState = savedDownloadState === 'idle' ? 'error' : 'update_error';
     } finally {
       if (downloadRequest === request) downloadRequest = null;
     }
@@ -905,9 +985,9 @@
 </script>
 
 {#snippet downloadButton()}
-  <Button type="button" variant="outline" size="sm" disabled={!deckId || !total || (!downloading && cardLoading)}
-    testId="roam-download" label={$t(downloading ? 'common.cancel' : selectedTags.length ? 'roam.download.filtered' : 'roam.download.start')}
-    title={$t(downloading ? 'common.cancel' : selectedTags.length ? 'roam.download.filtered' : 'roam.download.start')}
+  <Button type="button" variant="outline" size="sm" disabled={!deckId || total === null || (!downloading && cardLoading)}
+    testId="roam-download" label={$t(downloadLabel)}
+    title={$t(downloadLabel)}
     onclick={() => void downloadDeck()}>
     {#if downloading}
       <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
@@ -915,7 +995,7 @@
       <Download class="size-4" aria-hidden="true" />
     {/if}
     <span class={focusMode ? 'hidden lg:inline' : ''}>
-      {$t(downloading ? 'common.cancel' : selectedTags.length ? 'roam.download.filtered' : 'roam.download.start')}
+      {$t(downloadLabel)}
     </span>
   </Button>
 {/snippet}
@@ -935,7 +1015,7 @@
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
-      {#if card}{@render downloadButton()}{/if}
+      {#if total !== null}{@render downloadButton()}{/if}
       <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions"
         label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
         <List class="size-4" aria-hidden="true" />
@@ -977,8 +1057,8 @@
             allowDeselect={false}
             onValueChange={selectOrder}
           />
+          {#if total !== null}{@render downloadButton()}{/if}
           {#if card}
-            {@render downloadButton()}
             <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions" onclick={openQuestions}>
               <List class="size-4" aria-hidden="true" />
               {$t('roam.questions.open')}

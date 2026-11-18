@@ -2119,4 +2119,6 @@ export const zhCN: LocaleCatalog = {
   'roam.download.done': '卡片已载入，已预取本地媒体。',
   'roam.download.partial': '卡片已载入，部分本地媒体未能预取。',
   'roam.download.error': '未能下载卡片，请重试。',
+  'roam.download.update': '更新下载',
+  'roam.download.update_error': '更新失败，仍可使用上次下载的卡片。',
 };

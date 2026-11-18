@@ -5,8 +5,8 @@ export function roamMediaURL(base: string, name: string, origin: string): URL | 
 }
 
 /** Streams the whole response into the browser's HTTP cache without retaining a copy in JavaScript. */
-export async function preloadRoamMedia(url: URL, signal: AbortSignal): Promise<void> {
-  const response = await fetch(url, { cache: 'force-cache', credentials: 'omit', redirect: 'error', signal });
+export async function preloadRoamMedia(url: URL, signal: AbortSignal, revalidate: boolean): Promise<void> {
+  const response = await fetch(url, { cache: revalidate ? 'reload' : 'force-cache', credentials: 'omit', redirect: 'error', signal });
   if (!response.ok || !response.body) throw new Error('Media preload failed');
   const reader = response.body.getReader();
   try {

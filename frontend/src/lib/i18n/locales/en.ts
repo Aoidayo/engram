@@ -2120,4 +2120,6 @@ export const en: LocaleCatalog = {
   'roam.download.done': 'Cards loaded and local media prefetched.',
   'roam.download.partial': 'Cards loaded. Some local media could not be prefetched.',
   'roam.download.error': 'Could not download cards. Try again.',
+  'roam.download.update': 'Update download',
+  'roam.download.update_error': 'Could not update. The previous download is still available.',
 };

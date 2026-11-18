@@ -240,14 +240,22 @@ func (s *Server) deckPreviewMedia(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	names, err := store.NewMediaNameStore(s.db).DeckReferencedMediaNames(ctx, deck.ID)
+	files, err := store.NewMediaNameStore(s.db).DeckReferencedMediaVersions(ctx, deck.ID)
 	if err != nil {
 		s.logger.Error("list preview media failed", "deck_id", deck.ID, "error", err)
 		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"media_base": s.frameMediaBase(ctx, user.ID, deck.ID), "names": names})
+	type versionedMedia struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	versions := make([]versionedMedia, 0, len(files))
+	for _, file := range files {
+		versions = append(versions, versionedMedia{Name: file.Name, Version: file.Sha256})
+	}
+	c.JSON(http.StatusOK, gin.H{"media_base": s.frameMediaBase(ctx, user.ID, deck.ID), "files": versions})
 }
 
 // deckPreviewAnswer checks an attempt against the current card content. It never reads

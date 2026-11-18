@@ -188,20 +188,20 @@ func (s *MediaNameStore) DeckReferencedMediaBytes(ctx context.Context, deckID ui
 	return size, nil
 }
 
-// DeckReferencedMediaNames lists the URLs' file names. A blob can be served at
-// more than one URL because a card or stylesheet can refer to any of its aliases.
-func (s *MediaNameStore) DeckReferencedMediaNames(ctx context.Context, deckID uint64) ([]string, error) {
-	names := []string{}
+// DeckReferencedMediaVersions lists every referenced alias with its current content hash.
+// An alias can keep its name after a file is replaced, so names alone cannot validate the cache.
+func (s *MediaNameStore) DeckReferencedMediaVersions(ctx context.Context, deckID uint64) ([]MediaName, error) {
+	files := []MediaName{}
 	err := s.db.WithContext(ctx).Raw(`
-		SELECT names.name
+		SELECT names.name, names.sha256
 		FROM media_names AS names
 		JOIN media ON media.sha256 = names.sha256
 		JOIN (`+deckReferencedMediaHashes+`) AS blobs ON blobs.sha256 = names.sha256
 		WHERE names.deck_id = ?
 		ORDER BY names.name
-	`, deckID, deckID, deckID).Scan(&names).Error
+	`, deckID, deckID, deckID).Scan(&files).Error
 	if err != nil {
-		return nil, fmt.Errorf("list referenced media names for deck %d: %w", deckID, err)
+		return nil, fmt.Errorf("list referenced media versions for deck %d: %w", deckID, err)
 	}
-	return names, nil
+	return files, nil
 }
