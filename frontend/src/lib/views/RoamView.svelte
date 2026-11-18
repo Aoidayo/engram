@@ -905,9 +905,18 @@
       <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
         {#if card}
           <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
-            <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
-              {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
-            </h2>
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+              <h2 class="shrink-0 text-xs font-medium text-muted-foreground" data-testid="roam-side">
+                {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
+              </h2>
+              {#if card.tags?.length}
+                <ul aria-label={$t('roam.tags.label')} class="flex min-w-0 flex-wrap gap-1.5" data-testid="roam-card-tags">
+                  {#each card.tags as tag (tag)}
+                    <li class="max-w-full break-all rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{tag}</li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
             {#if canEdit && card.edit_href}
               <Button variant="outline" size="xs" disabled={cardLoading} class={stableLoadingControl} testId="roam-edit" onclick={editCard}>
                 <Pencil class="size-3.5" aria-hidden="true" />

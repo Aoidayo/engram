@@ -65,6 +65,7 @@ func (s *Server) deckPreviewPageRoute(c *gin.Context) {
 type previewCardFace struct {
 	CardID                 string   `json:"card_id"`
 	NoteID                 string   `json:"note_id"`
+	Tags                   []string `json:"tags"`
 	NoteType               string   `json:"note_type"`
 	Template               string   `json:"template"`
 	Ordinal                int      `json:"ordinal"`
@@ -159,6 +160,7 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 			CardID:                 card.PublicID,
 			NoteID:                 rendered.note.PublicID,
 			NoteType:               rendered.noteType.Name,
+			Tags:                   store.TagsOrEmpty(rendered.note.TagsJSON),
 			Template:               card.Template,
 			Ordinal:                card.Ordinal,
 			Front:                  front,

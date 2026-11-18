@@ -492,7 +492,7 @@ func TestDeckPreviewTagScope(t *testing.T) {
 	srv, db, ownerID, cookies, _ := newNotesServer(t)
 	deck := seedReviewDeck(t, db, ownerID, "Tagged preview")
 	seedBasic(t, db, deck.ID, "Excluded", "Answer", "alpha-extra")
-	first := seedBasic(t, db, deck.ID, "First", "Answer", "ALPHA")
+	first := seedBasic(t, db, deck.ID, "First", "Answer", "ALPHA", "JVM::threads")
 	second := seedBasic(t, db, deck.ID, "Second", "Answer", "B+")
 	base := "/api/v1/decks/" + deck.PublicID + "/preview/"
 	tags := "&tag=alpha&tag=B%2B"
@@ -501,6 +501,9 @@ func TestDeckPreviewTagScope(t *testing.T) {
 		body := decodePreviewPage(t, previewGet(t, srv, query, cookies, false))
 		if body.Total != 2 || len(body.Cards) != 1 || body.Cards[0].NoteID != note.PublicID {
 			t.Fatalf("filtered page %d: total %d, card count %d", i+1, body.Total, len(body.Cards))
+		}
+		if want := store.TagsOrEmpty(note.TagsJSON); !slices.Equal(body.Cards[0].Tags, want) {
+			t.Errorf("filtered page tags = %v, want all note tags %v", body.Cards[0].Tags, want)
 		}
 		if len(body.NoteTypes) != 1 || body.NoteTypes[0].Count != 2 {
 			t.Fatalf("filtered note types = %+v, want one section of two", body.NoteTypes)

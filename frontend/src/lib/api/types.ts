@@ -1047,6 +1047,7 @@ export interface ReviewRenderResponse {
 export interface DeckPreviewCard {
   card_id: string;
   note_id: string;
+  tags?: string[];
   /** The note type name, shown as the card's grouping label and used by the `note_type` sort. */
   note_type: string;
   /** The template that produced the card. */
