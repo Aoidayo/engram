@@ -2108,4 +2108,5 @@ export const zhCN: LocaleCatalog = {
   'roam.image.reset': '重置缩放',
   'roam.image.failed': '图片加载失败。',
   'roam.image.close': '关闭',
+  'roam.answer_failed': '无法核对答案，请检查输入后重试。',
 };

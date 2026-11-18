@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+
 	"slices"
 	"strconv"
 
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"git.nite07.com/nite/engram/internal/auth"
 
 	"git.nite07.com/nite/engram/internal/store"
 )
@@ -508,5 +512,87 @@ func TestDeckPreviewTagScope(t *testing.T) {
 		if got := previewGet(t, srv, position+"&tag=alpha-extra", cookies, false).Body.String(); got != `{"position":null}` {
 			t.Errorf("excluded card position = %s, want null", got)
 		}
+	}
+}
+
+func TestDeckPreviewAnswerChecksWithoutScheduling(t *testing.T) {
+	srv, db, ownerID, cookies, csrf := newNotesServer(t)
+	deck := seedReviewDeck(t, db, ownerID, "Practice deck")
+	other := seedReviewDeck(t, db, ownerID, "Other deck")
+	cloze := seedClozeText(t, db, deck.ID, "{{c1::water}} and {{c1::fire}}")
+	typed := seedTypeInNote(t, db, deck, "{{type:Back}}", "expected", "Arial", 20)
+	basic := seedBasic(t, db, deck.ID, "Basic question", "Basic answer")
+	outside := seedTyped(t, db, other.ID, "Outside question", "Outside answer")
+	cardID := func(note *store.Note) string {
+		t.Helper()
+		cards, err := store.NewCardStore(db).ByNote(t.Context(), note.ID)
+		if err != nil || len(cards) != 1 {
+			t.Fatalf("load fixture card: count=%d, err=%v", len(cards), err)
+		}
+		return cards[0].PublicID
+	}
+	clozeID, typedID, basicID, outsideID := cardID(cloze), cardID(typed), cardID(basic), cardID(outside)
+	path := "/api/v1/decks/" + deck.PublicID + "/preview/answer"
+	_, strangerCookies, strangerCSRF := createUserAndLogin(t, srv, db, "preview-answer-stranger")
+	readerID, readerCookies, readerCSRF := createUserAndLogin(t, srv, db, "preview-answer-reader")
+	grantRole(t, srv, deck.ID, readerID, store.RoleReader, cookies, csrf)
+
+	progress := func() (states []store.CardState, reviews int64) {
+		t.Helper()
+		if err := db.Order("card_id, user_id").Find(&states).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&store.Review{}).Count(&reviews).Error; err != nil {
+			t.Fatal(err)
+		}
+		return states, reviews
+	}
+	beforeStates, beforeReviews := progress()
+	for _, tc := range []struct {
+		name, cardID, csrf string
+		cookies            []*http.Cookie
+		answer             any
+		status             int
+		html               []string
+		score              *float64
+	}{
+		{"partial cloze", clozeID, readerCSRF, readerCookies, []string{"water", "wrong"}, 200, []string{`data-correct="true"`, `data-correct="false"`, "fire"}, store.Ptr(0.5)},
+		{"Anki type-in", typedID, csrf, cookies, "expect", 200, []string{"typeGood", "typeMissed"}, nil},
+		{"wrong shape", clozeID, csrf, cookies, true, 400, nil, nil},
+		{"unsupported card", basicID, csrf, cookies, "Basic answer", 400, nil, nil},
+		{"outside deck", outsideID, csrf, cookies, "Outside answer", 404, nil, nil},
+		{"no session", clozeID, "", nil, []string{"water", "fire"}, 403, nil, nil},
+		{"no CSRF", clozeID, "", cookies, []string{"water", "fire"}, 403, nil, nil},
+		{"no deck access", clozeID, strangerCSRF, strangerCookies, []string{"water", "fire"}, 403, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postJSON(srv, path, map[string]any{"card_id": tc.cardID, "answer": tc.answer}, tc.cookies,
+				map[string]string{auth.CSRFHeaderName: tc.csrf, frameOutputHeader: "1"})
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.status, snippet(rec.Body.String()))
+			}
+			if tc.status != 200 {
+				return
+			}
+			var result struct {
+				Back  CardFace `json:"back"`
+				Score *float64 `json:"score"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range tc.html {
+				if !strings.Contains(result.Back.HTML, value) {
+					t.Errorf("back = %q, want %q", result.Back.HTML, value)
+				}
+			}
+			if !reflect.DeepEqual(result.Score, tc.score) {
+				t.Errorf("score = %v, want %v", result.Score, tc.score)
+			}
+		})
+	}
+	afterStates, afterReviews := progress()
+	if !reflect.DeepEqual(beforeStates, afterStates) || beforeReviews != afterReviews {
+		t.Fatal("checking preview answers changed scheduling progress")
 	}
 }

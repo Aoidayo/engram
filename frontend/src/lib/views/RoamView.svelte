@@ -4,7 +4,7 @@
   import { ROAM_FOCUS, type SetRoamFocus } from '../components/shell/roam-focus';
   import { ChevronLeft, ChevronRight, Compass, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
-  import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag } from '../api';
+  import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
   import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
   import { formatNumber, htmlToText } from '../format';
@@ -14,6 +14,7 @@
   import { withParam, withReturn } from '../return-to';
   import { navigate, replaceAddress, routeStore } from '../router';
   import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
+  import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
   import Checkbox from '../components/ui/Checkbox.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
@@ -27,6 +28,10 @@
   type Order = 'created' | 'random' | 'custom';
   type QuestionRow = { index: number; card: DeckPreviewCard; summary: string };
   type RememberedFace = { card: DeckPreviewCard; index: number; ready: boolean };
+  const CHECKED_BACK_CSS = `${REVIEW_BACK_CSS}
+    .answer-breakdown li[data-correct]::after { margin-inline-start: .5em; font-weight: 700; }
+    .answer-breakdown li[data-correct="true"]::after { content: "✓"; color: light-dark(#047857, #6ee7b7); }
+    .answer-breakdown li[data-correct="false"]::after { content: "✗"; color: light-dark(#be123c, #fda4af); }`;
   const DEFAULT_ORDER: Order = 'custom';
 
   // Cache only a few HTML-heavy pages when shuffle jumps around a large deck.
@@ -85,6 +90,11 @@
   let cursor = $state(0);
   let back = $state(false);
   let preparedAnswer = $state<{ card: DeckPreviewCard; ready: boolean; requested: boolean } | null>(null);
+  let draftAnswer: GradedAnswer | undefined;
+  let checkedBack = $state<PreviewAnswerResponse | null>(null);
+  let checkingAnswer = $state(false);
+  let checkFailed = $state(false);
+  let answerFrameVersion = $state(0);
   let answerTimeout: ReturnType<typeof setTimeout> | undefined;
   let skipPreparedAnswer: string | undefined;
   let focusMode = $state(get(routeStore).query.focus === '1');
@@ -107,7 +117,7 @@
     }
     // Do not move a mounted iframe when a retained card becomes visible again.
     const slots = [...unique.entries()].map(([key, card]) => ({ key, card, answer: false }));
-    if (preparedAnswer?.card === card) slots.push({ key: `answer-${card.card_id}`, card, answer: true });
+    if (preparedAnswer?.card === card) slots.push({ key: `answer-${card.card_id}-${answerFrameVersion}`, card, answer: true });
     return slots.sort((a, b) => a.key.localeCompare(b.key));
   });
   const selectedDeck = $derived(decks.find((deck) => deck.id === deckId));
@@ -344,11 +354,15 @@
     cancelRequestedAnswer();
     preparedAnswer = null;
     skipPreparedAnswer = undefined;
+    draftAnswer = undefined;
+    checkedBack = null;
+    checkingAnswer = false;
+    checkFailed = false;
   }
 
   function prepareAnswer(): void {
     if (!card || cardLoading || back || preparedAnswer || skipPreparedAnswer === card.card_id) return;
-    if (canStage(card.front) && canStage(card.back)) {
+    if (canStage(card.front) && canStage(checkedBack?.back ?? card.back)) {
       // Keep both faces in separate sandboxes so a flip does not rebuild the DOM.
       preparedAnswer = { card, ready: false, requested: false };
     }
@@ -464,6 +478,8 @@
 
   async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>, previewCard?: DeckPreviewCard): Promise<void> {
     const token = ++requestToken;
+    checkingAnswer = false;
+    checkFailed = false;
     cancelRequestedAnswer();
     const deck = deckId;
     const mode = order;
@@ -590,7 +606,7 @@
     const previous = card;
     if (previous && previous.card_id !== next.card_id) {
       const frontStillRendered = !back || preparedAnswer?.card === previous;
-      recent = rememberOutgoing && cardShown && canStage(previous.front) && (!back || canStage(previous.back))
+      recent = rememberOutgoing && cardShown && !previous.machine_graded && !previous.type_in && canStage(previous.front) && (!back || canStage(previous.back))
         ? { card: previous, index: displayedIndex, ready: frontStillRendered }
         : null;
     }
@@ -658,8 +674,54 @@
     goTo(cursor + delta);
   }
 
-  function flipCard(): void {
-    if (!card || cardLoading) return;
+  function hasAnswer(value: GradedAnswer | undefined): value is GradedAnswer {
+    if (value === undefined) return false;
+    if (typeof value === 'string') return value.trim().length > 0;
+    if (Array.isArray(value)) return value.some((part) => typeof part === 'number' || part.trim().length > 0);
+    return true;
+  }
+
+  async function flipCard(): Promise<void> {
+    if (!card || !cardShown || cardLoading || checkingAnswer) return;
+    if (preparedAnswer?.requested) {
+      cancelRequestedAnswer();
+      return;
+    }
+    const current = card;
+    const token = requestToken;
+    if (!back && (current.machine_graded || current.type_in)) {
+      const value = draftAnswer;
+      const stillCurrent = () => !disposed && token === requestToken && current === card;
+      checkFailed = false;
+      if (hasAnswer(value)) {
+        checkingAnswer = true;
+        try {
+          const result = await apiClient.checkPreviewAnswer(deckId, current.card_id, value);
+          if (!stillCurrent() || JSON.stringify(draftAnswer) !== JSON.stringify(value)) return;
+          replaceCheckedBack(result);
+        } catch {
+          if (stillCurrent()) checkFailed = true;
+          return;
+        } finally {
+          if (stillCurrent()) checkingAnswer = false;
+        }
+      } else if (checkedBack) {
+        replaceCheckedBack(null);
+      }
+    }
+    flipFace();
+  }
+
+  function replaceCheckedBack(feedback: PreviewAnswerResponse | null): void {
+    cancelRequestedAnswer();
+    preparedAnswer = null;
+    checkedBack = feedback;
+    // The same feedback HTML can result from different attempts, but the new show still needs an acknowledgement.
+    answerFrameVersion++;
+  }
+
+  function flipFace(): void {
+    if (!card) return;
     if (!back) prepareAnswer();
     if (preparedAnswer?.card === card) {
       if (back) {
@@ -683,6 +745,7 @@
       return;
     }
     cardShown = false;
+    if (back) draftAnswer = undefined;
     back = !back;
   }
 
@@ -725,6 +788,10 @@
     if (!(focused instanceof HTMLIFrameElement) || !focused.hasAttribute('data-card-frame')) return;
     if (focusMode && message.key === 'Escape') {
       setFocusMode(false);
+      return;
+    }
+    if (message.key === 'Enter' && !back && (card.machine_graded || card.type_in)) {
+      void flipCard();
       return;
     }
     const action = roamShortcut(message.key);
@@ -835,7 +902,7 @@
       <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
     {/if}
     {#if frameSlots.length}
-      <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || !!preparedAnswer?.requested}>
+      <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
         {#if card}
           <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
             <h2 class="text-xs font-medium text-muted-foreground" data-testid="roam-side">
@@ -849,19 +916,28 @@
             {/if}
           </div>
         {/if}
+        {#if back && checkedBack?.score !== undefined}
+          {@const score = checkedBack.score}
+          <div class="mb-3 flex flex-wrap items-center gap-2" role="status" data-testid="roam-answer-feedback">
+            <Badge variant={score >= 1 ? 'success' : score > 0 ? 'warning' : 'danger'}>
+              {$t(score >= 1 ? 'review.graded.correct' : score > 0 ? 'review.graded.partial' : 'review.graded.incorrect')}
+            </Badge>
+            <span class="text-xs text-muted-foreground">{$t('review.graded.score')} · {Math.round(score * 100)}%</span>
+          </div>
+        {/if}
         <div class="relative" inert={cardLoading}>
           {#each frameSlots as slot (slot.key)}
             {@const framedCard = slot.card}
             {@const paired = !!framedCard && framedCard === preparedAnswer?.card}
             {@const waiting = !framedCard || framedCard !== card || (paired && slot.answer !== back)}
             {@const showingBack = slot.answer || (!waiting && back)}
-            {@const framedFace = showingBack ? framedCard?.back : framedCard?.front}
+            {@const framedFace = showingBack ? (framedCard === card ? checkedBack?.back ?? framedCard?.back : framedCard?.back) : framedCard?.front}
             <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''} inert={waiting}
               data-testid={framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
               <CardFrame
                 html={framedFace?.html ?? ''}
                 preloadOnly={!framedFace}
-                css={faceStyle(showingBack ? REVIEW_BACK_CSS : REVIEW_FRONT_CSS, framedFace?.css ?? '')}
+                css={faceStyle(showingBack ? (framedCard === card && checkedBack ? CHECKED_BACK_CSS : REVIEW_BACK_CSS) : REVIEW_FRONT_CSS, framedFace?.css ?? '')}
                 bodyClass={framedFace?.body_class ?? ''}
                 side={showingBack ? 'answer' : 'question'}
                 mediaBase={framedFace?.media_base ?? ''}
@@ -872,6 +948,9 @@
                 focusAnswer={false}
                 roamShortcuts
                 onkey={onFrameKey}
+                onanswer={(value) => {
+                  if (!waiting && !showingBack && !cardLoading && !preparedAnswer?.requested) draftAnswer = value;
+                }}
                 onimage={(image) => {
                   if (!waiting && !cardLoading && !tagsOpen && !questionsOpen && !imagePreview) imagePreview = image;
                 }}
@@ -880,7 +959,10 @@
             </div>
           {/each}
         </div>
-        {#if card && (cardLoading || !cardShown || preparedAnswer?.requested)}
+        {#if checkFailed && !cardLoading}
+          <p class="mt-3 text-sm text-destructive-foreground" role="alert">{$t('roam.answer_failed')}</p>
+        {/if}
+        {#if card && (cardLoading || !cardShown || checkingAnswer || preparedAnswer?.requested)}
           <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
             <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
             {$t('common.loading')}
@@ -900,7 +982,7 @@
           <ChevronLeft class="size-4" aria-hidden="true" />
           {$t('roam.previous')}
         </Button>
-        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading} class={stableLoadingControl} onclick={flipCard}>
+        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading || checkingAnswer} class={stableLoadingControl} onclick={flipCard}>
           <RotateCw class="size-4" aria-hidden="true" />
           {$t('roam.flip')}
         </Button>

@@ -730,3 +730,78 @@ test('roaming keeps both faces rendered and does not replace the front while the
   expect(frameRequests).toBe(2);
   await expect(page.getByTestId('roam-card-loading')).toBeHidden();
 });
+
+test('roam checks cloze, Anki-style type-in and true-false without submitting a review', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Roam answer deck' });
+  expect(deck.status).toBe(201);
+  const deckId = (deck.json as { id: string }).id;
+  const apiDeck = `/api/v1/decks/${deckId}`;
+  for (const { definition, fields } of [
+    { definition: { stock_id: 'engram:cloze' }, fields: { text: '{{c1::water}} and {{c1::fire}}' } },
+    {
+      definition: {
+        name: 'Anki-style type-in',
+        config: {
+          kind: 'normal',
+          fields: [{ id: 'f-front', name: 'Front' }, { id: 'f-back', name: 'Back' }],
+          templates: [{ id: 'type-in', name: 'Card 1', qfmt: '{{Front}}{{type:Back}}', afmt: '{{Front}}<hr id=answer>{{type:Back}}' }],
+        },
+      },
+      fields: { Front: 'Type the answer', Back: 'expected' },
+    },
+    { definition: { stock_id: 'engram:true_false' }, fields: { statement: 'Water is dry', answer: 'false' } },
+  ]) {
+    const type = await api(page, 'POST', apiDeck + '/note-types', definition);
+    expect(type.status, JSON.stringify(type.json)).toBe(201);
+    const note_type = (type.json as { id: string }).id;
+    const note = await api(page, 'POST', apiDeck + '/notes', { notes: [{ note_type, fields }] });
+    expect(note.json).toMatchObject({ created: 1 });
+  }
+
+  const posts: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && path.startsWith('/api/')) posts.push(path);
+  });
+  await page.goto(`/roam?deck=${deckId}&order=created`);
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
+  const flip = page.getByTestId('roam-flip');
+  const blanks = question.locator('input.answer-input');
+
+  // Showing the answer without an attempt uses the locally available back face.
+  await expect(blanks).toHaveCount(2);
+  await flip.click();
+  await expect(answer).toContainText('water');
+  await expect(page.getByTestId('roam-answer-feedback')).toHaveCount(0);
+  expect(posts).toEqual([]);
+  await flip.click();
+  await blanks.nth(0).fill('water');
+  await blanks.nth(1).fill('wrong');
+  await blanks.nth(1).press('Enter');
+  await expect(page.getByTestId('roam-answer-feedback')).toContainText('50%');
+  await expect(answer.locator('.answer-breakdown [data-correct="true"]')).toHaveText('water');
+  await expect(answer.locator('.answer-breakdown [data-correct="false"]')).toHaveText('fire');
+
+  await flip.click();
+  await expect(blanks.nth(0)).toHaveValue('water');
+  await blanks.nth(1).fill('fire');
+  await flip.click();
+  await expect(page.getByTestId('roam-answer-feedback')).toContainText('100%');
+  await page.getByTestId('roam-next').click();
+  await expect(page.getByTestId('roam-answer-feedback')).toHaveCount(0);
+  await question.locator('#typeans').fill('expect');
+  await flip.click();
+  await expect(answer.locator('.typeMissed').last()).toHaveText('ed');
+  await page.getByTestId('roam-next').click();
+  await question.locator('input[value="false"]').check();
+  await flip.click();
+  await expect(page.getByTestId('roam-answer-feedback')).toContainText('100%');
+  expect(posts).toEqual(Array(4).fill(`${apiDeck}/preview/answer`));
+
+  await page.getByTestId('roam-prev').click();
+  await expect(question.locator('#typeans')).toHaveValue('');
+  await page.getByTestId('roam-prev').click();
+  await expect(blanks.nth(0)).toHaveValue('');
+});

@@ -1629,26 +1629,13 @@ func (a *API) resolveRating(ctx context.Context, card *store.Card, note *store.N
 		// Abandoning the answer involves no machine grading at all: record Again with source self.
 		return int(schedule.Again), schedule.GradeSourceSelf, nil, nil, nil
 	}
-	control, ok := answer.Lookup(spec.Control)
-	if !ok {
-		return 0, "", nil, nil, newServiceError(http.StatusInternalServerError, CodeInternal, "unknown answer control")
-	}
-	values := store.NoteFieldValues(note.FieldsJSON)
-	bindings, err := answer.ResolveBindings(*spec, values)
-	if err != nil {
-		return 0, "", nil, nil, newServiceError(http.StatusInternalServerError, CodeInternal, "failed to read the answer bindings")
-	}
-	gc := answer.GradeContext{
-		Bindings:     bindings,
-		Metadata:     answer.MetadataFieldValue(cfg, values),
-		Answer:       in.Answer,
-		Mapping:      gradeMappingFor(preset),
-		ClozeOrdinal: clozeOrdinal,
-	}
-	out, err := control.Grade(gc)
-	if err != nil {
+	out, err := answer.GradeBound(cfg, *spec, store.NoteFieldValues(note.FieldsJSON), clozeOrdinal, in.Answer, gradeMappingFor(preset))
+	if errors.Is(err, answer.ErrInvalidSubmission) {
 		// A decode failure and an ungradable answer both write nothing, letting the user answer again.
 		return 0, "", nil, nil, newServiceError(http.StatusBadRequest, CodeInvalidRequest, "the answer cannot be graded")
+	}
+	if err != nil {
+		return 0, "", nil, nil, newServiceError(http.StatusInternalServerError, CodeInternal, "failed to read the answer bindings")
 	}
 	if out.Rating < int(schedule.Again) || out.Rating > int(schedule.Easy) {
 		return 0, "", nil, nil, newServiceError(http.StatusInternalServerError, CodeInternal, "the answer control returned no rating")

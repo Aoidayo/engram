@@ -2109,4 +2109,5 @@ export const en: LocaleCatalog = {
   'roam.image.reset': 'Reset zoom',
   'roam.image.failed': 'Could not load the image.',
   'roam.image.close': 'Close',
+  'roam.answer_failed': 'Could not check this answer. Check your input and try again.',
 };

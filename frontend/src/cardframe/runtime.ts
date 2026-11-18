@@ -445,6 +445,17 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
       }
       return;
     }
+    if (roamShortcuts && event.key === 'Enter') {
+      // Only answer inputs submit in roam. Other controls keep their native Enter action.
+      if (active instanceof HTMLInputElement && active.matches('#typeans, input.answer-input') &&
+        !event.defaultPrevented && !event.repeat && !event.isComposing && event.keyCode !== 229 &&
+        !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault();
+        if (active.id === 'typeans') post({ type: 'answer', value: active.value });
+        postKey(event);
+      }
+      return;
+    }
     if (active instanceof HTMLElement) {
       // A type-in face draws its own input (#typeans) rather than an answer control. Enter posts the typed value so the
       // parent can hand it to the server's comparison, and then travels on as the reveal key, as Anki's reviewer does.

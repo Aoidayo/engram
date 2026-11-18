@@ -448,6 +448,11 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   homepage. The overview counts visible content, not study states or queue allowances.
 - `/roam` selects one accessible deck and shows one face at a time using the existing preview
   cards endpoint and sandboxed frame. It defaults to the deck's saved custom order.
+  Submitting an attempt on flip uses `POST /api/v1/decks/:id/preview/answer`. The endpoint
+  requires a session, CSRF token and the deck's reader role. It returns a sandbox-ready back
+  face and a score for machine-graded cards, or a text comparison for Anki type-in cards.
+  It does not read or write scheduling progress. Flipping without an attempt uses the back
+  face already in the preview response.
   A tagged session records repeatable `tag` parameters in its address. Card pages, grouped
   counts and return-card positions all include only cards whose notes carry any selected tag.
   Sequential and custom browsing reuse the preview's creation and custom orders. Random browsing

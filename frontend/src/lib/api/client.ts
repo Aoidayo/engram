@@ -41,6 +41,8 @@ import {
   type ReviewRenderResponse,
   type ReviewQueueResponse,
   type DeckPreviewCardsResponse,
+  type PreviewAnswerResponse,
+  type GradedAnswer,
   type DeckPreviewSort,
   type DeckPreviewNoteStepResponse,
   type ReviewUndoResponse,
@@ -1175,6 +1177,16 @@ export class ApiClient {
       method: 'POST',
       headers: frameHeaders(options),
       body: JSON.stringify(input),
+    });
+  }
+
+  /** Check a practice answer without changing the review queue or progress. */
+  async checkPreviewAnswer(deckId: string, cardId: string, answer: GradedAnswer): Promise<PreviewAnswerResponse> {
+    if (!this.csrfToken) await this.getSession();
+    return this.request<PreviewAnswerResponse>(`/api/v1/decks/${encodeURIComponent(deckId)}/preview/answer`, {
+      method: 'POST',
+      headers: frameHeaders({ frame: true }),
+      body: JSON.stringify({ card_id: cardId, answer }),
     });
   }
 

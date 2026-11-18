@@ -1,12 +1,15 @@
 package web
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"git.nite07.com/nite/engram/internal/answer"
 	"git.nite07.com/nite/engram/internal/api"
 	"git.nite07.com/nite/engram/internal/auth"
 	"git.nite07.com/nite/engram/internal/notetype"
@@ -33,6 +36,7 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 	}
 	router.GET("/decks/:id/preview", s.deckPreviewPageRoute)
 	router.GET("/api/v1/decks/:id/preview/cards", s.deckPreviewCards)
+	router.POST("/api/v1/decks/:id/preview/answer", s.sessions.CSRFMiddleware(), s.deckPreviewAnswer)
 	router.GET("/api/v1/decks/:id/preview/note-step", s.deckPreviewNoteStep)
 	router.GET("/api/v1/decks/:id/preview/card-position", s.deckPreviewCardPosition)
 }
@@ -66,6 +70,7 @@ type previewCardFace struct {
 	Ordinal                int      `json:"ordinal"`
 	Front                  CardFace `json:"front"`
 	Back                   CardFace `json:"back"`
+	MachineGraded          bool     `json:"machine_graded,omitempty"`
 	TypeIn                 bool     `json:"type_in"`
 	AnswerIncludesQuestion bool     `json:"answer_includes_question"`
 	// Empty reports a card whose front no longer renders anything, such as the reverse card of a
@@ -158,7 +163,8 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 			Ordinal:                card.Ordinal,
 			Front:                  front,
 			Back:                   back,
-			TypeIn:                 rendered.spec == nil && typeMarkerPattern.MatchString(rendered.frontRaw),
+			MachineGraded:          !rendered.empty && answer.IsMachineGraded(rendered.spec),
+			TypeIn:                 !rendered.empty && rendered.spec == nil && typeMarkerPattern.MatchString(rendered.frontRaw),
 			AnswerIncludesQuestion: notetype.AnswerIncludesQuestion(rendered.config, rendered.template),
 			Empty:                  rendered.empty,
 			EditHref:               "/decks/" + deck.PublicID + "/notes/" + rendered.note.PublicID,
@@ -181,6 +187,94 @@ func (s *Server) deckPreviewCards(c *gin.Context) {
 			return
 		}
 		response.NoteTypes = previewNoteTypeSections(counts)
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+// deckPreviewAnswer checks an attempt against the current card content. It never reads
+// the review queue or uses a preset because a preview must not affect scheduling.
+func (s *Server) deckPreviewAnswer(c *gin.Context) {
+	deck, user, ok := s.previewDeck(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		CardID string          `json:"card_id"`
+		Answer json.RawMessage `json:"answer"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.CardID == "" || len(req.Answer) == 0 || string(req.Answer) == "null" {
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return
+	}
+	ctx := c.Request.Context()
+	card, err := s.cards.ByPublicID(ctx, req.CardID)
+	if store.IsNotFound(err) {
+		writeRenderError(c, http.StatusNotFound, api.CodeNotFound)
+		return
+	}
+	if err != nil {
+		s.logger.Error("load preview answer card failed", "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	note, err := s.notes.ByID(ctx, card.NoteID)
+	if store.IsNotFound(err) || (err == nil && note.DeckID != deck.ID) {
+		writeRenderError(c, http.StatusNotFound, api.CodeNotFound)
+		return
+	}
+	if err != nil {
+		s.logger.Error("load preview answer note failed", "card_id", card.ID, "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	item, err := s.renderCard(ctx, card, nil, nil)
+	if err != nil {
+		s.logger.Error("render preview answer failed", "card_id", card.ID, "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	var result *answer.GradeResult
+	switch {
+	case item.empty:
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return
+	case answer.IsMachineGraded(item.spec):
+		graded, err := answer.GradeBound(item.config, *item.spec, item.values, item.ordinal, req.Answer, nil)
+		if errors.Is(err, answer.ErrInvalidSubmission) {
+			writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+			return
+		}
+		if err != nil {
+			s.logger.Error("resolve preview answer bindings failed", "card_id", card.ID, "error", err)
+			writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+			return
+		}
+		result = &graded
+		// Some templates show the correct text without a type marker on the back. Add the
+		// registered control's breakdown when the grader reports correctness for each blank.
+		if _, perItem := graded.Detail["correct"].([]bool); perItem {
+			const breakdownMarker = `<div class="preview-answer-breakdown">[[type:preview]]</div>`
+			if !typeMarkerPattern.MatchString(item.backRaw) {
+				item.backRaw += breakdownMarker
+			}
+			if !typeMarkerPattern.MatchString(item.backHTML) {
+				item.backHTML += breakdownMarker
+			}
+		}
+	case item.spec == nil && typeMarkerPattern.MatchString(item.frontRaw):
+		var text string
+		if err := json.Unmarshal(req.Answer, &text); err != nil {
+			writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+			return
+		}
+	default:
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return
+	}
+	_, back := s.faces(ctx, user, item, req.Answer, result, frameOutputRequested(c), nil)
+	response := gin.H{"back": back}
+	if result != nil {
+		response["score"] = result.Score
 	}
 	c.JSON(http.StatusOK, response)
 }

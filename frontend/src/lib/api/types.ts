@@ -1055,11 +1055,18 @@ export interface DeckPreviewCard {
   ordinal: number;
   front: CardFace;
   back: CardFace;
+  machine_graded?: boolean;
   type_in: boolean;
   answer_includes_question: boolean;
   /** True when the front no longer renders anything; the preview shows the empty-card notice, not a blank frame. */
   empty: boolean;
   edit_href: string;
+}
+
+export interface PreviewAnswerResponse {
+  back: CardFace;
+  /** Absent for Anki type-in comparisons, which report a text diff rather than a score. */
+  score?: number;
 }
 
 /** The two orders a deck preview can request; the server falls back to `created` for anything else. */

@@ -9,7 +9,31 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"git.nite07.com/nite/engram/internal/notetype"
 )
+
+// ErrInvalidSubmission separates an ungradable attempt from a broken answer spec.
+var ErrInvalidSubmission = errors.New("invalid answer submission")
+
+// GradeBound uses the same field bindings for review and unscheduled practice.
+func GradeBound(cfg notetype.Config, spec notetype.AnswerSpec, values map[string]string, ordinal int, raw json.RawMessage, mapping *GradeMapping) (GradeResult, error) {
+	control, ok := Lookup(spec.Control)
+	if !ok {
+		return GradeResult{}, fmt.Errorf("unknown answer control %q", spec.Control)
+	}
+	bindings, err := ResolveBindings(spec, values)
+	if err != nil {
+		return GradeResult{}, fmt.Errorf("resolve answer bindings: %w", err)
+	}
+	result, err := control.Grade(GradeContext{
+		Bindings: bindings, Metadata: MetadataFieldValue(cfg, values), Answer: raw, Mapping: mapping, ClozeOrdinal: ordinal,
+	})
+	if err != nil {
+		return GradeResult{}, fmt.Errorf("%w: %w", ErrInvalidSubmission, err)
+	}
+	return result, nil
+}
 
 // The four FSRS rating levels, consistent with the integer convention of
 // reviews.rating.
