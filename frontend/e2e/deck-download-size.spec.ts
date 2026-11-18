@@ -3,7 +3,7 @@ import { api, signIn } from './session';
 
 test.use({ baseURL: process.env.ENGRAM_E2E_BASE_URL });
 
-test('the deck list stays usable while sizes load and shows two decimals', async ({ page }) => {
+test('the deck list and detail show the same two-decimal download size', async ({ page }) => {
   await signIn(page);
   const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Deck size display' });
   expect(deck.status).toBe(201);
@@ -21,4 +21,6 @@ test('the deck list stays usable while sizes load and shows two decimals', async
   await expect(size).toHaveText('—');
   release();
   await expect(size).toHaveText('1.21 MB');
+  await page.getByTestId('decks-list').getByRole('link', { name: 'Deck size display' }).click();
+  await expect(page.getByTestId('deck-detail-download-size')).toHaveText('1.21 MB');
 });

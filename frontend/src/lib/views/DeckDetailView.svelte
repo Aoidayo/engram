@@ -5,8 +5,8 @@
   import { navigate, replaceAddress, routeStore } from '../router';
   import { withReturn } from '../return-to';
   import { moveNoteInList, type NotePlacement } from '../note-order';
-  import { t } from '../i18n';
-  import { fieldText, formatIsoDay, htmlToText } from '../format';
+  import { localeStore, t } from '../i18n';
+  import { fieldText, formatIsoDay, formatMegabytes, htmlToText } from '../format';
   import { timeZoneStore } from '../auth';
   import { apiClient, ApiClientError } from '../api';
   import type { Deck, DeckQueueCount, DeckTag, Note, BulkNotesResponse } from '../api';
@@ -213,6 +213,22 @@
   let bulkTagsOpen = $state(false);
 
   const deckId = $derived($routeStore.params.id || '');
+
+  let downloadBytes = $state<number | null>(null);
+  let downloadSizeRevision = $state(0);
+  $effect(() => {
+    const id = deckId;
+    void downloadSizeRevision;
+    downloadBytes = null;
+    if (!id) return;
+    const request = new AbortController();
+    void apiClient.getDeckDownloadSize(id, request.signal).then(({ gzip_bytes, media_bytes }) => {
+      if (!request.signal.aborted && deckId === id) downloadBytes = gzip_bytes + media_bytes;
+    }).catch(() => {
+      // A size estimate is supplementary and must not fail the detail page.
+    });
+    return () => request.abort();
+  });
 
   // This list's address, filters and page included: mirrored into the address bar, and handed to the card
   // editor as its return path.
@@ -583,6 +599,7 @@
       if (action === 'delete') selectedIds = [];
       await loadData(1);
       if (action === 'delete') void loadProgress();
+      if (res.affected > 0) downloadSizeRevision++;
     } catch (err) {
       bulkError = err instanceof ApiClientError && err.isForbidden ? 'error.forbidden' : 'notes.bulk_failed';
     } finally {
@@ -626,6 +643,7 @@
       selectedIds = selectedIds.filter((id) => id !== note.id);
       total = Math.max(0, total - 1);
       noteToDelete = null;
+      downloadSizeRevision++;
       void loadProgress();
       toast.success($t('notes.delete_success'));
     } catch (err) {
@@ -761,6 +779,14 @@
             onSave={(description) => saveDeckInfo({ description })}
           />
         </div>
+      {/if}
+      {#if deck?.id === deckId}
+        <p class="mt-2 text-[13px] tabular-nums text-muted-foreground" title={$t('decks.download_size.hint')}>
+          {$t('decks.download_size.label')}:
+          <span data-testid="deck-detail-download-size">
+            {downloadBytes === null ? '—' : $t('decks.download_size.value', { value: formatMegabytes(downloadBytes, $localeStore) })}
+          </span>
+        </p>
       {/if}
       {#if deck?.paused}
         <p data-testid="deck-paused-hint" class="mt-2 flex max-w-3xl items-start gap-2 text-[13px] text-muted-foreground">

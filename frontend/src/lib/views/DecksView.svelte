@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { localeStore, t } from '../i18n';
+  import { formatMegabytes } from '../format';
   import { apiClient, ApiClientError } from '../api';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
   import Dialog from '../components/ui/Dialog.svelte';
@@ -28,9 +29,6 @@
 
   let downloadSizes = $state<Record<string, number>>({});
   let sizeRequest: AbortController | undefined;
-  const sizeFormat = $derived(new Intl.NumberFormat($localeStore, {
-    minimumFractionDigits: 2, maximumFractionDigits: 2,
-  }));
 
   async function fetchDownloadSizes(current: Deck[], request: AbortController): Promise<void> {
     for (const deck of current) {
@@ -564,7 +562,7 @@
           <span data-testid={`deck-download-size-${deck.id}`} title={$t('decks.download_size.hint')}
             class="w-24 shrink-0 whitespace-nowrap text-right text-[13px] tabular-nums text-muted-foreground">
             {downloadSizes[deck.id] === undefined ? '—' : $t('decks.download_size.value', {
-              value: sizeFormat.format(downloadSizes[deck.id]! / 1_000_000),
+              value: formatMegabytes(downloadSizes[deck.id]!, $localeStore),
             })}
           </span>
           <div class="{listClasses.rowAction} flex w-24 justify-end">

@@ -12,6 +12,14 @@ export function formatNumber(value: number, locale: string): string {
   return new Intl.NumberFormat(locale).format(value);
 }
 
+/** A byte count in decimal megabytes, without the translated unit label. */
+export function formatMegabytes(bytes: number, locale: string): string {
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(bytes / 1_000_000);
+}
+
 /** A 0–1 ratio as a percentage with one decimal place, the sign placed the way the locale writes it. */
 export function formatPercent(rate: number, locale: string): string {
   return new Intl.NumberFormat(locale, {

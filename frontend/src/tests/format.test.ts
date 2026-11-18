@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fieldText, formatBytes, formatDate, formatDateTime, formatDuration, formatIsoDay, formatNumber, formatPercent, htmlToText } from '../lib/format';
+import { fieldText, formatBytes, formatDate, formatDateTime, formatDuration, formatIsoDay, formatMegabytes, formatNumber, formatPercent, htmlToText } from '../lib/format';
 
 describe('shared formatting', () => {
   it.each([
@@ -7,6 +7,14 @@ describe('shared formatting', () => {
     [0, 'zh-CN', '0'],
   ])('formatNumber(%s, %s)', (value, locale, want) => {
     expect(formatNumber(value, locale)).toBe(want);
+  });
+
+  it.each([
+    [0, 'zh-CN', '0.00'],
+    [1_200_000, 'en', '1.20'],
+    [1_213_050, 'en', '1.21'],
+  ])('formatMegabytes(%s, %s)', (bytes, locale, want) => {
+    expect(formatMegabytes(bytes, locale)).toBe(want);
   });
 
   it.each([
