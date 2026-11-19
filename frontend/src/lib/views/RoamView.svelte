@@ -1195,7 +1195,8 @@
             {@const waiting = !framedCard || framedCard !== card || (paired && slot.answer !== back)}
             {@const showingBack = slot.answer || (!waiting && back)}
             {@const framedFace = showingBack ? (framedCard === card ? checkedBack?.back ?? framedCard?.back : framedCard?.back) : framedCard?.front}
-            <div class={waiting ? 'invisible absolute inset-x-0 top-0' : ''} inert={waiting}
+            <!-- Hidden frames need the live width to measure their faces, but their height must never extend the page's scroll range. -->
+            <div class={waiting ? 'invisible absolute inset-x-0 top-0 h-0 overflow-clip' : ''} inert={waiting}
               data-testid={framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
               <CardFrame
                 html={framedFace?.html ?? ''}

@@ -417,14 +417,20 @@ test('the roaming controls stay at the same viewport position when the card face
     await page.setViewportSize(size);
     await page.goto(`/roam?deck=${id}`);
     await expect.poll(() => frameHeight('question')).toBeGreaterThan(0);
+    await expect.poll(() => frameHeight('answer')).toBeGreaterThan(1200);
     const front = await box();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(2);
 
     await page.getByTestId('roam-flip').click();
     await expect.poll(() => frameHeight('answer')).toBeGreaterThan(1200);
     await expect.poll(box).toEqual(front);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500);
 
     await page.getByTestId('roam-flip').click();
     await expect.poll(() => frameHeight('question')).toBeLessThan(200);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(2);
     await expect.poll(box).toEqual(front);
     expect(Math.abs(front.y + front.height - size.height)).toBeLessThan(1);
     if (size.width < 768) {
