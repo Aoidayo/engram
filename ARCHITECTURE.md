@@ -393,7 +393,11 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   the same deck media route as the rich-text editor and inserts a reference to the deck-scoped
   media name after upload. The card frame styles inline code and fenced code blocks. It
   highlights fenced blocks only when their language label is recognized. These display
-  rules do not alter stored HTML or Markdown.
+  rules do not alter stored HTML or Markdown. The rich-text toolbar can also preview a
+  standalone Markdown fragment using the same server renderer without running a card
+  template. The card frame displays the preview; insertion sends the rendered HTML to the
+  editing frame as a rich-text block. The block stores its escaped Markdown source next to
+  the rendered content, so placing the caret inside can reopen and replace that block.
 - `frontend/src/lib/components/CardFrame.svelte` is the only way a view embeds a card face: it owns
   the sandboxed iframe, sends `show` (with the card ordinal, side and media base) and `theme`, and
   forwards the frame's key presses and `answer {value}` messages to the view. The message contract

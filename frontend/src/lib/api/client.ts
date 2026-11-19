@@ -853,6 +853,15 @@ export class ApiClient {
     });
   }
 
+  async previewMarkdownBlock(deckId: string, markdown: string, signal: AbortSignal): Promise<{ html: string }> {
+    if (!this.csrfToken) await this.getSession();
+    return this.request<{ html: string }>(`/api/v1/decks/${encodeURIComponent(deckId)}/notes/markdown-preview`, {
+      method: 'POST',
+      body: JSON.stringify({ markdown }),
+      signal,
+    });
+  }
+
   async previewClozeText(deckId: string, noteTypeID: string, field: string, source: string): Promise<{ cloze_html: string }> {
     if (!this.csrfToken) await this.getSession();
     return this.request<{ cloze_html: string }>(`/api/v1/decks/${encodeURIComponent(deckId)}/notes/preview`, {

@@ -2171,4 +2171,13 @@ export const en: LocaleCatalog = {
   'notes.move.after': 'After target',
   'notes.move.confirm': 'Move cards',
   'notes.move.saved': 'Cards moved.',
+  'editor.markdown_block.open': 'Markdown block',
+  'editor.markdown_block.hint': 'Write or paste Markdown, then check the preview. To edit a saved block, put the caret inside it and open this dialog again.',
+  'editor.markdown_block.source': 'Markdown source',
+  'editor.markdown_block.preview': 'Rendered preview',
+  'editor.markdown_block.empty': 'Enter Markdown to see a preview.',
+  'editor.markdown_block.no_output': 'This Markdown has no visible output.',
+  'editor.markdown_block.failed': 'Could not render Markdown.',
+  'editor.markdown_block.insert': 'Insert Markdown block',
+  'editor.markdown_block.replace': 'Replace Markdown block',
 };

@@ -185,7 +185,8 @@ func occlusionMaskFieldID(cfg notetype.Config, typeName ...string) string {
 	return cfg.Fields[0].ID
 }
 
-func renderNoteMarkdown(source string) (string, error) {
+// RenderNoteMarkdown converts GFM to HTML without passing through raw HTML or unsafe links.
+func RenderNoteMarkdown(source string) (string, error) {
 	var html bytes.Buffer
 	if err := noteMarkdown.Convert([]byte(source), &html); err != nil {
 		return "", fmt.Errorf("render Markdown: %w", err)

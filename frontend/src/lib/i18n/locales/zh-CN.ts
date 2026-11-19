@@ -2170,4 +2170,13 @@ export const zhCN: LocaleCatalog = {
   'notes.move.after': '放到目标后面',
   'notes.move.confirm': '移动卡片',
   'notes.move.saved': '卡片已移动。',
+  'editor.markdown_block.open': 'Markdown 块',
+  'editor.markdown_block.hint': '输入或粘贴 Markdown，确认预览后再插入。要修改已有块，把光标放进块内，再点「Markdown 块」。',
+  'editor.markdown_block.source': 'Markdown 原文',
+  'editor.markdown_block.preview': '渲染预览',
+  'editor.markdown_block.empty': '输入或粘贴 Markdown 后可预览。',
+  'editor.markdown_block.no_output': '这段 Markdown 没有可显示的内容。',
+  'editor.markdown_block.failed': '未能渲染 Markdown。',
+  'editor.markdown_block.insert': '插入 Markdown 块',
+  'editor.markdown_block.replace': '替换 Markdown 块',
 };

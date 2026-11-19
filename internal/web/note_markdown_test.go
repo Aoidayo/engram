@@ -204,3 +204,48 @@ func TestNotePreviewClozeDraftReturnsCanonicalHTML(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkdownBlockPreviewRendersWithoutNoteTypeAndRequiresEditor(t *testing.T) {
+	srv, db, ownerID, cookies, csrf := newNotesServer(t)
+	deck := seedDeck(t, db, ownerID, "Markdown fragments")
+	path := "/api/v1/decks/" + deck.PublicID + "/notes/markdown-preview"
+	const source = "# Heading\n\n**Bold**\n\n[Unsafe](javascript:example)\n\n<script>ignored</script>"
+	body, err := json.Marshal(map[string]string{"markdown": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := jsonRequest(t, srv, http.MethodPost, path, string(body), cookies, csrf)
+	var result struct {
+		HTML string `json:"html"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("preview status = %d, error = %v: %s", rec.Code, err, rec.Body)
+	}
+	if !strings.Contains(result.HTML, "<h1>Heading</h1>") || !strings.Contains(result.HTML, "<strong>Bold</strong>") ||
+		strings.Contains(result.HTML, "<script>") || strings.Contains(result.HTML, "javascript:") {
+		t.Errorf("unexpected preview: %s", result.HTML)
+	}
+
+	reader, readerCookies, readerCSRF := createUserAndLogin(t, srv, db, "fragment-reader")
+	if err := store.NewGrantStore(db).Grant(t.Context(), deck.ID, reader, store.RoleReader, &ownerID); err != nil {
+		t.Fatalf("grant reader role: %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		body    string
+		cookies []*http.Cookie
+		csrf    string
+		status  int
+	}{
+		{"without CSRF", string(body), cookies, "", http.StatusForbidden},
+		{"reader", string(body), readerCookies, readerCSRF, http.StatusForbidden},
+		{"no Markdown", `{"markdown":""}`, cookies, csrf, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := jsonRequest(t, srv, http.MethodPost, path, tc.body, tc.cookies, tc.csrf)
+			if rec.Code != tc.status {
+				t.Errorf("status = %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+		})
+	}
+}

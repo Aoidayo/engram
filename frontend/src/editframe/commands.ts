@@ -351,40 +351,69 @@ export function putCodeBlock(ctx: EditingContext, range: Range, text: string, la
   // The code may contain HTML, quotes or closing tags, all of which must stay literal text.
   code.textContent = text;
   pre.replaceChildren(code);
-  if (!existing) {
-    range.deleteContents();
-    let parent = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-    let split: Element | null = null;
-    while (parent && parent !== ctx.root && !CODE_FLOW.has(parent.tagName)) {
-      split = parent;
-      parent = parent.parentElement;
-    }
-    if (split) {
-      const tail = ctx.doc.createRange();
-      tail.selectNodeContents(split);
-      tail.setStart(range.startContainer, range.startOffset);
-      const rest = tail.extractContents();
-      split.after(pre);
-      if (rest.textContent || rest.querySelector('img, audio, video, br')) {
-        const continuation = split.cloneNode(false) as Element;
-        continuation.removeAttribute('id');
-        continuation.append(rest);
-        pre.after(continuation);
-      }
-      if (!split.textContent && !split.querySelector('img, audio, video, br')) split.remove();
-    } else {
-      range.insertNode(pre);
-    }
+  if (!existing) insertBlockAt(ctx, range, pre);
+  moveCaretAfterBlock(ctx, pre);
+}
+
+const MARKDOWN_SOURCE_ATTR = 'data-engram-markdown';
+
+export function markdownBlockAt(ctx: EditingContext, range: Range): { element: HTMLElement; source: string } | null {
+  const node = range.startContainer;
+  const parent = node instanceof Element ? node : node.parentElement;
+  const block = parent?.closest<HTMLElement>(`div[${MARKDOWN_SOURCE_ATTR}]`);
+  if (!block || block === ctx.root || !ctx.root.contains(block) || !block.contains(range.endContainer)) return null;
+  try {
+    const source: unknown = JSON.parse(decodeURIComponent(block.getAttribute(MARKDOWN_SOURCE_ATTR) ?? ''));
+    return typeof source === 'string' ? { element: block, source } : null;
+  } catch {
+    return null;
   }
-  // Leave normal text outside the code, including when this is the field's last block.
+}
+
+/** Keep source with its rendered block, without exposing literal cloze markers in the HTML attribute. */
+export function putMarkdownBlock(ctx: EditingContext, range: Range, source: string, html: string, target: HTMLElement | null): void {
+  const block = target ?? ctx.doc.createElement('div');
+  block.setAttribute(MARKDOWN_SOURCE_ATTR, encodeURIComponent(JSON.stringify(source)));
+  block.innerHTML = html;
+  if (!target) insertBlockAt(ctx, range, block);
+  moveCaretAfterBlock(ctx, block);
+}
+
+function insertBlockAt(ctx: EditingContext, range: Range, block: HTMLElement): void {
+  range.deleteContents();
+  let parent = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+  let split: Element | null = null;
+  while (parent && parent !== ctx.root && !CODE_FLOW.has(parent.tagName)) {
+    split = parent;
+    parent = parent.parentElement;
+  }
+  if (!split) {
+    range.insertNode(block);
+    return;
+  }
+  const tail = ctx.doc.createRange();
+  tail.selectNodeContents(split);
+  tail.setStart(range.startContainer, range.startOffset);
+  const rest = tail.extractContents();
+  split.after(block);
+  if (rest.textContent || rest.querySelector('img, audio, video, br, hr')) {
+    const continuation = split.cloneNode(false) as Element;
+    continuation.removeAttribute('id');
+    continuation.append(rest);
+    block.after(continuation);
+  }
+  if (!split.textContent && !split.querySelector('img, audio, video, br, hr')) split.remove();
+}
+
+function moveCaretAfterBlock(ctx: EditingContext, block: HTMLElement): void {
   const caret = ctx.doc.createRange();
-  if (!pre.nextSibling) {
+  if (!block.nextSibling) {
     const paragraph = ctx.doc.createElement('div');
     paragraph.append(ctx.doc.createElement('br'));
-    pre.after(paragraph);
+    block.after(paragraph);
     caret.setStart(paragraph, 0);
   } else {
-    caret.setStartAfter(pre);
+    caret.setStartAfter(block);
   }
   caret.collapse(true);
   selectRange(ctx, caret);

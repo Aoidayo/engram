@@ -241,7 +241,7 @@ func noteFieldValues(cfg notetype.Config, fields map[string]any, typeName ...str
 				} else if reserved[field.ID] {
 					err = fmt.Errorf("field does not accept Markdown")
 				} else {
-					value, err = renderNoteMarkdown(source)
+					value, err = RenderNoteMarkdown(source)
 					out.markdown[field.ID] = source
 				}
 			default:

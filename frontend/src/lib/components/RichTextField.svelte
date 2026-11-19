@@ -15,7 +15,9 @@
   import { t } from '../i18n';
   import { handleTextareaTab } from '../text-indent';
   import { pickerErrorKeyFor, uploadErrorKeyFor } from '../media-upload';
-  import type { MediaItem } from '../api';
+  import { apiClient, type MediaItem } from '../api';
+  import { NOTE_PREVIEW_CSS } from '../card-frame';
+  import CardFrame from './CardFrame.svelte';
   import { toast } from './ui/toast';
   import Dialog from './ui/Dialog.svelte';
   import MediaPicker from './MediaPicker.svelte';
@@ -31,6 +33,7 @@
     ChevronDown,
     ChevronUp,
     CodeXml,
+    FileCode,
     SquareCode,
     Highlighter,
     ImagePlus,
@@ -134,10 +137,41 @@
   let ttsSpeed = $state('');
   let ttsVisible = $state(true);
   /** The dialog waiting for the frame's `selection` reply. */
-  let awaitingSelection: 'ruby' | 'tts' | 'code' | null = null;
+  type SelectionDialog = 'ruby' | 'tts' | 'code' | 'markdown';
+  let awaitingSelection: SelectionDialog | null = null;
   let codeOpen = $state(false);
   let codeText = $state('');
   let codeLanguage = $state('');
+  let markdownOpen = $state(false);
+  let markdownText = $state('');
+  let editingMarkdown = $state(false);
+  let markdownResult = $state<{ source: string; html: string } | null>(null);
+  let markdownError = $state(false);
+  let markdownRetry = $state(0);
+  const markdownReady = $derived(markdownResult?.source === markdownText && !!markdownResult.html.trim());
+
+  $effect(() => {
+    if (!markdownOpen) return;
+    const source = markdownText;
+    const deckId = mediaDeckId;
+    void markdownRetry;
+    markdownResult = null;
+    markdownError = false;
+    if (!source.trim()) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const { html } = await apiClient.previewMarkdownBlock(deckId, source, controller.signal);
+        if (!controller.signal.aborted) markdownResult = { source, html };
+      } catch {
+        if (!controller.signal.aborted) markdownError = true;
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  });
   const codeLanguages = [
     ['java', 'Java'], ['go', 'Go'], ['python', 'Python'], ['sql', 'SQL'],
     ['javascript', 'JavaScript'], ['typescript', 'TypeScript'], ['bash', 'Bash'],
@@ -355,10 +389,10 @@
   const rubyCanInsert = $derived(rubyBase.trim() !== '' && rubyReading.trim() !== '');
 
   /**
-   * Opens the ruby or speech dialog once the frame has said what is selected, so the text input starts from the
+   * Opens the insert dialog once the frame has said what is selected, so the text input starts from the
    * selection the insert will replace. Without a ready frame there is no selection to ask about.
    */
-  function openWithSelection(dialog: 'ruby' | 'tts' | 'code'): void {
+  function openWithSelection(dialog: SelectionDialog): void {
     if (!ready) {
       showDialog(dialog, '');
       return;
@@ -367,11 +401,19 @@
     send({ type: 'selection', purpose: dialog });
   }
 
-  function showDialog(dialog: 'ruby' | 'tts' | 'code', selected: string, lang = ''): void {
+  function showDialog(dialog: SelectionDialog, selected: string, lang = '', replaceMarkdown = false): void {
     if (dialog === 'code') {
       codeText = selected;
       codeLanguage = lang;
       codeOpen = true;
+      return;
+    }
+    if (dialog === 'markdown') {
+      editingMarkdown = replaceMarkdown;
+      markdownText = selected;
+      markdownResult = null;
+      markdownError = false;
+      markdownOpen = true;
       return;
     }
     const text = selected.trim();
@@ -396,6 +438,12 @@
     if (!codeText.trim()) return;
     command('insertCodeBlock', { text: codeText, lang: codeLanguage });
     codeOpen = false;
+  }
+
+  function insertMarkdown(): void {
+    if (!ready || !markdownResult || !markdownReady) return;
+    command('insertMarkdownBlock', { value: markdownResult.html, text: markdownResult.source });
+    markdownOpen = false;
   }
 
   function insertRuby(): void {
@@ -503,7 +551,7 @@
         const dialog = awaitingSelection;
         awaitingSelection = null;
         if (dialog) showDialog(dialog, typeof data.text === 'string' ? data.text : '',
-          typeof data.lang === 'string' ? data.lang : '');
+          typeof data.lang === 'string' ? data.lang : '', data.editingMarkdown === true);
         return;
       }
       case 'upload': {
@@ -752,6 +800,21 @@
         <SquareCode class="size-4 shrink-0" aria-hidden="true" />
         <span class="whitespace-nowrap text-xs font-medium">{$t('editor.code.open')}</span>
       </button>
+      {#if mediaDeckId}
+        <button
+          type="button"
+          class="{toolbarButton} w-auto gap-1 px-1.5"
+          data-testid="{testId}-insert-markdown"
+          aria-label={$t('editor.markdown_block.open')}
+          title={$t('editor.markdown_block.open')}
+          disabled={sourceOpen || !ready}
+          onmousedown={(event) => event.preventDefault()}
+          onclick={() => openWithSelection('markdown')}
+        >
+          <FileCode class="size-4 shrink-0" aria-hidden="true" />
+          <span class="whitespace-nowrap text-xs font-medium">{$t('editor.markdown_block.open')}</span>
+        </button>
+      {/if}
       {#each insertActions as action (action.id)}
         <button
           type="button"
@@ -965,6 +1028,62 @@
       <Button type="button" variant="ghost" onclick={() => (codeOpen = false)}>{$t('common.cancel')}</Button>
       <Button type="submit" variant="primary" disabled={!codeText.trim()} testId="{testId}-code-submit">
         {$t('editor.code.insert')}
+      </Button>
+    </div>
+  </form>
+</Dialog>
+
+<Dialog
+  bind:open={markdownOpen}
+  title={$t('editor.markdown_block.open')}
+  description={$t('editor.markdown_block.hint')}
+  size="lg"
+  class="max-w-3xl"
+  testId="{testId}-markdown-dialog"
+>
+  <form class="space-y-4" onsubmit={(event) => { event.preventDefault(); insertMarkdown(); }}>
+    <div class="grid gap-4 sm:grid-cols-2">
+      <label class="block min-w-0 text-sm font-medium text-foreground">
+        <span>{$t('editor.markdown_block.source')}</span>
+        <!-- svelte-ignore a11y_autofocus -->
+        <textarea
+          class="field-input mt-1.5 block h-56 w-full resize-y font-mono text-sm"
+          spellcheck="false"
+          autofocus
+          bind:value={markdownText}
+          onkeydown={handleTextareaTab}
+          data-testid="{testId}-markdown-text"
+        ></textarea>
+      </label>
+      <div class="min-w-0">
+        <p class="text-sm font-medium text-foreground">{$t('editor.markdown_block.preview')}</p>
+        <div class="mt-1.5 h-56 overflow-auto rounded-md border border-border p-3">
+          {#if markdownReady && markdownResult}
+            <CardFrame
+              html={markdownResult.html}
+              css={NOTE_PREVIEW_CSS}
+              bodyClass="card"
+              side="markdown"
+              {mediaBase}
+              title={$t('editor.markdown_block.preview')}
+            />
+          {:else if markdownError}
+            <div class="flex flex-wrap items-center gap-2">
+              <p role="alert" class="text-sm text-destructive-foreground">{$t('editor.markdown_block.failed')}</p>
+              <Button type="button" variant="outline" size="sm" onclick={() => (markdownRetry += 1)}>{$t('common.retry')}</Button>
+            </div>
+          {:else}
+            <p role="status" class="text-sm text-muted-foreground">
+              {$t(!markdownText.trim() ? 'editor.markdown_block.empty' : markdownResult?.source === markdownText ? 'editor.markdown_block.no_output' : 'common.loading')}
+            </p>
+          {/if}
+        </div>
+      </div>
+    </div>
+    <div class="flex items-center justify-end gap-2">
+      <Button type="button" variant="ghost" onclick={() => (markdownOpen = false)}>{$t('common.cancel')}</Button>
+      <Button type="submit" variant="primary" disabled={!ready || !markdownReady} testId="{testId}-markdown-submit">
+        {$t(editingMarkdown ? 'editor.markdown_block.replace' : 'editor.markdown_block.insert')}
       </Button>
     </div>
   </form>

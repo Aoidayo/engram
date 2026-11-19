@@ -39,6 +39,37 @@ type noteTypePreviewRequest struct {
 // The preview body carries no name, so this placeholder satisfies that rule; it is never stored.
 const previewNoteTypeName = "preview"
 
+// noteMarkdownPreview renders a standalone rich-editor fragment without running a card template or writing a note.
+func (s *Server) noteMarkdownPreview(c *gin.Context) {
+	user, ok := auth.CurrentUser(c)
+	if !ok || user.Status != store.StatusActive {
+		writeRenderError(c, http.StatusUnauthorized, api.CodeUnauthorized)
+		return
+	}
+	deck, err := s.decks.ByPublicID(c.Request.Context(), strings.TrimSpace(c.Param("id")))
+	if err != nil {
+		writeRenderError(c, http.StatusNotFound, api.CodeNotFound)
+		return
+	}
+	if _, ok := s.loadDeckForRole(c, user, deck.ID, store.RoleEditor); !ok {
+		return
+	}
+	var req struct {
+		Markdown string `json:"markdown"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Markdown) == "" {
+		writeRenderError(c, http.StatusBadRequest, api.CodeInvalidRequest)
+		return
+	}
+	html, err := store.RenderNoteMarkdown(req.Markdown)
+	if err != nil {
+		s.logger.Error("render Markdown fragment failed", "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"html": html})
+}
+
 // notePreview returns the card faces the submitted payload would produce.
 func (s *Server) notePreview(c *gin.Context) {
 	user, ok := auth.CurrentUser(c)

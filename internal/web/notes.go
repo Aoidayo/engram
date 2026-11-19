@@ -29,6 +29,7 @@ func (s *Server) registerNoteRoutes(router *gin.Engine) {
 	router.GET("/decks/:id/new-note", s.noteNewRoute)
 	// The SPA's create/edit preview goes over JSON.
 	router.POST("/api/v1/decks/:id/notes/preview", s.sessions.CSRFMiddleware(), s.notePreview)
+	router.POST("/api/v1/decks/:id/notes/markdown-preview", s.sessions.CSRFMiddleware(), s.noteMarkdownPreview)
 	// The note type editor previews an unsaved config through the same renderer the server uses for stored types.
 	router.POST("/api/v1/decks/:id/note-types/preview", s.sessions.CSRFMiddleware(), s.noteTypePreview)
 	// The rich-text editor's frame resolves media names against this base, the way a card face does.

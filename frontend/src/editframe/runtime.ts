@@ -12,9 +12,11 @@ import {
   htmlToPlainText,
   indentBlock,
   insertHtml,
+  markdownBlockAt,
   pasteHtml,
   plainTextToHtml,
   putCodeBlock,
+  putMarkdownBlock,
   rangeInRoot,
   toggleInline,
   toggleList,
@@ -275,6 +277,8 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
   let html = '';
   /** The selection last seen inside the root; a toolbar click can move focus out of the frame. */
   let savedRange: Range | null = null;
+  // Hold the element that opened the dialog so focus changes can't turn a replacement into a new block.
+  let markdownTarget: HTMLElement | null = null;
   let uploadSequence = 0;
   const pendingUploads = new Map<string, { range: Range | null }>();
   let lastHeight = -1;
@@ -524,6 +528,13 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
         if (!message.text?.trim()) return;
         putCodeBlock(ctx, range, message.text, message.lang ?? '');
         break;
+      case 'insertMarkdownBlock': {
+        const target = markdownTarget;
+        markdownTarget = null;
+        if (!message.text?.trim() || !message.value?.trim() || (target && !root.contains(target))) return;
+        putMarkdownBlock(ctx, range, message.text, message.value, target);
+        break;
+      }
       case 'insertRuby':
         if (message.base && message.reading) insertHtml(ctx, rubyMarkup(message.base, message.reading), savedRange);
         break;
@@ -675,6 +686,12 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
         return;
       case 'selection': {
         const range = isRich() ? commandRange() : null;
+        if (data.purpose === 'markdown') {
+          const block = range ? markdownBlockAt(ctx, range) : null;
+          markdownTarget = block?.element ?? null;
+          post({ type: 'selection', text: block?.source ?? range?.toString() ?? '', editingMarkdown: block !== null });
+          return;
+        }
         const block = range && data.purpose === 'code' ? codeBlockAt(ctx, range) : null;
         const code = block?.querySelector(':scope > code');
         const lang = code && Array.from(code.classList).find((name) => name.startsWith('language-'))?.slice(9);
