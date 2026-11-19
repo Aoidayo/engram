@@ -2,7 +2,7 @@
   import { getContext, onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { ROAM_FOCUS, type SetRoamFocus } from '../components/shell/roam-focus';
-  import { ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
+  import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
@@ -110,6 +110,7 @@
   let back = $state(false);
   let preparedAnswer = $state<{ card: DeckPreviewCard; ready: boolean; requested: boolean } | null>(null);
   let draftAnswer: GradedAnswer | undefined;
+  let needAnswer = $state(false);
   let checkedBack = $state<PreviewAnswerResponse | null>(null);
   let checkingAnswer = $state(false);
   let checkFailed = $state(false);
@@ -566,6 +567,7 @@
     preparedAnswer = null;
     skipPreparedAnswer = undefined;
     draftAnswer = undefined;
+    needAnswer = false;
     checkedBack = null;
     checkingAnswer = false;
     checkFailed = false;
@@ -892,12 +894,22 @@
     return true;
   }
 
+  function submitAnswer(): void {
+    if (!card || back || !cardShown || cardLoading || checkingAnswer || preparedAnswer?.requested) return;
+    if (!hasAnswer(draftAnswer)) {
+      needAnswer = true;
+      return;
+    }
+    void flipCard();
+  }
+
   async function flipCard(): Promise<void> {
     if (!card || !cardShown || cardLoading || checkingAnswer) return;
     if (preparedAnswer?.requested) {
       cancelRequestedAnswer();
       return;
     }
+    needAnswer = false;
     const current = card;
     const token = requestToken;
     if (!back && (current.machine_graded || current.type_in)) {
@@ -1002,7 +1014,7 @@
       return;
     }
     if (message.key === 'Enter' && !back && (card.machine_graded || card.type_in)) {
-      void flipCard();
+      submitAnswer();
       return;
     }
     const action = roamShortcut(message.key);
@@ -1213,7 +1225,10 @@
                 roamShortcuts
                 onkey={onFrameKey}
                 onanswer={(value) => {
-                  if (!waiting && !showingBack && !cardLoading && !preparedAnswer?.requested) draftAnswer = value;
+                  if (!waiting && !showingBack && !cardLoading && !preparedAnswer?.requested) {
+                    draftAnswer = value;
+                    if (hasAnswer(value)) needAnswer = false;
+                  }
                 }}
                 onimage={(image) => {
                   if (!waiting && !cardLoading && !tagsOpen && !questionsOpen && !imagePreview) imagePreview = image;
@@ -1223,10 +1238,22 @@
             </div>
           {/each}
         </div>
+        {#if card && !back && (card.machine_graded || card.type_in)}
+          <div class="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-4">
+            <Button type="button" variant="primary" disabled={!cardShown || cardLoading || !!preparedAnswer?.requested}
+              loading={checkingAnswer} testId="roam-submit-answer" onclick={submitAnswer}>
+              <Check class="size-4" aria-hidden="true" />
+              {$t('review.graded.submit')}
+            </Button>
+            {#if needAnswer && !cardLoading}
+              <p role="status" class="text-sm text-destructive-foreground" data-testid="roam-need-answer">{$t('review.graded.need_answer')}</p>
+            {/if}
+          </div>
+        {/if}
         {#if checkFailed && !cardLoading}
           <p class="mt-3 text-sm text-destructive-foreground" role="alert">{$t('roam.answer_failed')}</p>
         {/if}
-        {#if card && (cardLoading || !cardShown || checkingAnswer || preparedAnswer?.requested)}
+        {#if card && (cardLoading || !cardShown || preparedAnswer?.requested)}
           <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
             <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
             {$t('common.loading')}

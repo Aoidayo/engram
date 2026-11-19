@@ -775,9 +775,14 @@ test('roam checks cloze, Anki-style type-in and true-false without submitting a 
   const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
   const flip = page.getByTestId('roam-flip');
   const blanks = question.locator('input.answer-input');
+  const submit = page.getByTestId('roam-card').getByTestId('roam-submit-answer');
 
   // Showing the answer without an attempt uses the locally available back face.
   await expect(blanks).toHaveCount(2);
+  await expect(submit).toBeVisible();
+  await submit.click();
+  await expect(page.getByTestId('roam-need-answer')).toBeVisible();
+  expect(posts).toEqual([]);
   await flip.click();
   await expect(answer).toContainText('water');
   await expect(page.getByTestId('roam-answer-feedback')).toHaveCount(0);
@@ -785,15 +790,16 @@ test('roam checks cloze, Anki-style type-in and true-false without submitting a 
   await flip.click();
   await blanks.nth(0).fill('water');
   await blanks.nth(1).fill('wrong');
-  await blanks.nth(1).press('Enter');
+  await submit.click();
   await expect(page.getByTestId('roam-answer-feedback')).toContainText('50%');
   await expect(answer.locator('.answer-breakdown [data-correct="true"]')).toHaveText('water');
   await expect(answer.locator('.answer-breakdown [data-correct="false"]')).toHaveText('fire');
+  await expect(submit).toHaveCount(0);
 
   await flip.click();
   await expect(blanks.nth(0)).toHaveValue('water');
   await blanks.nth(1).fill('fire');
-  await flip.click();
+  await blanks.nth(1).press('Enter');
   await expect(page.getByTestId('roam-answer-feedback')).toContainText('100%');
   await page.getByTestId('roam-next').click();
   await expect(page.getByTestId('roam-answer-feedback')).toHaveCount(0);
