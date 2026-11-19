@@ -2126,4 +2126,5 @@ export const en: LocaleCatalog = {
   'roam.download.freshness.modified': 'Update available · Modified {time}',
   'roam.download.freshness.detected': 'Update available · Detected {time}',
   'roam.download.freshness.unknown': 'Could not check for updates',
+  'card_frame.table_scroll': 'Scrollable table',
 };

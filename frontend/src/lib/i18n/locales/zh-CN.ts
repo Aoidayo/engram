@@ -2125,4 +2125,5 @@ export const zhCN: LocaleCatalog = {
   'roam.download.freshness.modified': '有更新 · 修改：{time}',
   'roam.download.freshness.detected': '有更新 · 检测到修改：{time}',
   'roam.download.freshness.unknown': '暂时无法确认是否最新',
+  'card_frame.table_scroll': '可横向滚动的表格',
 };

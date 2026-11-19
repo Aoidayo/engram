@@ -323,3 +323,61 @@ test('Markdown cloze alternatives can be set before creating the note', async ({
   await blanks.last().press('Enter');
   await expect(page.getByTestId('roam-answer-feedback')).toContainText('100%');
 });
+
+test('Markdown tables scroll within the card and links remain readable on narrow screens', async ({ page }) => {
+  const { deckId } = await basicDeck(page, 'Markdown table and links');
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`/decks/${deckId}/notes/new`);
+  await page.getByTestId('note-editor-mode-markdown').click();
+  const target = 'https://example.com/docs/' + 'long-link-'.repeat(35);
+  await page.getByTestId('note-field-front-markdown').fill([
+    `[Open the docs](${target})`,
+    '',
+    target,
+    '',
+    '| First | Second | Third | Fourth | Fifth |',
+    '| --- | ---: | --- | --- | --- |',
+    '| A | 42 | C | D | E |',
+    '| F | 18 | G | H | I |',
+  ].join('\n'));
+  await page.getByTestId('note-field-back-markdown').fill('Answer');
+  await page.getByTestId('note-preview-toggle').click();
+  const preview = page.getByTestId('note-preview-panel').frameLocator('iframe[data-side="question"]');
+  const table = preview.getByRole('table');
+  const link = preview.getByRole('link', { name: 'Open the docs' });
+  await expect(table.getByRole('columnheader')).toHaveText(['First', 'Second', 'Third', 'Fourth', 'Fifth']);
+  await expect(table.getByRole('columnheader').first()).toHaveCSS('border-top-width', '1px');
+  await expect(table.getByRole('columnheader').nth(1)).toHaveCSS('text-align', 'right');
+  await expect(link).toHaveCSS('text-decoration-line', 'underline');
+  await expect(link).toHaveCSS('color', 'rgb(37, 99, 235)');
+  await expect(preview.getByRole('link', { name: target })).toHaveCSS('overflow-wrap', 'anywhere');
+  const scroller = preview.locator('[data-card-table-scroll]');
+  await expect(scroller).toHaveCSS('overflow-x', 'auto');
+  expect(await scroller.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeGreaterThan(0);
+  expect(await table.evaluate((element) => element.ownerDocument.documentElement.scrollWidth))
+    .toBe(await table.evaluate((element) => element.ownerDocument.documentElement.clientWidth));
+
+  await page.evaluate(() => {
+    window.open = (url, target, features) => {
+      document.documentElement.dataset.openedCardLink = JSON.stringify([url, target, features]);
+      return null;
+    };
+  });
+  await link.click();
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-opened-card-link', JSON.stringify([target, '_blank', 'noopener,noreferrer']),
+  );
+
+  await page.getByTestId('note-preview-close').click();
+  await page.getByTestId('note-submit').click();
+  await expect(page).toHaveURL(new RegExp(`/decks/${deckId}$`));
+  await page.goto(`/roam?deck=${deckId}`);
+  const roam = page.frameLocator('iframe[data-side="question"]:visible');
+  const roamScroller = roam.locator('[data-card-table-scroll]');
+  await expect(roam.getByRole('table')).toBeVisible();
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await expect(roam.getByRole('link', { name: 'Open the docs' })).toHaveCSS('color', 'rgb(96, 165, 250)');
+  await roamScroller.press('ArrowRight');
+  await expect.poll(() => roamScroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await expect(roam.getByRole('table')).toBeVisible();
+});

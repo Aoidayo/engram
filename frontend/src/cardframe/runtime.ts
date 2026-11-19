@@ -1,5 +1,5 @@
 import { cardImageURL } from '../lib/card-image';
-import { isSupportedLocale, setLocale } from '../lib/i18n';
+import { formatMessage, getLocale, isSupportedLocale, setLocale } from '../lib/i18n';
 import { enhanceShortcodes, playShortcodeSequence } from '../lib/shortcodes';
 import { roamShortcut, roamShortcutForEvent } from '../lib/roam-shortcuts';
 import { highlightCodeBlocks } from './code';
@@ -311,6 +311,17 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     // face leaving the parent DOM must not lose its audio or TTS controls.
     enhanceShortcodes([nextRoot]);
     highlightCodeBlocks(nextRoot);
+    // Plain Markdown tables need their own scroll area. An explicitly styled or named
+    // table belongs to the note template, so leave its structure and sizing alone.
+    for (const table of nextRoot.querySelectorAll('table:not([class], [id], [style]):has(> thead):has(> tbody)')) {
+      const scroller = doc.createElement('div');
+      scroller.dataset.cardTableScroll = '';
+      scroller.tabIndex = 0;
+      scroller.setAttribute('role', 'region');
+      scroller.setAttribute('aria-label', formatMessage(getLocale(), 'card_frame.table_scroll'));
+      table.before(scroller);
+      scroller.appendChild(table);
+    }
     if (previewImages) {
       for (const image of nextRoot.querySelectorAll('img')) {
         if (!cardImageURL(image.currentSrc || image.src, win.location.origin)) continue;
@@ -437,6 +448,9 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
       event.preventDefault();
       return;
     }
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+        active instanceof HTMLElement && active.hasAttribute('data-card-table-scroll') &&
+        active.scrollWidth > active.clientWidth) return;
     if (roamShortcuts && roamShortcut(event.key)) {
       if (roamShortcutForEvent(event, active)) {
         // A key reported with postMessage cannot have its default canceled by the parent.
