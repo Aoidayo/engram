@@ -87,6 +87,7 @@ test('dragging notes saves their custom order for the list and preview', async (
   await expect(rows.nth(1)).toContainText('Third');
   await expect(rows.nth(1).getByTestId('note-order-handle')).toBeFocused();
 
+  await expect(page.getByTestId('notes-order-status')).not.toHaveText('Saving order…');
   let releaseFailure!: () => void;
   const failureGate = new Promise<void>((resolve) => { releaseFailure = resolve; });
   await page.route('**/notes/reorder', async (route) => {
@@ -179,4 +180,75 @@ test('Shift-click selects a range and the selected cards move together in their 
   await expect(titles).toHaveText(['Row A', 'Row E', 'Row F', 'Row B', 'Row C', 'Row D']);
   await page.reload();
   await expect(titles).toHaveText(['Row A', 'Row E', 'Row F', 'Row B', 'Row C', 'Row D']);
+});
+
+test('moves a selected group before or after a target outside the current page and filter', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Cross-page card ordering' });
+  expect(deck.status).toBe(201);
+  const { id: deckId } = deck.json as { id: string };
+  const path = `/decks/${deckId}`;
+  const type = await api(page, 'POST', `/api/v1${path}/note-types`, { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const { id: noteType } = type.json as { id: string };
+  const sourceTitles = ['Source first', 'Source second'];
+  const fillers = Array.from({ length: 48 }, (_, index) => `Page filler ${index + 1}`);
+  const destination = 'Unique distant target';
+  const initial = [...sourceTitles, ...fillers, destination, 'Distant tail'];
+  const created = await api(page, 'POST', `/api/v1${path}/notes`, {
+    notes: initial.map((front) => ({ note_type: noteType, fields: { front, back: 'Answer' } })),
+  });
+  expect(created.json).toMatchObject({ created: initial.length });
+
+  await page.goto(path + '?lang=en');
+  const rows = page.locator('[data-testid^="note-card-"]');
+  const titles = rows.locator('[data-note-title]');
+  await expect(rows).toHaveCount(50);
+  await expect(titles.filter({ hasText: destination })).toHaveCount(0);
+  await page.getByTestId('filter-query-input').fill('Source');
+  await expect(titles).toHaveText(sourceTitles);
+  const checks = rows.getByRole('checkbox');
+  await checks.nth(1).click();
+  await checks.nth(0).click({ modifiers: ['Shift'] });
+
+  const open = page.getByTestId('notes-move-open');
+  const dialog = page.getByTestId('notes-move-dialog');
+  const search = dialog.getByTestId('notes-move-search');
+  const confirm = dialog.getByTestId('notes-move-confirm');
+  const candidate = (name: string) => dialog.getByTestId('notes-move-target').filter({ hasText: name });
+  await open.click();
+  await expect(candidate(sourceTitles[0])).toBeDisabled();
+  await expect(confirm).toBeDisabled();
+  await search.fill(destination);
+  await candidate(destination).click();
+  await dialog.getByRole('radio', { name: 'After target' }).check();
+
+  await page.route('**/notes/reorder', (route) => route.fulfill({ status: 500, json: {} }), { times: 1 });
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText("Couldn't save the custom order.");
+  const saved = page.waitForResponse((res) => res.url().endsWith('/notes/reorder') && res.request().method() === 'POST');
+  await confirm.click();
+  expect((await saved).status()).toBe(204);
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByTestId('filter-query-input')).toHaveValue('Source');
+  await expect(titles).toHaveText(sourceTitles);
+  await expect(rows.getByRole('checkbox', { checked: true })).toHaveCount(0);
+
+  await page.getByTestId('filter-reset-btn').click();
+  await expect(titles).toHaveText([...fillers, destination, sourceTitles[0]]);
+  await page.getByTestId('notes-next-page').click();
+  await expect(titles).toHaveText([sourceTitles[1], 'Distant tail']);
+
+  // Re-select both from the filtered deck and move in the opposite direction across the page boundary.
+  await page.getByTestId('filter-query-input').fill('Source');
+  await expect(titles).toHaveText(sourceTitles);
+  await page.getByTestId('bulk-select-all').click();
+  await open.click();
+  await search.fill('Page filler 1');
+  await dialog.getByTestId('notes-move-target').filter({ has: page.getByText('Page filler 1', { exact: true }) }).click();
+  await expect(dialog.getByRole('radio', { name: 'Before target' })).toBeChecked();
+  await confirm.click();
+  await expect(dialog).not.toBeVisible();
+  await page.getByTestId('filter-reset-btn').click();
+  await expect(titles).toHaveText([...sourceTitles, ...fillers]);
 });

@@ -3,7 +3,7 @@
   import { get } from 'svelte/store';
   import { flip } from 'svelte/animate';
   import { navigate, replaceAddress, routeStore } from '../router';
-  import { withReturn } from '../return-to';
+  import { withParam, withReturn } from '../return-to';
   import { moveNotesInList, type NotePlacement } from '../note-order';
   import { localeStore, t } from '../i18n';
   import { fieldText, formatIsoDay, formatMegabytes, htmlToText } from '../format';
@@ -29,7 +29,7 @@
   import ColumnResizeHandle from '../components/ui/ColumnResizeHandle.svelte';
   import PackageExportOptions from '../components/PackageExportOptions.svelte';
   import { DropdownMenu } from 'bits-ui';
-  import { ChevronDown, ChevronLeft, ChevronRight, CirclePause, CirclePlay, Compass, Copy, Download, Eye, FileText, GripVertical, MoreHorizontal, Pause, Pencil, Play, Plus, RefreshCw, Search, SearchX, Tags, Trash2, X } from '@lucide/svelte';
+  import { ChevronDown, ChevronLeft, ChevronRight, CirclePause, CirclePlay, Compass, Copy, Download, Eye, FileText, GripVertical, MoreHorizontal, MoveVertical, Pause, Pencil, Play, Plus, RefreshCw, Search, SearchX, Tags, Trash2, X } from '@lucide/svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
 
   interface Props {
@@ -140,6 +140,9 @@
   // once on mount; afterwards the page writes them back after every load.
   const initialQuery = get(routeStore).query;
   const initialPage = Math.max(1, Number.parseInt(initialQuery.page ?? '', 10) || 1);
+  const scrollParam = 'return_scroll';
+  let returnScroll: number | null = null;
+  let returnScrollRead = false;
   let sort = $state<'created' | 'custom'>(initialQuery.sort === 'created' ? 'created' : 'custom');
   let reducedMotion = $state(false);
   let movingNote = $state(false);
@@ -207,6 +210,18 @@
 
   // Bulk actions
   let selectedIds = $state<string[]>([]);
+  const targetPerPage = 12;
+  let moveOpen = $state(false);
+  let targetQuery = $state('');
+  let targetPage = $state(1);
+  let targetRows = $state<Note[]>([]);
+  let targetPages = $state(1);
+  let targetLoading = $state(false);
+  let targetError = $state(false);
+  let targetRetry = $state(0);
+  let moveError = $state(false);
+  let moveTarget = $state<Note | null>(null);
+  let movePlacement = $state<NotePlacement>('before');
   let selectionAnchor: string | null = null;
   let selectionBase: string[] = [];
   let bulkTagInput = $state('');
@@ -249,9 +264,27 @@
   const createHref = $derived(withReturn(`/decks/${encodeURIComponent(deckId)}/notes/new`, listAddress));
 
   /** The editor link of one card, returning to this list as it is now. */
-  function editHref(noteId: string): string {
-    return withReturn(`/decks/${encodeURIComponent(deckId)}/notes/${encodeURIComponent(noteId)}/edit`, listAddress);
+  function editHref(noteId: string, from = listAddress): string {
+    return withReturn(`/decks/${encodeURIComponent(deckId)}/notes/${encodeURIComponent(noteId)}/edit`, from);
   }
+
+  function openEditor(event: MouseEvent, noteId: string): void {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    const y = Math.round(window.scrollY);
+    // Keep the position in both the original history entry and the editor's explicit return link.
+    window.history.replaceState({ ...window.history.state, deckScroll: { list: listAddress, y } }, '');
+    navigate(editHref(noteId, y > 0 ? withParam(listAddress, scrollParam, String(y)) : listAddress));
+  }
+
+  function restorePoint(): number | null {
+    const fromEditor = initialQuery[scrollParam];
+    if (fromEditor && /^\d+$/.test(fromEditor) && Number.isSafeInteger(Number(fromEditor))) return Number(fromEditor);
+    const stored = window.history.state?.deckScroll;
+    if (stored?.list === listAddress && Number.isSafeInteger(stored.y) && stored.y >= 0) return stored.y;
+    return null;
+  }
+
   const totalPages = $derived(Math.max(1, Math.ceil(total / perPage)));
   const hasFilter = $derived(Boolean(queryInput.trim() || tagInput.trim()));
   const allSelected = $derived(notes.length > 0 && notes.every((n) => selectedIds.includes(n.id)));
@@ -261,6 +294,39 @@
   const canEditContent = $derived(deck?.role !== 'reader');
   // Do not let a move target a gap hidden by a search or a pending filter request.
   const orderEditable = $derived(sort === 'custom' && canEditContent && !hasFilter && !appliedFilters.q && !appliedFilters.tag);
+  const canMoveSelection = $derived(canEditContent && sort === 'custom' && selectedIds.length > 0);
+
+  $effect(() => {
+    if (!moveOpen) return;
+    const requestDeck = deckId;
+    const page = targetPage;
+    const q = targetQuery.trim();
+    // Rerun the current request when the user retries a failed search.
+    void targetRetry;
+    let current = true;
+    targetLoading = true;
+    targetError = false;
+    const timer = setTimeout(async () => {
+      try {
+        // Search the whole deck, independently of the source page's search and tag filters.
+        const result = await apiClient.getDeckNotes(requestDeck, {
+          page, per_page: targetPerPage, q: q || undefined, sort: 'custom',
+        });
+        if (!current) return;
+        targetRows = result.notes;
+        targetPages = Math.max(1, Math.ceil(result.total / targetPerPage));
+      } catch {
+        if (current) targetError = true;
+      } finally {
+        if (current) targetLoading = false;
+      }
+    }, q ? 180 : 0);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  });
+
   const sortOptions = $derived([
     { value: 'created', label: $t('notes.order.created') },
     { value: 'custom', label: $t('notes.order.custom') },
@@ -544,12 +610,26 @@
       total = res.total;
       page = res.page;
       appliedFilters = filters;
+      if (!returnScrollRead) {
+        returnScroll = restorePoint();
+        returnScrollRead = true;
+      }
       replaceAddress(listAddress);
     } catch (err) {
       if (generation !== listGeneration) return;
       error = err instanceof Error ? err : new Error(String(err));
     } finally {
-      if (generation === listGeneration) loading = false;
+      if (generation === listGeneration) {
+        loading = false;
+        if (!error && returnScroll !== null) {
+          // The loading skeleton is shorter than the card list. Scroll only after the rows exist.
+          await tick();
+          if (generation === listGeneration && returnScroll !== null) {
+            window.scrollTo({ top: returnScroll, behavior: 'instant' });
+            returnScroll = null;
+          }
+        }
+      }
     }
   }
 
@@ -650,6 +730,42 @@
     selectedIds = [];
     selectionAnchor = null;
     selectionBase = [];
+  }
+
+  function openMove(): void {
+    if (!canMoveSelection || movingNote || bulkBusy) return;
+    targetQuery = '';
+    targetPage = 1;
+    targetRows = [];
+    targetPages = 1;
+    targetError = false;
+    moveError = false;
+    moveTarget = null;
+    movePlacement = 'before';
+    moveOpen = true;
+  }
+
+  async function moveToTarget(): Promise<void> {
+    if (!canMoveSelection || !moveTarget || isSelected(moveTarget.id) || movingNote || bulkBusy) return;
+    const requestDeck = deckId;
+    const requestPage = page;
+    const group = notes.filter((note) => isSelected(note.id)).map((note) => note.id);
+    if (!group.length) return;
+    movingNote = true;
+    moveError = false;
+    try {
+      await apiClient.moveDeckNotes(requestDeck, group, moveTarget.id, movePlacement);
+      if (destroyed || deckId !== requestDeck) return;
+      moveOpen = false;
+      toast.success($t('notes.move.saved'));
+      await loadData(requestPage);
+    } catch {
+      if (destroyed || deckId !== requestDeck) return;
+      if (moveOpen) moveError = true;
+      else toast.error($t('notes.order.failed'));
+    } finally {
+      movingNote = false;
+    }
   }
 
   function toggleSelectAll(): void {
@@ -844,7 +960,7 @@
 
 <Page>
   <PageHeader
-    title={deck ? deck.name : $t('notes.deck_title', { id: deckId })}
+    title={deck ? deck.name : $t('notes.deck_title')}
     back={{ href: '/decks', label: $t('decks.list_title'), testId: 'back-to-decks' }}
   >
     {#snippet heading()}
@@ -859,7 +975,7 @@
             onSave={(name) => saveDeckInfo({ name })}
           />
         {:else}
-          {$t('notes.deck_title', { id: deckId })}
+          {$t('notes.deck_title')}
         {/if}
       </h1>
       {#if deck && (deck.description || isOwner)}
@@ -1223,6 +1339,7 @@
                 {#if canEditContent}
                   <a
                     href={editHref(note.id)}
+                    onclick={(event) => openEditor(event, note.id)}
                     data-note-title
                     class="min-w-0 truncate rounded-sm text-sm font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring {note.suspended ? 'text-muted-foreground' : ''}"
                   >{summary.primary || '—'}</a>
@@ -1260,6 +1377,7 @@
                 <a
                   data-testid="edit-note-{note.id}"
                   href={editHref(note.id)}
+                  onclick={(event) => openEditor(event, note.id)}
                   class="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100"
                   aria-label={$t('note_edit.action')}
                   title={$t('note_edit.action')}
@@ -1334,6 +1452,12 @@
       onClear={clearSelection}
       testId="notes-bulk-toolbar"
     >
+      {#if canMoveSelection}
+        <button type="button" class={selectionBarButton} disabled={bulkBusy || movingNote} onclick={openMove} data-testid="notes-move-open">
+          <MoveVertical aria-hidden="true" />
+          {$t('notes.move.open')}
+        </button>
+      {/if}
       <button type="button" class={selectionBarButton} disabled={bulkBusy || movingNote} onclick={() => { bulkError = ''; bulkTagsOpen = true; }} data-testid="bulk-tags-open">
         <Tags aria-hidden="true" />
         {$t('notes.bulk_tags')}
@@ -1351,6 +1475,103 @@
     </SelectionBar>
   </div>
 </Page>
+
+<Dialog
+  bind:open={moveOpen}
+  title={$t('notes.move.open')}
+  description={$t('notes.move.description', { count: selectedIds.length })}
+  testId="notes-move-dialog"
+  size="lg"
+>
+  <label class="relative flex items-center">
+    <Search class="pointer-events-none absolute left-2.5 size-4 text-muted-foreground" aria-hidden="true" />
+    <input
+      type="search"
+      class="field-input w-full pl-8 text-sm"
+      data-testid="notes-move-search"
+      aria-label={$t('notes.move.search')}
+      placeholder={$t('notes.move.search')}
+      bind:value={targetQuery}
+      oninput={() => (targetPage = 1)}
+      disabled={movingNote}
+    />
+  </label>
+
+  <div class="mt-3 h-56 overflow-y-auto rounded-md border border-border" aria-busy={targetLoading}>
+    {#if targetLoading}
+      <div class="p-3"><Skeleton testId="notes-move-loading" label={$t('common.loading')} lines={3} /></div>
+    {:else if targetError}
+      <div class="flex items-center justify-between gap-2 p-3">
+        <p role="alert" class="text-sm text-destructive-foreground">{$t('notes.move.search_failed')}</p>
+        <Button type="button" variant="outline" size="sm" onclick={() => (targetRetry += 1)}>{$t('common.retry')}</Button>
+      </div>
+    {:else if !targetRows.length}
+      <p class="p-3 text-sm text-muted-foreground">{$t('notes.move.empty')}</p>
+    {:else}
+      {#each targetRows as candidate (candidate.id)}
+        {@const summary = noteSummary(candidate)}
+        <button
+          type="button"
+          data-testid="notes-move-target"
+          aria-pressed={moveTarget?.id === candidate.id}
+          disabled={isSelected(candidate.id) || movingNote}
+          class="block w-full cursor-pointer border-b border-border px-3 py-2 text-left last:border-b-0 hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:bg-brand-soft disabled:cursor-default disabled:opacity-55"
+          onclick={() => { moveTarget = candidate; moveError = false; }}
+        >
+          <span class="block truncate text-sm font-medium">{summary.primary || '—'}</span>
+          {#if isSelected(candidate.id)}
+            <span class="block text-xs text-muted-foreground">{$t('notes.move.in_group')}</span>
+          {:else if summary.secondary}
+            <span class="block truncate text-xs text-muted-foreground">{summary.secondary}</span>
+          {/if}
+        </button>
+      {/each}
+    {/if}
+  </div>
+  {#if targetPages > 1}
+    <div class="mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <Button type="button" variant="outline" size="sm" onclick={() => (targetPage -= 1)} disabled={movingNote || targetLoading || targetPage <= 1}>
+        {$t('notes.prev_page')}
+      </Button>
+      <span>{targetPage} / {targetPages}</span>
+      <Button type="button" variant="outline" size="sm" onclick={() => (targetPage += 1)} disabled={movingNote || targetLoading || targetPage >= targetPages}>
+        {$t('notes.next_page')}
+      </Button>
+    </div>
+  {/if}
+
+  <fieldset class="mt-4 min-w-0 space-y-2" disabled={movingNote}>
+    <legend class="w-full truncate text-sm font-medium">
+      {moveTarget ? $t('notes.move.target', { name: noteSummary(moveTarget).primary || '—' }) : $t('notes.move.pick_target')}
+    </legend>
+    <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm">
+      <label class="inline-flex cursor-pointer items-center gap-2">
+        <input type="radio" name="move-placement" class="accent-primary" bind:group={movePlacement} value="before" />
+        {$t('notes.move.before')}
+      </label>
+      <label class="inline-flex cursor-pointer items-center gap-2">
+        <input type="radio" name="move-placement" class="accent-primary" bind:group={movePlacement} value="after" />
+        {$t('notes.move.after')}
+      </label>
+    </div>
+  </fieldset>
+  {#if moveError}
+    <p role="alert" class="mt-3 text-sm text-destructive-foreground">{$t('notes.order.failed')}</p>
+  {/if}
+  <div class="mt-5 flex flex-wrap justify-end gap-2">
+    <Button type="button" variant="outline" size="lg" onclick={() => (moveOpen = false)}>{$t('common.cancel')}</Button>
+    <Button
+      type="button"
+      variant="primary"
+      size="lg"
+      testId="notes-move-confirm"
+      disabled={!moveTarget || !canMoveSelection || movingNote}
+      onclick={() => void moveToTarget()}
+    >
+      {$t(movingNote ? 'notes.order.saving' : 'notes.move.confirm')}
+    </Button>
+  </div>
+</Dialog>
 
 <!-- Tag picker for study and roaming -->
 <Dialog
