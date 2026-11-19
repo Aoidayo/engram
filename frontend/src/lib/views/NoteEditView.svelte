@@ -1,6 +1,7 @@
 <script lang="ts">
   import Skeleton from '../components/ui/Skeleton.svelte';
   import { onMount, tick, untrack } from 'svelte';
+  import TagInput from '../components/TagInput.svelte';
   import { routeStore, navigate, matchRoute } from '../router';
   import { NOTE_TYPE_PARAM, RETURN_PARAM, safeReturnPath, withParam, withReturn, withoutParam } from '../return-to';
   import { t } from '../i18n';
@@ -1024,9 +1025,7 @@
               {/if}
             {/if}
 
-            <label class="block text-sm font-medium text-foreground">{$t('note_edit.tags')}
-              <input data-testid="note-tags-editor" bind:value={tagsText} class="field-input text-sm mt-1.5 w-full" />
-            </label>
+            <TagInput {deckId} bind:value={tagsText} />
 
             {#if !typeDeclaresSource}
               <label class="block text-sm font-medium text-foreground">{$t('note.fields.source_url')}

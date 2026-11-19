@@ -926,13 +926,11 @@ func TagsOrEmpty(raw string) []string {
 	return tags
 }
 
-// WhereNoteTagsAny restricts to notes carrying any of the tags (union); no condition is added when tags is empty.
+// WhereNoteTagsAny restricts to notes carrying any selected tag or a descendant (union); an empty selection adds no condition.
 // The query must already bring in the notes table under the name notes (query notes directly or JOIN notes AS notes).
 //
-// tags_json is TEXT (the two-database compatibility convention forbids jsonb/array) and SQL cannot parse JSON across databases, so an array element is matched
-// with a LIKE on its JSON encoding that has quoted boundaries: quotes inside an element are always escaped to \", bare quotes only appear at the boundaries,
-// so "a" never hits inside "ab". The pattern is generated with the same JSON encoding used to write tags_json (covering quotes,
-// backslashes and the <>& escapes); hand-assembling "tag" would make tags containing those characters unmatchable forever.
+// tags_json is a compact JSON array written by TagsJSON. Match after an array opener or comma to avoid starting
+// at an escaped quote inside a tag. Encode the requested path the same way as the stored values.
 // Case-insensitive on both sides, with the same Unicode-aware rule on each: PostgreSQL's LOWER folds all of Unicode, while
 // SQLite's built-in LOWER folds ASCII only, so SQLite compares through the Go function registered in sqlite_lower.go.
 // The query pattern is folded with strings.ToLower, which is that same rule. Note list filtering and study-by-tag share it.
@@ -944,24 +942,25 @@ func WhereNoteTagsAny(q *gorm.DB, tags []string) *gorm.DB {
 	if q.Dialector.Name() == "sqlite" {
 		fold = sqliteLowerFunc + "(notes.tags_json)"
 	}
-	conds := make([]string, 0, len(tags))
-	args := make([]any, 0, len(tags))
+	conds := make([]string, 0, len(tags)*4)
+	args := make([]any, 0, len(tags)*4)
 	for _, tag := range tags {
-		conds = append(conds, fold+" LIKE ? ESCAPE '\\'")
-		args = append(args, tagLikePattern(tag))
+		condition := fold + " LIKE ? ESCAPE '\\'"
+		exact := tagLikeLiteral(tag)
+		branch := strings.TrimSuffix(tagLikeLiteral(tag+"::"), `"`)
+		for _, value := range []string{exact, branch} {
+			conds = append(conds, condition, condition)
+			args = append(args, "%["+value+"%", "%,"+value+"%")
+		}
 	}
 	// Parentheses are explicit: when the OR is combined with outer AND conditions we cannot rely on GORM wrapping it automatically.
 	return q.Where("("+strings.Join(conds, " OR ")+")", args...)
 }
 
-// tagLikePattern builds the LIKE pattern matching one array element in tags_json (already lowercased, wildcards escaped).
-func tagLikePattern(tag string) string {
-	raw, err := json.Marshal(tag)
-	if err != nil {
-		// JSON encoding of a string cannot fail; the fallback assembles it literally, matching the old implementation's behaviour.
-		raw = []byte(`"` + tag + `"`)
-	}
-	return "%" + escapeLike(strings.ToLower(string(raw))) + "%"
+// tagLikeLiteral encodes a tag the way TagsJSON does and escapes literal LIKE wildcards.
+func tagLikeLiteral(tag string) string {
+	raw, _ := json.Marshal(tag) // Encoding a string cannot fail.
+	return escapeLike(strings.ToLower(string(raw)))
 }
 
 // TagCount is one tag in a deck together with the number of notes carrying it.
@@ -970,7 +969,7 @@ type TagCount struct {
 	Notes int    `json:"notes"`
 }
 
-// DeckTagCounts aggregates the tags of the non-deleted notes in a deck with their note counts, ordered by tag name ascending.
+// DeckTagCounts returns each stored tag and inferred ancestor, with distinct note counts including descendants.
 // Tags are decoded and aggregated in Go: tags_json is TEXT and a JSON array cannot be expanded in SQL across databases.
 // Rows with corrupt data count as untagged (TagsOrEmpty), so one dirty row does not drag down the whole list.
 func (s *NoteStore) DeckTagCounts(ctx context.Context, deckID uint64) ([]TagCount, error) {
@@ -982,8 +981,20 @@ func (s *NoteStore) DeckTagCounts(ctx context.Context, deckID uint64) ([]TagCoun
 	}
 	counts := map[string]int{}
 	for _, raw := range raws {
-		// Repeated tags within one note are counted once.
+		// A note with multiple tags in the same branch counts only once at the ancestor.
+		seen := map[string]struct{}{}
 		for _, tag := range NormalizeTags(TagsOrEmpty(raw)) {
+			seen[tag] = struct{}{}
+			path := ""
+			for _, part := range strings.Split(tag, "::") {
+				path += part
+				if path != "" {
+					seen[path] = struct{}{}
+				}
+				path += "::"
+			}
+		}
+		for tag := range seen {
 			counts[tag]++
 		}
 	}

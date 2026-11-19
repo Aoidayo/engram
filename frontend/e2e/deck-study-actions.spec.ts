@@ -121,3 +121,83 @@ test('the roaming arrow starts a tag-filtered session that survives changing ord
   await expect(question).toHaveText('Excluded');
   await expect(page.getByTestId('roam-next')).toBeDisabled();
 });
+
+test('nested tags work in the card list, study, roam and note autocomplete', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Tag hierarchy' });
+  expect(deck.status).toBe(201);
+  const { id } = deck.json as { id: string };
+  const path = `/decks/${id}`;
+  const endpoint = `/api/v1${path}`;
+  const type = await api(page, 'POST', `${endpoint}/note-types`, { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const { id: noteType } = type.json as { id: string };
+  const root = 'InnoDB';
+  const parent = 'InnoDB::Pages';
+  const leaf = 'InnoDB::Pages::Directory';
+  const sibling = 'InnoDB::Pages::Chain';
+  const fixture = await api(page, 'POST', `${endpoint}/notes`, {
+    notes: [
+      { note_type: noteType, fields: { front: 'Nested card', back: 'Answer' }, tags: [leaf, sibling, 'legacy'] },
+      { note_type: noteType, fields: { front: 'Other card', back: 'Answer' }, tags: ['InnoDB::PagesExtra'] },
+    ],
+  });
+  expect(fixture.json).toMatchObject({ created: 2 });
+  await page.goto(path);
+  await page.getByTestId('deck-tag-list-open').click();
+  const select = page.getByTestId('deck-tag-list-dialog');
+  const expand = (tag: string) => select.getByRole('button', { name: new RegExp(`^(Expand|展开) ${tag}$`) });
+  await expect(select.getByRole('checkbox', { name: parent, exact: true })).toBeHidden();
+  await expand(root).click();
+  const parentLabel = select.getByRole('checkbox', { name: parent, exact: true }).locator('xpath=ancestor::label');
+  await expect(parentLabel).toContainText(/1 note|1 条笔记/);
+  await expand(parent).click();
+  await expect(select.getByRole('checkbox', { name: leaf, exact: true })).toBeVisible();
+  await select.getByRole('checkbox', { name: parent, exact: true }).click();
+  await page.getByTestId('deck-tag-list-apply').click();
+  await expect(page).toHaveURL((url) => url.searchParams.get('tag') === parent);
+  await expect(page.getByText('Nested card', { exact: true })).toBeVisible();
+  await expect(page.getByText('Other card', { exact: true })).toBeHidden();
+
+  await page.getByTestId('deck-study-menu').click();
+  await page.getByTestId('deck-tag-review-open').click();
+  const study = page.getByTestId('deck-tag-review-dialog');
+  await study.getByRole('button', { name: /^(Expand|展开) InnoDB$/ }).click();
+  await study.getByRole('checkbox', { name: parent, exact: true }).click();
+  await study.getByTestId('deck-tag-review-start').click();
+  await expect(page).toHaveURL((url) => url.pathname === '/review' && url.searchParams.get('tag') === parent);
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Nested card');
+
+  await page.goto(`/roam?deck=${id}`);
+  await page.getByTestId('roam-tags').click();
+  const roam = page.getByTestId('roam-tags-dialog');
+  await roam.getByRole('button', { name: /^(Expand|展开) InnoDB$/ }).click();
+  await roam.getByRole('checkbox', { name: parent, exact: true }).click();
+  await roam.getByTestId('roam-tags-apply').click();
+  await expect(page).toHaveURL((url) => url.pathname === '/roam' && url.searchParams.get('tag') === parent);
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Nested card');
+  await expect(page.getByTestId('roam-next')).toBeDisabled();
+
+  await page.goto(`${path}/notes/new`);
+  const editor = page.getByTestId('note-tags-editor');
+  await editor.fill('legacy, Direc');
+  await expect(page.getByRole('option', { name: 'InnoDB › Pages › Directory' })).toBeVisible();
+  await editor.press('ArrowDown');
+  await editor.press('Enter');
+  await expect(editor).toHaveValue(`legacy, ${leaf}`);
+  await expect(page.getByRole('listbox')).toBeHidden();
+  // Completion replaces the current tag only, even when it is not the last tag.
+  await editor.fill('Chai, legacy');
+  for (let i = 0; i < 10; i++) await editor.press('ArrowLeft');
+  await expect(page.getByRole('option', { name: 'InnoDB › Pages › Chain' })).toBeVisible();
+  await page.getByRole('option', { name: 'InnoDB › Pages › Chain' }).click();
+  await expect(editor).toHaveValue(`${sibling}, legacy`);
+  const richFields = page.frameLocator('iframe[src^="/edit-frame/"]');
+  await richFields.nth(0).locator('#editor').fill('New hierarchy card');
+  await richFields.nth(1).locator('#editor').fill('New answer');
+  await page.getByTestId('note-submit').click();
+  await expect(page).toHaveURL((url) => url.pathname === path);
+  const saved = (await api(page, 'GET', `${endpoint}/notes`)).json as { notes: Array<{ fields: { front: string }; tags: string[] }> };
+  expect(saved.notes.find((note) => note.fields.front === 'New hierarchy card')?.tags).toEqual([sibling, 'legacy']);
+  expect(saved.notes.find((note) => note.fields.front === 'Nested card')?.tags).toEqual([leaf, sibling, 'legacy']);
+});

@@ -8,21 +8,27 @@ import (
 	"time"
 )
 
-// TestWhereNoteTagsAny asserts a tag hits an array element exactly (case-insensitively), with no prefix or substring match,
+// TestWhereNoteTagsAny asserts a tag hits an array element exactly (case-insensitively), with no prefix or substring match outside the hierarchy separator,
 // and that tags containing quotes, backslashes, <>& and LIKE wildcards also hit -- those characters are stored JSON-escaped in tags_json.
 func TestWhereNoteTagsAny(t *testing.T) {
 	tagSets := map[string][]string{
-		"plain":    {"文化传承"},
-		"prefix":   {"文化传承类"},
-		"two":      {"创新", "高频"},
-		"quote":    {`say "hi"`},
-		"slash":    {`a\b`},
-		"html":     {"<x>&y"},
-		"percent":  {"50%_off"},
-		"upper":    {"Go"},
-		"accent":   {"Été"},
-		"cyrillic": {"Привет"},
-		"none":     {},
+		"plain":         {"文化传承"},
+		"prefix":        {"文化传承类"},
+		"two":           {"创新", "高频"},
+		"quote":         {`say "hi"`},
+		"slash":         {`a\b`},
+		"html":          {"<x>&y"},
+		"percent":       {"50%_off"},
+		"upper":         {"Go"},
+		"accent":        {"Été"},
+		"cyrillic":      {"Привет"},
+		"none":          {},
+		"parent":        {"InnoDB"},
+		"child":         {"InnoDB::页"},
+		"grandchild":    {"InnoDB::页::页目录", "InnoDB::页::链表"},
+		"similar":       {"InnoDB::页外", "InnoDB2::页", `quoted "[InnoDB::tag"`},
+		"fake branch":   {`quoted "InnoDB::tag"`},
+		"escaped child": {`50%_off"::子项`},
 	}
 	cases := []struct {
 		name string
@@ -41,6 +47,10 @@ func TestWhereNoteTagsAny(t *testing.T) {
 		{"accented tag in upper case", []string{"ÉTÉ"}, []string{"accent"}},
 		{"non-ASCII case folding", []string{"ПРИВЕТ"}, []string{"cyrillic"}},
 		{"substring does not match", []string{"高"}, nil},
+		{"parent includes all levels", []string{"innodb"}, []string{"child", "grandchild", "parent", "similar"}},
+		{"child excludes nearby names", []string{"InnoDB::页"}, []string{"child", "grandchild"}},
+		{"escaped parent includes child", []string{`50%_off"`}, []string{"escaped child"}},
+		{"child level does not match by suffix", []string{"页"}, nil},
 	}
 	for driver, db := range testDatabases(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -106,6 +116,8 @@ func TestDeckTagCounts(t *testing.T) {
 			}
 			mk(deckID, `["创新","文化传承"]`)
 			mk(deckID, `["创新","创新"]`)
+			mk(deckID, `["InnoDB::页::页目录","InnoDB::页::链表","InnoDB"]`)
+			mk(deckID, `["InnoDB::行格式"]`)
 			mk(deckID, `[]`)
 			mk(deckID, `not json`)
 			deleted := mk(deckID, `["已删除"]`)
@@ -118,7 +130,11 @@ func TestDeckTagCounts(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DeckTagCounts() error = %v", err)
 			}
-			want := []TagCount{{Tag: "创新", Notes: 2}, {Tag: "文化传承", Notes: 1}}
+			want := []TagCount{
+				{Tag: "InnoDB", Notes: 2}, {Tag: "InnoDB::行格式", Notes: 1},
+				{Tag: "InnoDB::页", Notes: 1}, {Tag: "InnoDB::页::链表", Notes: 1}, {Tag: "InnoDB::页::页目录", Notes: 1},
+				{Tag: "创新", Notes: 2}, {Tag: "文化传承", Notes: 1},
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("DeckTagCounts() = %+v, want %+v", got, want)
 			}

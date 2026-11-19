@@ -13,6 +13,7 @@
   import DeckSharingView from './DeckSharingView.svelte';
   import DeckSettingsView from './DeckSettingsView.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
+  import TagTree from '../components/TagTree.svelte';
   import Checkbox from '../components/ui/Checkbox.svelte';
   import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
@@ -161,7 +162,7 @@
   );
   const studyMenuItemClass = cn(menuClasses.item, 'hover:bg-menu-highlight data-[highlighted]:bg-menu-highlight');
   const maxRoamTags = 50;
-  let tagMode = $state<'review' | 'roam'>('review');
+  let tagMode = $state<'review' | 'roam' | 'list'>('review');
   const tagTestId = $derived(`deck-tag-${tagMode}`);
   const tagStartLabel = $derived($t(tagMode === 'roam' ? 'roam.start' : 'home.start_review'));
   const TagStartIcon = $derived(tagMode === 'roam' ? Compass : Play);
@@ -175,6 +176,7 @@
 
   // Use the displayed tag order so the same selection always produces the same address.
   const tagReviewHref = $derived.by(() => {
+    if (tagMode === 'list') return '';
     const params = new URLSearchParams();
     params.set('deck', deckId);
     if (tagMode === 'roam' && sort === 'created') params.set('order', 'created');
@@ -185,12 +187,12 @@
   });
 
   // Refetched on every open: the note's tags may just have been bulk-edited on this page.
-  async function openTagPicker(mode: 'review' | 'roam'): Promise<void> {
+  async function openTagPicker(mode: 'review' | 'roam' | 'list'): Promise<void> {
     tagMode = mode;
     tagReviewOpen = true;
     tagReviewLoading = true;
     tagReviewError = false;
-    tagReviewChecked = [];
+    tagReviewChecked = mode === 'list' && tagInput.trim() ? [tagInput.trim()] : [];
     try {
       const res = await apiClient.getDeckTags(deckId);
       deckTags = res.tags;
@@ -970,6 +972,9 @@
         oninput={scheduleFilterReload}
         class="field-input w-full text-sm sm:w-36"
       />
+      <Button type="button" variant="outline" size="lg" disabled={movingNote} testId="deck-tag-list-open" onclick={() => void openTagPicker('list')}>
+        {$t('tags.pick')}
+      </Button>
       <Select
         testId="notes-sort"
         value={sort}
@@ -1243,8 +1248,8 @@
 <!-- Tag picker for study and roaming -->
 <Dialog
   bind:open={tagReviewOpen}
-  title={$t(tagMode === 'roam' ? 'deck.tag_roam.open' : 'deck.tag_review.title')}
-  description={$t(tagMode === 'roam' ? 'deck.tag_roam.description' : 'deck.tag_review.description')}
+  title={$t(tagMode === 'list' ? 'tags.pick' : tagMode === 'roam' ? 'deck.tag_roam.open' : 'deck.tag_review.title')}
+  description={$t(tagMode === 'list' ? 'tags.descendants' : tagMode === 'roam' ? 'deck.tag_roam.description' : 'deck.tag_review.description')}
   testId={`${tagTestId}-dialog`}
 >
   {#if tagReviewLoading}
@@ -1254,29 +1259,30 @@
   {:else if deckTags.length === 0}
     <p class="text-sm text-muted-foreground" data-testid={`${tagTestId}-empty`}>{$t('deck.tag_review.empty')}</p>
   {:else}
-    <div class="max-h-72 space-y-2 overflow-y-auto text-sm text-foreground" data-testid={`${tagTestId}-list`}>
-      {#each deckTags as item (item.tag)}
-        <label class="flex items-center gap-2 cursor-pointer">
-          <Checkbox
-            checked={tagReviewChecked.includes(item.tag)}
-            label={item.tag}
-            disabled={tagMode === 'roam' && tagReviewChecked.length >= maxRoamTags && !tagReviewChecked.includes(item.tag)}
-            onCheckedChange={(on) => (tagReviewChecked = on ? [...tagReviewChecked, item.tag] : tagReviewChecked.filter((x) => x !== item.tag))}
-          />
-          <span class="min-w-0 flex-1 truncate">{item.tag}</span>
-          <span class="shrink-0 text-xs text-muted-foreground">{$t(tagMode === 'roam' ? 'deck.tag_roam.notes' : 'deck.tag_review.notes', { count: item.notes })}</span>
-        </label>
-      {/each}
-    </div>
+    <TagTree
+      tags={deckTags}
+      selected={tagReviewChecked}
+      onchange={(next) => (tagReviewChecked = next)}
+      max={tagMode === 'roam' ? maxRoamTags : undefined}
+      single={tagMode === 'list'}
+      testId={`${tagTestId}-list`}
+    />
   {/if}
   {#if tagMode === 'review'}
     <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_review.limit_hint')}</p>
-  {:else if tagReviewChecked.length >= maxRoamTags}
+  {:else if tagMode === 'roam' && tagReviewChecked.length >= maxRoamTags}
     <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_roam.limit', { count: maxRoamTags })}</p>
   {/if}
   <div class="mt-5 flex flex-wrap items-center justify-end gap-2">
     <Button type="button" variant="outline" size="lg" onclick={() => (tagReviewOpen = false)}>{$t('common.cancel')}</Button>
-    {#if tagReviewHref}
+    {#if tagMode === 'list'}
+      <Button type="button" variant="primary" size="lg" testId="deck-tag-list-apply" onclick={() => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        tagInput = tagReviewChecked[0] ?? '';
+        tagReviewOpen = false;
+        void loadData(1);
+      }}>{$t('common.confirm')}</Button>
+    {:else if tagReviewHref}
       <Button variant="primary" size="lg" href={tagReviewHref} testId={`${tagTestId}-start`}>
         <TagStartIcon class="size-4" aria-hidden="true" />
         <span>{tagStartLabel}</span>

@@ -17,7 +17,7 @@
   import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
-  import Checkbox from '../components/ui/Checkbox.svelte';
+  import TagTree from '../components/TagTree.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
   import Page from '../components/ui/Page.svelte';
@@ -1297,20 +1297,7 @@
   {:else if deckTags.length === 0}
     <p class="text-sm text-muted-foreground">{$t('deck.tag_review.empty')}</p>
   {:else}
-    <div class="max-h-72 space-y-2 overflow-y-auto text-sm">
-      {#each deckTags as item (item.tag)}
-        <label class="flex cursor-pointer items-center gap-2">
-          <Checkbox
-            label={item.tag}
-            checked={draftTags.includes(item.tag)}
-            disabled={draftTags.length >= maxTags && !draftTags.includes(item.tag)}
-            onCheckedChange={(on) => (draftTags = on ? [...draftTags, item.tag] : draftTags.filter((tag) => tag !== item.tag))}
-          />
-          <span class="min-w-0 flex-1 truncate">{item.tag}</span>
-          <span class="shrink-0 text-xs text-muted-foreground">{$t('deck.tag_roam.notes', { count: item.notes })}</span>
-        </label>
-      {/each}
-    </div>
+    <TagTree tags={deckTags} selected={draftTags} max={maxTags} onchange={(next) => (draftTags = next)} />
   {/if}
   {#if draftTags.length >= maxTags}
     <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_roam.limit', { count: maxTags })}</p>
