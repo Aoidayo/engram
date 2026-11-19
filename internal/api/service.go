@@ -463,21 +463,31 @@ func (a *API) ListNotes(ctx context.Context, userID, deckID uint64, opts store.N
 	return notes, total, nil
 }
 
-// MoveNote changes the shared browse order without changing note content or review state.
-func (a *API) MoveNote(ctx context.Context, userID, deckID uint64, noteID, targetID, placement string) error {
+// MoveNotes changes the shared browse order without changing note content or review state.
+func (a *API) MoveNotes(ctx context.Context, userID, deckID uint64, noteIDs []string, targetID, placement string) error {
 	deck, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
 	if err != nil {
 		return err
 	}
-	noteID, targetID = strings.TrimSpace(noteID), strings.TrimSpace(targetID)
-	if noteID == "" || targetID == "" || noteID == targetID || (placement != "before" && placement != "after") {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" || len(noteIDs) == 0 || len(noteIDs) > 200 || (placement != "before" && placement != "after") {
 		return newServiceError(http.StatusBadRequest, CodeInvalidRequest, "")
 	}
-	if err := a.notes.MoveInDeck(ctx, deck.ID, noteID, targetID, placement == "after"); err != nil {
+	ids := make([]string, 0, len(noteIDs))
+	seen := make(map[string]bool, len(noteIDs))
+	for _, id := range noteIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || id == targetID || seen[id] {
+			return newServiceError(http.StatusBadRequest, CodeInvalidRequest, "")
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if err := a.notes.MoveGroupInDeck(ctx, deck.ID, ids, targetID, placement == "after"); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return newServiceError(http.StatusNotFound, CodeNotFound, "")
 		}
-		return fmt.Errorf("move note: %w", err)
+		return fmt.Errorf("move notes: %w", err)
 	}
 	return nil
 }

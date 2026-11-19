@@ -109,3 +109,74 @@ test('dragging notes saves their custom order for the list and preview', async (
   await expect(rows.nth(1)).toContainText('Third');
   await expect(suspended).toBeVisible();
 });
+
+test('Shift-click selects a range and the selected cards move together in their original order', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Grouped card ordering' });
+  expect(deck.status).toBe(201);
+  const deckId = (deck.json as { id: string }).id;
+  const path = `/decks/${deckId}`;
+  const type = await api(page, 'POST', `/api/v1${path}/note-types`, { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const noteType = (type.json as { id: string }).id;
+  const initial = ['Row A', 'Row B', 'Row C', 'Row D', 'Row E', 'Row F'];
+  const notes = await api(page, 'POST', `/api/v1${path}/notes`, {
+    notes: initial.map((front) => ({ note_type: noteType, fields: { front, back: 'Answer' } })),
+  });
+  expect(notes.json).toMatchObject({ created: initial.length });
+  await page.goto(path + '?lang=en');
+  const rows = page.locator('[data-testid^="note-card-"]');
+  const titles = rows.locator('a').filter({ hasText: /^Row [A-F]$/ });
+  const row = (letter: string) => rows.filter({ hasText: `Row ${letter}` });
+  const checked = (letter: string) => row(letter).getByRole('checkbox');
+  await expect(titles).toHaveText(initial);
+
+  // The entire selection cell responds, including clicks outside the small checkbox glyph.
+  await row('D').getByTestId('select-note-cell').click({ position: { x: 2, y: 12 } });
+  await expect(checked('D')).toBeChecked();
+  // The summary outside the title must no longer navigate to the editor.
+  await row('D').getByText('Answer', { exact: true }).click();
+  await expect(page).toHaveURL((url) => url.pathname === path);
+  await row('B').getByText('Answer', { exact: true }).click({ modifiers: ['Shift'] });
+  await expect(page).toHaveURL((url) => url.pathname === path);
+  await expect(rows.getByRole('checkbox', { checked: true })).toHaveCount(3);
+  await expect(checked('B')).toBeChecked();
+  await expect(checked('C')).toBeChecked();
+  await expect(checked('D')).toBeChecked();
+  await expect(checked('E')).not.toBeChecked();
+  await row('C').getByRole('link', { name: 'Row C' }).click({ modifiers: ['Shift'] });
+  await expect(checked('B')).not.toBeChecked();
+  await expect(rows.getByRole('checkbox', { checked: true })).toHaveCount(2);
+  await checked('B').click({ modifiers: ['Shift'] });
+  await expect(rows.getByRole('checkbox', { checked: true })).toHaveCount(3);
+
+  await page.evaluate(() => {
+    const native = DataTransfer.prototype.setDragImage;
+    DataTransfer.prototype.setDragImage = function (element, x, y) {
+      if (element.hasAttribute('data-note-drag-preview')) {
+        document.documentElement.dataset.dragPreviewText = Array.from(element.children, (child) => child.textContent).join('|');
+      }
+      return native.call(this, element, x, y);
+    };
+  });
+  const target = (await row('E').boundingBox())!;
+  const save = page.waitForResponse((res) => res.url().endsWith('/notes/reorder') && res.request().method() === 'POST');
+  await row('C').getByTestId('note-order-handle').dragTo(row('E'), {
+    targetPosition: { x: target.width / 2, y: target.height - 3 },
+  });
+  const response = await save;
+  expect(response.status()).toBe(204);
+  expect((response.request().postDataJSON() as { note_ids: string[] }).note_ids).toHaveLength(3);
+  await expect(page.locator('html')).toHaveAttribute('data-drag-preview-text', '3 selected|Row B|Row C|Row D');
+  await expect(page.locator('[data-note-drag-preview]')).toHaveCount(0);
+  await expect(titles).toHaveText(['Row A', 'Row E', 'Row B', 'Row C', 'Row D', 'Row F']);
+  await expect(rows.getByRole('checkbox', { checked: true })).toHaveCount(3);
+  await expect(page.getByTestId('notes-order-status')).not.toHaveText('Saving order…');
+
+  const nudge = page.waitForResponse((res) => res.url().endsWith('/notes/reorder') && res.request().method() === 'POST');
+  await row('C').getByTestId('note-order-handle').press('ArrowDown');
+  expect((await nudge).status()).toBe(204);
+  await expect(titles).toHaveText(['Row A', 'Row E', 'Row F', 'Row B', 'Row C', 'Row D']);
+  await page.reload();
+  await expect(titles).toHaveText(['Row A', 'Row E', 'Row F', 'Row B', 'Row C', 'Row D']);
+});

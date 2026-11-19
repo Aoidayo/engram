@@ -4,7 +4,7 @@
   import { flip } from 'svelte/animate';
   import { navigate, replaceAddress, routeStore } from '../router';
   import { withReturn } from '../return-to';
-  import { moveNoteInList, type NotePlacement } from '../note-order';
+  import { moveNotesInList, type NotePlacement } from '../note-order';
   import { localeStore, t } from '../i18n';
   import { fieldText, formatIsoDay, formatMegabytes, htmlToText } from '../format';
   import { timeZoneStore } from '../auth';
@@ -143,7 +143,8 @@
   let sort = $state<'created' | 'custom'>(initialQuery.sort === 'created' ? 'created' : 'custom');
   let reducedMotion = $state(false);
   let movingNote = $state(false);
-  let draggingNote = $state<string | null>(null);
+  let draggingNotes = $state<string[]>([]);
+  let dragPreview: HTMLElement | null = null;
   let dropMarker = $state<{ id: string; placement: NotePlacement } | null>(null);
   let destroyed = false;
   let queryInput = $state(initialQuery.q ?? '');
@@ -206,6 +207,8 @@
 
   // Bulk actions
   let selectedIds = $state<string[]>([]);
+  let selectionAnchor: string | null = null;
+  let selectionBase: string[] = [];
   let bulkTagInput = $state('');
   // The in-flight bulk action: only its button spins, the other buttons are disabled along with it.
   let bulkPending = $state<'delete' | 'add_tags' | 'remove_tags' | 'set_tags' | null>(null);
@@ -326,9 +329,53 @@
     void loadData(1);
   }
 
+  function removeDragPreview(): void {
+    dragPreview?.remove();
+    dragPreview = null;
+  }
+
   function resetDrag(): void {
-    draggingNote = null;
+    draggingNotes = [];
     dropMarker = null;
+    removeDragPreview();
+  }
+
+  function showGroupDragImage(transfer: DataTransfer, group: readonly string[]): void {
+    removeDragPreview();
+    const doc = window.document;
+    const panel = doc.createElement('div');
+    panel.className = 'pointer-events-none fixed start-0 top-0 z-[100] rounded-xl border border-border bg-popover p-2.5 text-foreground shadow-xl';
+    panel.style.width = 'min(22rem, calc(100vw - 2rem))';
+    panel.setAttribute('aria-hidden', 'true');
+    panel.inert = true;
+    panel.dataset.noteDragPreview = '';
+
+    const heading = doc.createElement('div');
+    heading.className = 'mb-1.5 px-1.5 text-xs font-semibold text-brand';
+    heading.textContent = $t('notes.selected_count', { count: group.length });
+    panel.append(heading);
+    const selected = new Set(group);
+    const cards = notes.filter((note) => selected.has(note.id));
+    for (const note of cards.slice(0, 3)) {
+      const item = doc.createElement('div');
+      item.className = 'mb-0.5 truncate rounded-md bg-muted px-2 py-1 text-sm font-medium';
+      item.textContent = noteSummary(note).primary || '—';
+      panel.append(item);
+    }
+    if (cards.length > 3) {
+      const overflow = doc.createElement('div');
+      overflow.className = 'px-1.5 pt-1 text-xs text-muted-foreground';
+      overflow.textContent = $t('notes.order.drag_more', { count: cards.length - 3 });
+      panel.append(overflow);
+    }
+
+    // The browser captures the element after dragstart, then the page no longer needs a live preview.
+    doc.body.append(panel);
+    dragPreview = panel;
+    transfer.setDragImage(panel, 14, 14);
+    window.requestAnimationFrame(() => {
+      if (dragPreview === panel) removeDragPreview();
+    });
   }
 
   function startDrag(event: DragEvent, noteId: string): void {
@@ -336,16 +383,19 @@
       event.preventDefault();
       return;
     }
+    const group = notesToMove(noteId);
     const handle = event.currentTarget as HTMLElement;
     const row = handle.closest<HTMLElement>('[data-note-id]');
-    if (row) {
+    event.dataTransfer.effectAllowed = 'move';
+    if (group.length > 1) {
+      showGroupDragImage(event.dataTransfer, group);
+    } else if (row) {
       const bounds = row.getBoundingClientRect();
       event.dataTransfer.setDragImage(row, event.clientX - bounds.left, event.clientY - bounds.top);
     }
-    event.dataTransfer.effectAllowed = 'move';
     // A plain-text payload would be inserted by the browser if dropped into a filter.
     event.dataTransfer.setData('application/x-engram-note', noteId);
-    draggingNote = noteId;
+    draggingNotes = group;
   }
 
   function placementAt(event: DragEvent): NotePlacement {
@@ -354,9 +404,9 @@
   }
 
   function dragOver(event: DragEvent, targetId: string): void {
-    if (!orderEditable || movingNote || bulkBusy || !draggingNote) return;
+    if (!orderEditable || movingNote || bulkBusy || !draggingNotes.length) return;
     const placement = placementAt(event);
-    if (!moveNoteInList(notes, draggingNote, targetId, placement)) {
+    if (!moveNotesInList(notes, draggingNotes, targetId, placement)) {
       dropMarker = null;
       return;
     }
@@ -374,26 +424,36 @@
   }
 
   function dropNote(event: DragEvent, targetId: string): void {
-    if (!orderEditable || movingNote || bulkBusy || !draggingNote) return;
+    if (!orderEditable || movingNote || bulkBusy || !draggingNotes.length) return;
     event.preventDefault();
-    const noteId = draggingNote;
+    const group = draggingNotes.slice();
     resetDrag();
-    void moveOrderedNote(noteId, targetId, placementAt(event), false);
+    void moveOrderedNotes(group, targetId, placementAt(event));
   }
 
   function keyboardMove(event: KeyboardEvent, noteId: string): void {
     if (!orderEditable || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
     event.preventDefault();
     if (movingNote || bulkBusy) return;
+    const group = notesToMove(noteId);
     const up = event.key === 'ArrowUp';
-    const neighbour = notes[notes.findIndex((note) => note.id === noteId) + (up ? -1 : 1)];
-    if (neighbour) void moveOrderedNote(noteId, neighbour.id, up ? 'before' : 'after', true);
+    const endpoint = up ? group[0] : group.at(-1);
+    const edge = notes.findIndex((row) => row.id === endpoint);
+    if (edge < 0) return;
+    const neighbour = notes[edge + (up ? -1 : 1)];
+    if (neighbour) void moveOrderedNotes(group, neighbour.id, up ? 'before' : 'after', noteId);
   }
 
-  async function moveOrderedNote(noteId: string, targetId: string, placement: NotePlacement, refocus: boolean): Promise<void> {
+  function notesToMove(id: string): string[] {
+    if (!isSelected(id)) return [id];
+    const selected = new Set(selectedIds);
+    return notes.filter((note) => selected.has(note.id)).map((note) => note.id);
+  }
+
+  async function moveOrderedNotes(group: string[], targetId: string, placement: NotePlacement, refocus?: string): Promise<void> {
     if (!orderEditable || movingNote || bulkBusy) return;
     const previous = notes;
-    const next = moveNoteInList(previous, noteId, targetId, placement);
+    const next = moveNotesInList(previous, group, targetId, placement);
     if (!next) return;
 
     const requestDeck = deckId;
@@ -405,7 +465,7 @@
 
     function restoreHandleFocus(): void {
       if (refocus && isCurrentList() && document.activeElement === document.body) {
-        document.getElementById(`note-order-handle-${noteId}`)?.focus();
+        document.getElementById(`note-order-handle-${refocus}`)?.focus();
       }
     }
 
@@ -418,7 +478,7 @@
     movingNote = true;
     if (refocus) void tick().then(restoreHandleFocus);
     try {
-      await apiClient.moveDeckNote(requestDeck, noteId, targetId, placement);
+      await apiClient.moveDeckNotes(requestDeck, group, targetId, placement);
       if (isCurrentList()) {
         // Reconcile concurrent edits without unmounting the list or losing its selection and focus.
         try {
@@ -458,7 +518,7 @@
     loading = true;
     error = null;
     page = targetPage;
-    selectedIds = [];
+    clearSelection();
     confirmingBulkDelete = false;
 
     const filters = { q: queryInput.trim(), tag: tagInput.trim() };
@@ -557,12 +617,45 @@
     return selectedIds.includes(id);
   }
 
-  function toggleSelect(id: string): void {
-    selectedIds = isSelected(id) ? selectedIds.filter((x) => x !== id) : [...selectedIds, id];
+  function toggleSelect(id: string, checked: boolean): void {
+    selectedIds = checked ? [...new Set([...selectedIds, id])] : selectedIds.filter((x) => x !== id);
+    selectionAnchor = id;
+    selectionBase = [...selectedIds];
+  }
+
+  function extendSelection(event: MouseEvent, id: string): void {
+    if (!canEditContent || !event.shiftKey || event.button !== 0
+      || event.altKey || event.ctrlKey || event.metaKey || movingNote || bulkBusy) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const control = target.closest('a, button, input, select, textarea, [role="button"], [role="menuitem"]');
+    if (control && !control.matches('[role="checkbox"], [data-note-title]')) return;
+    event.preventDefault();
+    // A range gesture belongs to the row, not to the checkbox or the title link underneath it.
+    event.stopPropagation();
+    const to = notes.findIndex((row) => row.id === id);
+    const from = notes.findIndex((row) => row.id === selectionAnchor);
+    if (to < 0) return;
+    if (from < 0) {
+      toggleSelect(id, true);
+      return;
+    }
+    const range = notes.slice(Math.min(from, to), Math.max(from, to) + 1);
+    // Repeated Shift clicks can extend or shrink the current range without losing separately checked rows.
+    const visible = new Set(notes.map((row) => row.id));
+    selectedIds = [...new Set([...selectionBase.filter((item) => visible.has(item)), ...range.map((row) => row.id)])];
+  }
+
+  function clearSelection(): void {
+    selectedIds = [];
+    selectionAnchor = null;
+    selectionBase = [];
   }
 
   function toggleSelectAll(): void {
-    selectedIds = allSelected ? [] : notes.map((n) => n.id);
+    const next = allSelected ? [] : notes.map((n) => n.id);
+    clearSelection();
+    selectedIds = next;
   }
 
   function parseTags(raw: string): string[] {
@@ -726,6 +819,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    removeDragPreview();
     listGeneration++;
     if (debounceTimer) clearTimeout(debounceTimer);
   });
@@ -1036,13 +1130,13 @@
       <!-- The column template lives in two custom properties, one per breakpoint, because the fixed columns' widths are
            user state: below md only content and actions show; from md on, the resizable columns sit between them. -->
       {@const showOrderHandles = orderEditable && notes.length > 1}
-      {@const lead = showOrderHandles ? '1.75rem 1.25rem ' : canEditContent ? '1.25rem ' : ''}
+      {@const lead = showOrderHandles ? '1.75rem 2rem ' : canEditContent ? '2rem ' : ''}
       {@const cols = 'grid-cols-[var(--notes-cols-sm)] md:grid-cols-[var(--notes-cols)]'}
       {#if showOrderHandles}
         <p class="-mt-1 mb-2.5 flex min-h-6 items-center gap-1.5 text-xs text-muted-foreground"
           role="status" data-testid="notes-order-status">
           <GripVertical class="size-3.5 shrink-0" aria-hidden="true" />
-          {movingNote ? $t('notes.order.saving') : $t('notes.order.hint')}
+          {movingNote ? $t('notes.order.saving') : selectedIds.length > 1 ? $t('notes.order.group_hint') : $t('notes.order.hint')}
         </p>
       {/if}
       <div
@@ -1054,13 +1148,17 @@
         <div class="grid {cols} h-9 items-center gap-x-3 border-b border-border bg-surface px-4 text-xs font-medium text-muted-foreground">
           {#if showOrderHandles}<span></span>{/if}
           {#if canEditContent}
-            <Checkbox
-              testId="bulk-select-all"
-              checked={allSelected}
-              indeterminate={selectedIds.length > 0 && !allSelected}
-              onCheckedChange={toggleSelectAll}
-              label={$t('notes.select_all')}
-            />
+            <div class="relative grid h-full place-items-center">
+              <Checkbox
+                class="after:absolute after:inset-0"
+                testId="bulk-select-all"
+                checked={allSelected}
+                indeterminate={selectedIds.length > 0 && !allSelected}
+                disabled={movingNote || bulkBusy}
+                onCheckedChange={toggleSelectAll}
+                label={$t('notes.select_all')}
+              />
+            </div>
           {/if}
           <span>{$t('notes.col_content')}</span>
           {#if showRefColumn}
@@ -1075,10 +1173,11 @@
           <div
             data-testid={`note-card-${note.id}`}
             data-note-id={note.id}
-            data-order-source={draggingNote === note.id ? 'true' : undefined}
+            data-order-source={draggingNotes.includes(note.id) ? 'true' : undefined}
             data-order-target={dropMarker?.id === note.id ? dropMarker.placement : undefined}
             role="group"
             animate:flip={{ duration: reducedMotion ? 0 : 180 }}
+            onclickcapture={(event) => extendSelection(event, note.id)}
             ondragover={(event) => dragOver(event, note.id)}
             ondragleave={(event) => dragLeave(event, note.id)}
             ondrop={(event) => dropNote(event, note.id)}
@@ -1108,20 +1207,24 @@
               {/if}
             {/if}
             {#if canEditContent}
-              <Checkbox
-                class={listClasses.rowAction}
-                testId="select-note-{note.id}"
-                checked={isSelected(note.id)}
-                onCheckedChange={() => toggleSelect(note.id)}
-                label={$t('notes.select_one')}
-              />
+              <div class="relative z-10 grid h-full min-h-9 place-items-center" data-testid="select-note-cell">
+                <Checkbox
+                  class="after:absolute after:inset-0"
+                  testId="select-note-{note.id}"
+                  checked={isSelected(note.id)}
+                  disabled={movingNote || bulkBusy}
+                  onCheckedChange={(checked) => toggleSelect(note.id, checked)}
+                  label={$t('notes.select_one')}
+                />
+              </div>
             {/if}
             <div class="min-w-0" data-testid={`note-fields-${note.id}`}>
               <div class="flex min-w-0 items-center gap-2">
                 {#if canEditContent}
                   <a
                     href={editHref(note.id)}
-                    class="{listClasses.rowLink} text-sm {note.suspended ? 'text-muted-foreground' : ''}"
+                    data-note-title
+                    class="min-w-0 truncate rounded-sm text-sm font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring {note.suspended ? 'text-muted-foreground' : ''}"
                   >{summary.primary || '—'}</a>
                 {:else}
                   <span class="min-w-0 truncate text-sm font-medium text-foreground">{summary.primary || '—'}</span>
@@ -1228,7 +1331,7 @@
     <!-- Bulk operations: only roles that can change content ever have a selection (readers have no checkboxes). -->
     <SelectionBar
       count={selectedIds.length}
-      onClear={() => (selectedIds = [])}
+      onClear={clearSelection}
       testId="notes-bulk-toolbar"
     >
       <button type="button" class={selectionBarButton} disabled={bulkBusy || movingNote} onclick={() => { bulkError = ''; bulkTagsOpen = true; }} data-testid="bulk-tags-open">

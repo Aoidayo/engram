@@ -25,9 +25,14 @@ type notePosition struct {
 	CustomPosition *int64
 }
 
-// MoveInDeck moves a visible note before or after another visible note in the same deck.
-// The deck lock orders concurrent moves before either request reads the old order.
+// MoveInDeck moves one visible note relative to another visible note in its deck.
 func (s *NoteStore) MoveInDeck(ctx context.Context, deckID uint64, noteID, targetID string, after bool) error {
+	return s.MoveGroupInDeck(ctx, deckID, []string{noteID}, targetID, after)
+}
+
+// MoveGroupInDeck moves the selected notes as one block, in their current deck order.
+// The deck lock serializes concurrent moves before either request reads the old order.
+func (s *NoteStore) MoveGroupInDeck(ctx context.Context, deckID uint64, noteIDs []string, targetID string, after bool) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		locked, err := lockDeckForWrite(tx, deckID)
 		if err != nil {
@@ -42,23 +47,31 @@ func (s *NoteStore) MoveInDeck(ctx context.Context, deckID uint64, noteID, targe
 			Where("notes.deck_id = ?", deckID).Order(noteCustomOrder).Find(&positions).Error; err != nil {
 			return fmt.Errorf("read deck order: %w", err)
 		}
-		from := slices.IndexFunc(positions, func(p notePosition) bool { return p.PublicID == noteID })
-		if from < 0 {
-			return gorm.ErrRecordNotFound
+		selected := make(map[string]bool, len(noteIDs))
+		for _, id := range noteIDs {
+			selected[id] = true
 		}
-		moving := positions[from]
-		positions = slices.Delete(positions, from, from+1)
-		to := slices.IndexFunc(positions, func(p notePosition) bool { return p.PublicID == targetID })
-		if to < 0 {
+		moving := make([]notePosition, 0, len(selected))
+		remaining := make([]notePosition, 0, len(positions))
+		for _, position := range positions {
+			if selected[position.PublicID] {
+				moving = append(moving, position)
+			} else {
+				remaining = append(remaining, position)
+			}
+		}
+		to := slices.IndexFunc(remaining, func(p notePosition) bool { return p.PublicID == targetID })
+		if len(moving) == 0 || len(moving) != len(selected) || to < 0 {
 			return gorm.ErrRecordNotFound
 		}
 		if after {
 			to++
 		}
-		if to == from {
+		reordered := slices.Insert(remaining, to, moving...)
+		if slices.EqualFunc(positions, reordered, func(a, b notePosition) bool { return a.ID == b.ID }) {
 			return nil
 		}
-		return writeNotePositions(tx, deckID, slices.Insert(positions, to, moving))
+		return writeNotePositions(tx, deckID, reordered)
 	})
 }
 

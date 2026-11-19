@@ -774,11 +774,15 @@ export class ApiClient {
     return this.getDeckNotes(deckId, params);
   }
 
-  /** Move a note relative to another note in this deck's shared browse order. */
-  async moveDeckNote(deckId: string, noteId: string, targetId: string, placement: 'before' | 'after'): Promise<void> {
+  /** Move one or more notes relative to another note in this deck's shared browse order. */
+  async moveDeckNotes(deckId: string, noteIds: string[], targetId: string, placement: 'before' | 'after'): Promise<void> {
     return this.request<void>(`/api/v1/decks/${encodeURIComponent(deckId)}/notes/reorder`, {
       method: 'POST',
-      body: JSON.stringify({ note_id: noteId, target_id: targetId, placement }),
+      body: JSON.stringify({
+        ...(noteIds.length === 1 ? { note_id: noteIds[0] } : { note_ids: noteIds }),
+        target_id: targetId,
+        placement,
+      }),
     });
   }
 

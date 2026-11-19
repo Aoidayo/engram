@@ -46,9 +46,10 @@ func (a *API) listNotes(c *gin.Context) {
 }
 
 type moveNoteRequest struct {
-	NoteID    string `json:"note_id"`
-	TargetID  string `json:"target_id"`
-	Placement string `json:"placement"`
+	NoteID    string   `json:"note_id"`
+	NoteIDs   []string `json:"note_ids"`
+	TargetID  string   `json:"target_id"`
+	Placement string   `json:"placement"`
 }
 
 func (a *API) moveNote(c *gin.Context) {
@@ -68,7 +69,13 @@ func (a *API) moveNote(c *gin.Context) {
 		abortError(c, http.StatusBadRequest, CodeInvalidRequest, "")
 		return
 	}
-	if err := a.MoveNote(ctx, u.ID, deck.ID, req.NoteID, req.TargetID, req.Placement); err != nil {
+	if req.NoteIDs == nil {
+		req.NoteIDs = []string{req.NoteID}
+	} else if req.NoteID != "" {
+		abortError(c, http.StatusBadRequest, CodeInvalidRequest, "")
+		return
+	}
+	if err := a.MoveNotes(ctx, u.ID, deck.ID, req.NoteIDs, req.TargetID, req.Placement); err != nil {
 		writeServiceError(c, err)
 		return
 	}

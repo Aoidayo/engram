@@ -77,4 +77,23 @@ func TestMoveNoteInDeckCustomOrder(t *testing.T) {
 	check("?sort=custom", last.PublicID, first.PublicID, middle.PublicID)
 	added := seedNote(t, env, deck.ID, owner.ID, "Added later")
 	check("?sort=custom", last.PublicID, first.PublicID, middle.PublicID, added.PublicID)
+	moveGroup := func(ids []string, target, placement, key string, want int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"note_ids": ids, "target_id": target, "placement": placement})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, raw := doJSON(t, router, http.MethodPost, path+"/reorder", key, string(body))
+		if status != want {
+			t.Fatalf("group move status = %d, want %d: %s", status, want, raw)
+		}
+	}
+	moveGroup([]string{added.PublicID, last.PublicID}, middle.PublicID, "before", ownerKey, http.StatusNoContent)
+	check("?sort=custom", first.PublicID, last.PublicID, added.PublicID, middle.PublicID)
+	moveGroup([]string{last.PublicID, foreign.PublicID}, first.PublicID, "before", ownerKey, http.StatusNotFound)
+	moveGroup([]string{last.PublicID, last.PublicID}, first.PublicID, "before", ownerKey, http.StatusBadRequest)
+	moveGroup([]string{last.PublicID, first.PublicID}, first.PublicID, "before", ownerKey, http.StatusBadRequest)
+	moveGroup([]string{last.PublicID, added.PublicID}, first.PublicID, "before", readerKey, http.StatusForbidden)
+	check("?sort=custom", first.PublicID, last.PublicID, added.PublicID, middle.PublicID)
+
 }
