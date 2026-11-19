@@ -120,6 +120,18 @@ body {
     color: light-dark(#526071, #a4adba);
   }
 
+  #qa :where(img[data-card-image-size]) {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  #qa :where(img[data-card-image-size="auto"]) {
+    inline-size: auto;
+    max-inline-size: min(100%, 30rem);
+    max-block-size: 28rem;
+    object-fit: contain;
+  }
+
   #qa :where(img, video) {
     display: revert;
   }

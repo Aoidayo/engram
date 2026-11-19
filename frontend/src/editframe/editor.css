@@ -104,3 +104,72 @@ body {
 .is-hidden {
   display: none !important;
 }
+
+/* Ordinary pasted images should not fill a wide editing pane by default. */
+.edit-field img:not([width], [height], [class], [id], [style]) {
+  max-width: min(100%, 30rem);
+  max-height: 28rem;
+  width: auto;
+  height: auto;
+}
+
+.edit-image-resize {
+  --resize-blue: #2563eb;
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--resize-blue);
+  pointer-events: none;
+}
+
+.dark .edit-image-resize {
+  --resize-blue: #60a5fa;
+}
+
+.edit-image-resize > button {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid white;
+  border-radius: 2px;
+  background: var(--resize-blue);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.edit-image-resize > button:focus-visible {
+  outline: 2px solid var(--resize-blue);
+  outline-offset: 2px;
+}
+
+.edit-image-resize > button::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+}
+
+.edit-image-resize > [data-image-resize-corner='nw'] {
+  top: -7px;
+  left: -7px;
+  cursor: nwse-resize;
+}
+
+.edit-image-resize > [data-image-resize-corner='ne'] {
+  top: -7px;
+  right: -7px;
+  cursor: nesw-resize;
+}
+
+.edit-image-resize > [data-image-resize-corner='sw'] {
+  bottom: -7px;
+  left: -7px;
+  cursor: nesw-resize;
+}
+
+.edit-image-resize > [data-image-resize-corner='se'] {
+  bottom: -7px;
+  right: -7px;
+  cursor: nwse-resize;
+}

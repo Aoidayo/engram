@@ -381,3 +381,48 @@ test('Markdown tables scroll within the card and links remain readable on narrow
   await expect.poll(() => roamScroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
   await expect(roam.getByRole('table')).toBeVisible();
 });
+
+test('large Markdown images keep their ratio and accept a custom width', async ({ page }) => {
+  const { deckId } = await basicDeck(page, 'Markdown image sizing');
+  const imageName = await page.evaluate(async (id) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 600;
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+    const session = await (await fetch('/api/v1/auth/session')).json();
+    const form = new FormData();
+    form.append('file', new File([png!], 'wide.png', { type: 'image/png' }));
+    const result = await fetch(`/decks/${id}/media`, { method: 'POST', body: form, headers: { 'X-CSRF-Token': session.csrf_token } });
+    if (result.status !== 201) throw new Error(`Image upload returned ${result.status}`);
+    return (await result.json()).name as string;
+  }, deckId);
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await page.goto(`/decks/${deckId}/notes/new`);
+  await page.getByTestId('note-editor-mode-markdown').click();
+  await page.getByTestId('note-field-front-markdown').fill([
+    `![Default image](${imageName} "Image caption")`,
+    '',
+    `![Custom width](${imageName} "width=240")`,
+  ].join('\n'));
+  await page.getByTestId('note-field-back-markdown').fill('Answer');
+  await page.getByTestId('note-preview-toggle').click();
+  const preview = page.getByTestId('note-preview-panel').frameLocator('iframe[data-side="question"]');
+  const defaultImage = preview.getByRole('img', { name: 'Default image' });
+  await expect(defaultImage).toHaveAttribute('title', 'Image caption');
+  await expect.poll(() => defaultImage.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1200);
+  const size = await defaultImage.boundingBox();
+  expect(size!.width).toBeLessThanOrEqual(480);
+  expect(size!.width / size!.height).toBeCloseTo(2, 1);
+  const custom = preview.getByRole('img', { name: 'Custom width' });
+  await expect(custom).toHaveCSS('width', '240px');
+  await expect(custom).toHaveCSS('height', '120px');
+  await expect(custom).not.toHaveAttribute('title', 'width=240');
+
+  await page.getByTestId('note-submit').click();
+  await expect(page).toHaveURL(new RegExp(`/decks/${deckId}$`));
+  await page.goto(`/roam?deck=${deckId}`);
+  const roam = page.frameLocator('iframe[data-side="question"]:visible').getByRole('img', { name: 'Custom width' });
+  await expect(roam).toHaveCSS('width', '240px');
+  await roam.click();
+  await expect(page.getByTestId('roam-image-viewer')).toBeVisible();
+});

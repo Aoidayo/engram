@@ -1400,6 +1400,7 @@ export const zhCN: LocaleCatalog = {
   'editor.align_justify': '「{field}」两端对齐',
   'editor.indent': '增加「{field}」的缩进',
   'editor.outdent': '减少「{field}」的缩进',
+  'editor.resize_image': '调整图片大小（方向键）',
   'editor.insert_image': '在「{field}」插入媒体',
   'editor.mathjax_inline': '在「{field}」插入行内 MathJax',
   'editor.mathjax_block': '在「{field}」插入块级 MathJax',
@@ -2126,4 +2127,5 @@ export const zhCN: LocaleCatalog = {
   'roam.download.freshness.detected': '有更新 · 检测到修改：{time}',
   'roam.download.freshness.unknown': '暂时无法确认是否最新',
   'card_frame.table_scroll': '可横向滚动的表格',
+  'note_edit.markdown.image_width': '要设置图片宽度（像素），可写成 {example}。',
 };

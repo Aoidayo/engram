@@ -322,6 +322,18 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
       table.before(scroller);
       scroller.appendChild(table);
     }
+    for (const image of nextRoot.querySelectorAll<HTMLImageElement>('img:not([width], [height], [class], [id], [style])')) {
+      if (image.closest('#image-occlusion-container')) continue;
+      const title = image.getAttribute('title')?.trim() ?? '';
+      const width = /^width=([1-9][0-9]{0,3})(?:px)?$/i.exec(title)?.[1];
+      if (width && Number(width) <= 2048) {
+        image.dataset.cardImageSize = 'custom';
+        image.style.inlineSize = `${width}px`;
+        image.removeAttribute('title');
+      } else {
+        image.dataset.cardImageSize = 'auto';
+      }
+    }
     if (previewImages) {
       for (const image of nextRoot.querySelectorAll('img')) {
         if (!cardImageURL(image.currentSrc || image.src, win.location.origin)) continue;

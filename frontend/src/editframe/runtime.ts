@@ -19,6 +19,7 @@ import {
   type AlignValue,
   type EditingContext,
 } from './commands';
+import { createImageResize } from './image-resize';
 
 /**
  * The rich-text editing frame runtime.
@@ -63,6 +64,7 @@ export interface LoadMessage {
    * name, and this document has no session cookie, so a name loads only when it resolves against this base.
    */
   mediaBase: string;
+  imageResizeLabel?: string;
 }
 
 export interface CommandMessage {
@@ -129,7 +131,7 @@ function isString(value: unknown): value is string {
 }
 
 function parseLoad(data: Record<string, unknown>): LoadMessage | null {
-  const { html, plainText, rtl, font, size, description, dark, source, mediaBase } = data;
+  const { html, plainText, rtl, font, size, description, dark, source, mediaBase, imageResizeLabel } = data;
   if (
     !isString(html) ||
     typeof plainText !== 'boolean' ||
@@ -144,7 +146,10 @@ function parseLoad(data: Record<string, unknown>): LoadMessage | null {
   ) {
     return null;
   }
-  return { type: 'load', html, plainText, rtl, font, size, description, dark, source, mediaBase };
+  return {
+    type: 'load', html, plainText, rtl, font, size, description, dark, source, mediaBase,
+    imageResizeLabel: isString(imageResizeLabel) ? imageResizeLabel : undefined,
+  };
 }
 
 function parseCommand(data: Record<string, unknown>): CommandMessage | null {
@@ -244,9 +249,8 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     sourceArea.classList.toggle('is-nowrap', !wrapped);
     plainArea.wrap = wrapped ? 'soft' : 'off';
     sourceArea.wrap = wrapped ? 'soft' : 'off';
+    imageResize.refresh();
   }
-
-  setWrapped(wrapped);
 
   const surface = doc.createElement('div');
   surface.className = 'edit-surface';
@@ -254,6 +258,8 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
   surface.append(placeholder, root, plainArea, sourceArea);
 
   const ctx: EditingContext = { doc, root };
+  const imageResize = createImageResize(root, surface, postChange);
+  setWrapped(wrapped);
 
   let ready = false;
   let mode: EditMode = 'rich';
@@ -324,6 +330,7 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     html = value();
     syncPlaceholder();
     syncHeight();
+    imageResize.refresh();
     post({ type: 'change', html });
   }
 
@@ -365,6 +372,7 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
 
   function setMode(next: EditMode): void {
     if (next === mode) return;
+    imageResize.select(null);
     // `html` is already the authoritative value: every edit and command updates it, and a load
     // stores the input verbatim. Re-reading the DOM here would reserialise (and normalise) markup
     // that the source view must show unchanged.
@@ -387,6 +395,8 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
   }
 
   function load(message: LoadMessage): void {
+    imageResize.select(null);
+    if (message.imageResizeLabel) imageResize.setLabel(message.imageResizeLabel);
     html = message.html;
     plainText = message.plainText;
     applyPresentation(message);
@@ -403,10 +413,19 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     syncHeight();
   }
 
+  /** A pasted or freshly uploaded image is ready to resize without another click. */
+  function insertAndSelectImage(markup: string): void {
+    const previous = /<img\b/i.test(markup) ? new Set(root.querySelectorAll('img')) : null;
+    insertHtml(ctx, markup, savedRange);
+    if (!previous) return;
+    const inserted = Array.from(root.querySelectorAll('img')).find((node) => !previous.has(node));
+    if (inserted) imageResize.select(inserted);
+  }
+
   /** Inserts the markup for one uploaded file; images render now, sounds use Anki's tag. */
   function insertMedia(url: string, name: string, mime: string): void {
     if (mime.startsWith('image/')) {
-      insertHtml(ctx, `<img src="${escapeAttribute(url || name)}">`, savedRange);
+      insertAndSelectImage(`<img src="${escapeAttribute(url || name)}">`);
       return;
     }
     if (mime.startsWith('audio/') || mime.startsWith('video/')) {
@@ -560,7 +579,7 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     const text = data?.getData('text/plain') ?? '';
     const keepFormatting = !shiftPressed;
     const source = pastedHtml !== '' ? pastedHtml : plainTextToHtml(text);
-    insertHtml(ctx, pasteHtml(ctx, source, keepFormatting), savedRange);
+    insertAndSelectImage(pasteHtml(ctx, source, keepFormatting));
     postChange();
   }
 
@@ -579,7 +598,7 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     const pastedHtml = data?.getData('text/html') ?? '';
     const keepFormatting = !event.shiftKey;
     const source = pastedHtml !== '' ? pastedHtml : plainTextToHtml(text);
-    insertHtml(ctx, pasteHtml(ctx, source, keepFormatting), savedRange);
+    insertAndSelectImage(pasteHtml(ctx, source, keepFormatting));
     postChange();
   }
 
@@ -693,7 +712,10 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
 
   const ResizeObserverCtor = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
   if (typeof ResizeObserverCtor === 'function') {
-    observer = new ResizeObserverCtor(() => syncHeight());
+    observer = new ResizeObserverCtor(() => {
+      syncHeight();
+      imageResize.refresh();
+    });
     observer.observe(root);
   }
 
@@ -718,6 +740,7 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
       win.removeEventListener('keydown', trackShift);
       win.removeEventListener('keyup', trackShift);
       win.removeEventListener('message', onMessage);
+      imageResize.destroy();
       observer?.disconnect();
       observer = null;
     },

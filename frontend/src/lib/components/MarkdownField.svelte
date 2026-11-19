@@ -139,6 +139,12 @@
   class="field-input mt-1.5 block w-full font-mono text-sm"
 ></textarea>
 
+{#if value.includes('![')}
+  <p class="mt-1 text-xs text-muted-foreground">
+    {$t('note_edit.markdown.image_width', { example: '![alt](image.png "width=320")' })}
+  </p>
+{/if}
+
 {#if uploads > 0}
   <p role="status" class="mt-1 text-xs text-muted-foreground">{$t('media.upload.uploading')}</p>
 {/if}

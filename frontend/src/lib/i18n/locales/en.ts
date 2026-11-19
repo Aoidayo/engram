@@ -1401,6 +1401,7 @@ export const en: LocaleCatalog = {
   'editor.align_justify': 'Justify in “{field}”',
   'editor.indent': 'Increase indent in “{field}”',
   'editor.outdent': 'Decrease indent in “{field}”',
+  'editor.resize_image': 'Resize image (arrow keys)',
   'editor.insert_image': 'Insert media into “{field}”',
   'editor.mathjax_inline': 'Insert inline MathJax into “{field}”',
   'editor.mathjax_block': 'Insert block MathJax into “{field}”',
@@ -2127,4 +2128,5 @@ export const en: LocaleCatalog = {
   'roam.download.freshness.detected': 'Update available · Detected {time}',
   'roam.download.freshness.unknown': 'Could not check for updates',
   'card_frame.table_scroll': 'Scrollable table',
+  'note_edit.markdown.image_width': 'To set the image width in pixels, use {example}.',
 };

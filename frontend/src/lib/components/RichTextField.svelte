@@ -221,6 +221,7 @@
       dark: document.documentElement.classList.contains('dark'),
       source: sourceOpen,
       mediaBase,
+      imageResizeLabel: $t('editor.resize_image'),
     });
     loadedSignature = signature(html);
     loadedMediaBase = mediaBase;
