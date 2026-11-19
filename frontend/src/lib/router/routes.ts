@@ -2,6 +2,7 @@ import type { RouteDefinition } from './types';
 import HomeView from '../views/HomeView.svelte';
 import DecksView from '../views/DecksView.svelte';
 import DeckDetailView from '../views/DeckDetailView.svelte';
+import DeckQaView from '../views/DeckQaView.svelte';
 import DeckPreviewView from '../views/DeckPreviewView.svelte';
 import StatsView from '../views/StatsView.svelte';
 import MediaView from '../views/MediaView.svelte';
@@ -97,6 +98,11 @@ export const routes: RouteDefinition[] = [
     path: '/decks/:id/preview',
     name: 'deck-preview',
     component: DeckPreviewView as unknown as RouteDefinition['component'],
+  },
+  {
+    path: '/decks/:id/qa',
+    name: 'deck-qa',
+    component: DeckQaView as unknown as RouteDefinition['component'],
   },
   {
     path: '/decks/:id',

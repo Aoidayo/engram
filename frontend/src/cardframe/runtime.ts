@@ -1,6 +1,6 @@
 import { cardImageURL } from '../lib/card-image';
 import { formatMessage, getLocale, isSupportedLocale, setLocale } from '../lib/i18n';
-import { enhanceShortcodes, playShortcodeSequence } from '../lib/shortcodes';
+import { enhanceShortcodes, playShortcodeSequence, stopShortcodePlayback } from '../lib/shortcodes';
 import { roamShortcut, roamShortcutForEvent } from '../lib/roam-shortcuts';
 import { highlightCodeBlocks } from './code';
 import { installImageOcclusion } from './image-occlusion';
@@ -61,6 +61,7 @@ export interface ShowMessage {
   focus: boolean;
   roamShortcuts: boolean;
   previewImages?: boolean;
+  answerOnly?: boolean;
 }
 
 export interface FrameRuntime {
@@ -108,7 +109,7 @@ function parseShow(data: Record<string, unknown>): ShowMessage | null {
   const avTags = Array.isArray(data.avTags) ? data.avTags.filter(isAVTag) : [];
   const seq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : 0;
   const focus = typeof data.focus === 'boolean' ? data.focus : true;
-  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus, roamShortcuts: data.roamShortcuts === true, previewImages: data.previewImages === true };
+  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus, roamShortcuts: data.roamShortcuts === true, previewImages: data.previewImages === true, answerOnly: data.answerOnly === true };
 }
 
 function containsMath(html: string): boolean {
@@ -295,6 +296,14 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     const nextRoot = contentRoot();
     if (!nextRoot) return;
     nextRoot.innerHTML = message.html;
+    if (message.side === 'answer' && message.answerOnly) {
+      const divider = nextRoot.querySelector(':scope > hr#answer');
+      // The standard divider identifies the echoed question without guessing how a custom template is shaped.
+      if (divider) {
+        while (nextRoot.firstChild && nextRoot.firstChild !== divider) nextRoot.firstChild.remove();
+        divider.remove();
+      }
+    }
 
     await runScripts(nextRoot);
 
@@ -423,6 +432,10 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
       }
       case 'theme':
         if (typeof data.dark === 'boolean') applyTheme(data.dark);
+        return;
+      case 'stopPlayback':
+        stopShortcodePlayback();
+        for (const media of contentRoot()?.querySelectorAll<HTMLMediaElement>('audio, video') ?? []) media.pause();
         return;
       case 'replay':
         // Replay restarts the face's tags in their own order.

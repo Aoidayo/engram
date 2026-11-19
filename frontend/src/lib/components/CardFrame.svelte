@@ -53,7 +53,7 @@
     /** The card's zero-based template ordinal; the frame writes `card` + ordinal + 1 on its body, as Anki does. */
     ordinal?: number;
     /** Receives every key press the frame reports; the view maps it onto its own shortcuts. */
-    onkey?: (message: CardFrameKey) => void;
+    onkey?: (message: CardFrameKey, frame: HTMLIFrameElement) => void;
     /** Enables image preview requests from the card face. */
     onimage?: (image: CardImage) => void;
     /** Capture unmodified roam shortcuts on the card surface without scrolling the frame. */
@@ -67,6 +67,10 @@
      * author is working in the parent page and the frame must not take the focus from it.
      */
     focusAnswer?: boolean;
+    /** In article view, omit the repeated front when the answer has a top-level Anki divider. */
+    answerOnly?: boolean;
+    /** Stop media when a pre-rendered face is collapsed. */
+    playbackPaused?: boolean;
     /**
      * Whether the frame has finished showing the current props: true once it reports `shown` for the latest show, false from
      * every new show until then. A caller binds it to cover the face with a loading placeholder while it renders.
@@ -96,6 +100,8 @@
     onanswer,
     title = '',
     focusAnswer = true,
+    answerOnly = false,
+    playbackPaused = false,
     shown = $bindable(false),
     onshown,
   }: Props = $props();
@@ -131,12 +137,21 @@
         ordinal,
         seq: showSeq,
         focus: focusAnswer,
+        ...(answerOnly ? { answerOnly: true } : {}),
         ...(roamShortcuts ? { roamShortcuts } : {}),
         ...(previewImages ? { previewImages: true } : {}),
       },
       '*',
     );
   }
+
+  function stopPlayback(): void {
+    iframe?.contentWindow?.postMessage({ type: 'stopPlayback' }, '*');
+  }
+
+  $effect(() => {
+    if (playbackPaused && ready && iframe) stopPlayback();
+  });
 
   /** Sends the current theme; the frame owns its own `<html>` element, so it cannot inherit the parent's class. */
   function sendTheme(): void {
@@ -148,7 +163,7 @@
   // One show per face: the first after `ready`, and one after every prop change. The effect reads every prop that `show`
   // carries, so a change to any of them resends the face instead of leaving the frame with a stale one.
   $effect(() => {
-    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, roamShortcuts, previewImages, ready, iframe];
+    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, answerOnly, roamShortcuts, previewImages, ready, iframe];
     sendShow();
   });
 
@@ -201,6 +216,7 @@
         // A report for an older show means a newer face is still rendering.
         if (data.seq !== showSeq) return;
         shown = true;
+        if (playbackPaused) stopPlayback();
         const answerTop =
           typeof data.answerTop === 'number' && Number.isFinite(data.answerTop) && data.answerTop >= 0 && data.answerTop <= 100000
             ? data.answerTop
@@ -217,7 +233,7 @@
         return;
       case 'key': {
         const message = parseKey(data);
-        if (message) onkey?.(message);
+        if (message) onkey?.(message, frame);
         return;
       }
       case 'answer': {

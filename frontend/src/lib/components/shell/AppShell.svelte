@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { setContext, type Snippet } from 'svelte';
-  import { ROAM_FOCUS, type SetRoamFocus } from './roam-focus';
+  import { setContext, untrack, type Snippet } from 'svelte';
+  import { READING_FOCUS, type ReadingFocusRoute, type SetReadingFocus } from './reading-focus';
   import { Dialog as BitsDialog } from 'bits-ui';
   import { Menu } from '@lucide/svelte';
   import { t } from '../../i18n';
@@ -53,9 +53,12 @@
   );
 
   let drawerOpen = $state(false);
-  let roamFocus = $state(false);
-  const hideChrome = $derived(routeName === 'roam' && roamFocus);
-  setContext<SetRoamFocus>(ROAM_FOCUS, (enabled) => { roamFocus = enabled; });
+  let focusRoute = $state<ReadingFocusRoute | null>(null);
+  const hideChrome = $derived(routeName === focusRoute);
+  setContext<SetReadingFocus>(READING_FOCUS, (route, enabled) => {
+    if (enabled) focusRoute = route;
+    else if (untrack(() => focusRoute) === route) focusRoute = null;
+  });
 
   // Roaming keeps any cached badges without asking the scheduler for a new queue count.
   const mayRefreshSidebar = () => $authStore.authenticated && routeName !== 'roam' && routeName !== 'roam-today';
@@ -81,7 +84,7 @@
   <div
     class={cn('flex min-h-screen bg-background text-foreground',
       hideChrome ? '[--app-header-h:0px]' : '[--app-header-h:3.5rem] md:[--app-header-h:0px]')}
-    style="--app-sidebar-w: {hideChrome ? '0px' : $sidebarCollapsed ? '4rem' : '15rem'}"
+    style="--app-sidebar-normal-w: {$sidebarCollapsed ? '4rem' : '15rem'}; --app-sidebar-w: {hideChrome ? '0px' : 'var(--app-sidebar-normal-w)'}"
   >
     {#if !hideChrome}
       <aside

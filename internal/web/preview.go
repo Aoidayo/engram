@@ -37,6 +37,7 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 		return
 	}
 	router.GET("/decks/:id/preview", s.deckPreviewPageRoute)
+	router.GET("/decks/:id/qa", s.deckPreviewPageRoute)
 	router.GET("/api/v1/decks/:id/preview/cards", s.deckPreviewCards)
 	router.GET("/api/v1/decks/:id/preview/media", s.deckPreviewMedia)
 	router.GET("/api/v1/decks/:id/preview/status", s.deckPreviewStatus)
@@ -45,7 +46,7 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 	router.GET("/api/v1/decks/:id/preview/card-position", s.deckPreviewCardPosition)
 }
 
-// deckPreviewPageRoute serves GET /decks/:id/preview: the page needs a signed-in session and at
+// deckPreviewPageRoute serves the deck preview and QA pages. Both need a signed-in session and at
 // least the reader role on the deck before the shell is handed out, so an unauthorized user
 // never receives the preview page.
 func (s *Server) deckPreviewPageRoute(c *gin.Context) {

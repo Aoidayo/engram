@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getContext, onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import { ROAM_FOCUS, type SetRoamFocus } from '../components/shell/roam-focus';
+  import { READING_FOCUS, type SetReadingFocus } from '../components/shell/reading-focus';
   import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
@@ -118,10 +118,10 @@
   let answerTimeout: ReturnType<typeof setTimeout> | undefined;
   let skipPreparedAnswer: string | undefined;
   let focusMode = $state(get(routeStore).query.focus === '1');
-  const setShellFocus = getContext<SetRoamFocus | undefined>(ROAM_FOCUS);
+  const setShellFocus = getContext<SetReadingFocus | undefined>(READING_FOCUS);
   $effect(() => {
-    setShellFocus?.(focusMode);
-    return () => setShellFocus?.(false);
+    setShellFocus?.('roam', focusMode);
+    return () => setShellFocus?.('roam', false);
   });
 
   const frameSlots = $derived.by(() => {

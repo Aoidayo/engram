@@ -117,6 +117,23 @@ func TestDeckPreviewCardsRequiresReaderRole(t *testing.T) {
 	}
 }
 
+func TestDeckQaPageRequiresReaderRole(t *testing.T) {
+	srv, db, ownerID, cookies, csrf := newNotesServer(t)
+	deck := seedReviewDeck(t, db, ownerID, "QA page")
+	path := "/decks/" + deck.PublicID + "/qa"
+	strangerID, strangerCookies, _ := createUserAndLogin(t, srv, db, "qa-stranger")
+	if rec := previewGet(t, srv, path, nil, false); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Fatalf("anonymous QA GET = %d/location %q, want redirect to login", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := previewGet(t, srv, path, strangerCookies, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("stranger QA GET = %d, want 403", rec.Code)
+	}
+	grantRole(t, srv, deck.ID, strangerID, store.RoleReader, cookies, csrf)
+	if rec := previewGet(t, srv, path, strangerCookies, false); rec.Code != http.StatusOK {
+		t.Fatalf("reader QA GET = %d, want 200 (body %s)", rec.Code, snippet(rec.Body.String()))
+	}
+}
+
 // TestDeckPreviewCardsUnknownDeckAndEmptyDeck covers the two non-rendering outcomes: an unknown
 // deck is 404, and a deck with no cards is a valid empty page with the paging defaults.
 func TestDeckPreviewCardsUnknownDeckAndEmptyDeck(t *testing.T) {

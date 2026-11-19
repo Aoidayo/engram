@@ -817,6 +817,10 @@
         <Eye class="size-4" aria-hidden="true" />
         <span>{$t('deck.preview.open')}</span>
       </Button>
+      <Button variant="outline" size="lg" href={`/decks/${encodeURIComponent(deckId)}/qa`} testId="deck-qa-open">
+        <FileText class="size-4" aria-hidden="true" />
+        <span>{$t('deck.qa.open')}</span>
+      </Button>
       {#if canEditContent}
         <Button variant="outline" size="lg" href={createHref} testId="create-note-link">
           <Plus class="size-4" aria-hidden="true" />
