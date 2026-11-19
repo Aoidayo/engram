@@ -1908,7 +1908,7 @@ export const en: LocaleCatalog = {
   'deck.qa.untagged': 'Untagged',
   'deck.qa.expand_all': 'Expand all',
   'deck.qa.collapse_all': 'Collapse all',
-  'deck.qa.original_question': 'View original question',
+  'deck.qa.original_question': 'Original question',
   'deck.qa.answer': 'Answer',
   'deck.qa.non_text_question': 'Question with non-text content',
   'deck.preview.open': 'Preview cards',
@@ -2183,4 +2183,9 @@ export const en: LocaleCatalog = {
   'note_edit.deck_panel.label': 'Deck cards',
   'note_edit.deck_panel.count': '{count} cards',
   'note_edit.deck_panel.untitled': 'Untitled card',
+  'deck.qa.loading_cards': 'Loading cards…',
+  'deck.qa.render_progress': 'Answers rendered: {current} / {total}',
+  'deck.qa.render_complete': 'All answers rendered ({total} / {total})',
+  'deck.qa.rendering_item': 'Rendering this card…',
+  'deck.qa.render_delayed': 'Rendering is taking longer than expected.',
 };

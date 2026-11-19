@@ -115,7 +115,8 @@ test('the deck QA article follows tag and card order, reveals answers in frames,
   await expect(current).toHaveText('Pages'); // The first visible heading wins before it reaches the top.
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(current).toHaveText(/Untagged|未分类/);
-  await page.setViewportSize({ width: 1240, height: 1450 });
+  await expect(qa.getByTestId('qa-face-loading')).toHaveCount(0);
+  await page.setViewportSize({ width: 1240, height: 1750 });
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(current).toHaveText('Pages'); // At the bottom, do not skip the highest visible heading.
   await page.setViewportSize({ width: 1240, height: 950 });
@@ -214,4 +215,53 @@ test('the deck QA article follows tag and card order, reveals answers in frames,
   await expect.poll(async () => Math.abs((await mobileQuestion.boundingBox())!.y - mobileY)).toBeLessThanOrEqual(1);
 
   expect(writes).toEqual([]);
+});
+
+test('shows render progress and reveals the complete question without another click', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'QA render progress' });
+  expect(deck.status).toBe(201);
+  const path = '/decks/' + (deck.json as { id: string }).id;
+  const endpoint = '/api/v1' + path;
+  const type = await api(page, 'POST', endpoint + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const note_type = (type.json as { id: string }).id;
+  const notes = await api(page, 'POST', endpoint + '/notes', { notes: [
+    { note_type, fields: { front: '<p>Complete <strong>question</strong>?</p><pre><code>SELECT 1;</code></pre>', back: '<p>First answer</p>' } },
+    { note_type, fields: { front: 'Second question?', back: 'Second answer' } },
+  ] });
+  expect(notes.json).toMatchObject({ created: 2 });
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/card-frame/*', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await page.clock.install();
+  await page.goto(path + '/qa', { waitUntil: 'domcontentloaded' });
+  const progress = page.getByTestId('qa-render-progress');
+  const rows = page.getByTestId('qa-item');
+  const row = rows.first();
+  try {
+    await expect(progress).toHaveText(/0\s*\/\s*2/);
+    await expect(rows.locator('iframe[data-side="question"]')).toHaveCount(0);
+    await row.getByRole('button', { name: /Complete question/ }).click();
+    const pending = row.getByTestId('qa-face-loading');
+    await expect(pending).toBeVisible();
+    await page.clock.fastForward(10_000);
+    const retry = pending.getByRole('button', { name: 'Retry' });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    await expect(retry).toHaveCount(0);
+  } finally {
+    release();
+  }
+
+  await expect(progress).toHaveText(/All answers rendered.*2\s*\/\s*2/);
+  await expect(row.getByTestId('qa-face-loading')).toHaveCount(0);
+  const original = row.frameLocator('iframe[data-side="question"]');
+  await expect(original.locator('strong')).toHaveText('question');
+  await expect(original.locator('pre code')).toHaveText('SELECT 1;');
+  await expect(row.frameLocator('iframe[data-side="answer"]').locator('#qa')).toHaveText('First answer');
 });

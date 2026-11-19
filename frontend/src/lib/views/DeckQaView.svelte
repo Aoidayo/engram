@@ -1,6 +1,7 @@
 <script lang="ts">
   import { getContext, tick } from 'svelte';
   import { get } from 'svelte/store';
+  import { SvelteSet } from 'svelte/reactivity';
   import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, Maximize2, Minimize2, PanelRightClose, PanelRightOpen } from '@lucide/svelte';
   import { apiClient, type DeckPreviewCard } from '../api';
   import { authStore } from '../auth';
@@ -44,6 +45,7 @@
   });
   let title = $state('');
   let cards = $state<DeckPreviewCard[]>([]);
+  const readyAnswers = new SvelteSet<string>();
   let savedOrder = $state<string[]>([]);
   let loading = $state(true);
   let failed = $state(false);
@@ -87,6 +89,7 @@
     const request = new AbortController();
     title = '';
     cards = [];
+    readyAnswers.clear();
     activeSection = '';
     bottomSpace = 0;
     anchor = null;
@@ -375,7 +378,8 @@
   {/if}
 
   {#if loading}
-    <Skeleton testId="qa-loading" label={$t('common.loading')} variant="lines" lines={6} />
+    <p class="mb-2 text-xs text-muted-foreground">{$t('deck.qa.loading_cards')}</p>
+    <Skeleton testId="qa-loading" label={$t('deck.qa.loading_cards')} variant="lines" lines={6} />
   {:else if failed}
     <div class="rounded-lg border border-border p-6 text-center" role="alert">
       <p class="mb-3 text-sm text-muted-foreground">{$t('deck.preview.failed')}</p>
@@ -384,6 +388,9 @@
   {:else if sections.length === 0}
     <EmptyState icon={BookOpen} text={$t('deck.preview.empty')} />
   {:else}
+    <p class="mb-3 text-xs tabular-nums text-muted-foreground" data-testid="qa-render-progress">
+      {$t(readyAnswers.size === cards.length ? 'deck.qa.render_complete' : 'deck.qa.render_progress', { current: readyAnswers.size, total: cards.length })}
+    </p>
     <div class="grid items-start gap-6 {tocVisible ? 'lg:grid-cols-[minmax(0,1fr)_14rem] xl:grid-cols-[minmax(0,1fr)_16rem]' : ''}">
       {#if !focusMode || wide}
         {@render tocPanel(false)}
@@ -418,7 +425,7 @@
                 <!-- The collapsed face keeps its full layout width so its sandbox can render and measure before opening. -->
                 <div id={`qa-answer-${id}`} class="ms-6 {!opened ? 'invisible absolute inset-x-0 top-full h-0 overflow-hidden' : ''}"
                   inert={!opened} aria-hidden={!opened}>
-                  <QaAnswer {item} {opened} onkey={onFrameKey} onimage={(image) => (imagePreview = image)} />
+                  <QaAnswer {item} {opened} onanswerready={(id) => readyAnswers.add(id)} onkey={onFrameKey} onimage={(image) => (imagePreview = image)} />
                 </div>
               </div>
             {/each}

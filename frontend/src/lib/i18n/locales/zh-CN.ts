@@ -1907,7 +1907,7 @@ export const zhCN: LocaleCatalog = {
   'deck.qa.untagged': '未分类',
   'deck.qa.expand_all': '展开全部',
   'deck.qa.collapse_all': '折叠全部',
-  'deck.qa.original_question': '查看原题',
+  'deck.qa.original_question': '完整题目',
   'deck.qa.answer': '答案',
   'deck.qa.non_text_question': '含非文本内容的题目',
   'deck.preview.open': '预览卡片',
@@ -2182,4 +2182,9 @@ export const zhCN: LocaleCatalog = {
   'note_edit.deck_panel.label': '卡组卡片',
   'note_edit.deck_panel.count': '{count} 张卡片',
   'note_edit.deck_panel.untitled': '无标题卡片',
+  'deck.qa.loading_cards': '正在加载卡片…',
+  'deck.qa.render_progress': '答案已渲染 {current} / {total}',
+  'deck.qa.render_complete': '答案已全部渲染（{total} / {total}）',
+  'deck.qa.rendering_item': '正在渲染这张卡片…',
+  'deck.qa.render_delayed': '渲染时间较长，可重试。',
 };

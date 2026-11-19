@@ -1,7 +1,7 @@
 import type { DeckPreviewCard } from './api';
 import { htmlToText } from './format';
 
-export type QaItem = { card: DeckPreviewCard; question: string; richQuestion: boolean };
+export type QaItem = { card: DeckPreviewCard; question: string };
 export type QaSection = { id: string; label: string; depth: number; cards: QaItem[] };
 type Branch = { path: string; label: string; cards: QaItem[]; children: Map<string, Branch> };
 
@@ -23,11 +23,7 @@ export function qaSections(cards: readonly DeckPreviewCard[], order: readonly st
   for (const card of cards) {
     const html = card.front.html;
     const question = htmlToText(html).replace(/^Q\s*[:：]\s*/i, '');
-    const item: QaItem = {
-      card,
-      question,
-      richQuestion: !question || /<(img|audio|video|table|pre|code|svg|math)\b|\[sound:|\\[([]/i.test(html),
-    };
+    const item: QaItem = { card, question };
     const parts = mainTag(card.tags ?? []);
     let children = roots;
     let branch: Branch | undefined;
