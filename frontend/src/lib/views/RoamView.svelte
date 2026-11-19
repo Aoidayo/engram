@@ -1297,7 +1297,7 @@
   {:else if deckTags.length === 0}
     <p class="text-sm text-muted-foreground">{$t('deck.tag_review.empty')}</p>
   {:else}
-    <TagTree tags={deckTags} selected={draftTags} max={maxTags} onchange={(next) => (draftTags = next)} />
+    <TagTree {deckId} tags={deckTags} selected={draftTags} max={maxTags} onchange={(next) => (draftTags = next)} />
   {/if}
   {#if draftTags.length >= maxTags}
     <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_roam.limit', { count: maxTags })}</p>

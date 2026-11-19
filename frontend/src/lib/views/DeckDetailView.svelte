@@ -1260,6 +1260,7 @@
     <p class="text-sm text-muted-foreground" data-testid={`${tagTestId}-empty`}>{$t('deck.tag_review.empty')}</p>
   {:else}
     <TagTree
+      {deckId}
       tags={deckTags}
       selected={tagReviewChecked}
       onchange={(next) => (tagReviewChecked = next)}

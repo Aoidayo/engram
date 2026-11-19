@@ -201,3 +201,81 @@ test('nested tags work in the card list, study, roam and note autocomplete', asy
   expect(saved.notes.find((note) => note.fields.front === 'New hierarchy card')?.tags).toEqual([sibling, 'legacy']);
   expect(saved.notes.find((note) => note.fields.front === 'Nested card')?.tags).toEqual([leaf, sibling, 'legacy']);
 });
+
+test('dragging reorders sibling tags only and shares the saved order across pickers in one deck', async ({ page }) => {
+  await signIn(page);
+  const first = 'Topic::Pages::A';
+  const second = 'Topic::Pages::B';
+  const third = 'Topic::Pages::C';
+  const other = 'Topic::Rows::Other';
+
+  async function deckWithTags(name: string) {
+    const deck = await api(page, 'POST', '/api/v1/decks', { name });
+    expect(deck.status).toBe(201);
+    const { id } = deck.json as { id: string };
+    const path = `/decks/${id}`;
+    const type = await api(page, 'POST', `/api/v1${path}/note-types`, { stock_id: 'engram:basic' });
+    expect(type.status).toBe(201);
+    const note = await api(page, 'POST', `/api/v1${path}/notes`, { notes: [{
+      note_type: (type.json as { id: string }).id,
+      fields: { front: name, back: 'Answer' },
+      tags: [first, second, third, other],
+    }] });
+    expect(note.json).toMatchObject({ created: 1 });
+    return { id, path };
+  }
+
+  const main = await deckWithTags('Reordered tags');
+  const isolated = await deckWithTags('Separate tag order');
+  await page.goto(main.path);
+  const list = page.getByTestId('deck-tag-list-dialog');
+
+  async function openBranches(dialog: typeof list) {
+    for (const path of ['Topic', 'Topic::Pages', 'Topic::Rows']) {
+      await dialog.getByRole('button', { name: new RegExp(`^(Expand|展开) ${path}$`) }).click();
+    }
+  }
+
+  const rows = (dialog: typeof list) => dialog.locator('[data-tag-row^="Topic::Pages::"]');
+  const row = (path: string) => list.locator(`[data-tag-row="${path}"]`);
+  const handle = (path: string) => row(path).locator('button[draggable="true"]');
+  async function expectOrder(dialog: typeof list, order: string[]) {
+    await expect.poll(() => rows(dialog).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-tag-row')))).toEqual(order);
+  }
+
+  await page.getByTestId('deck-tag-list-open').click();
+  await openBranches(list);
+  await expectOrder(list, [first, second, third]);
+  await handle(third).dragTo(row(first), { targetPosition: { x: 70, y: 3 } });
+  await expectOrder(list, [third, first, second]);
+  await handle(first).dragTo(row(other), { targetPosition: { x: 70, y: 3 } });
+  await expectOrder(list, [third, first, second]);
+  await expect(row(other)).toBeVisible();
+  await handle(second).press('ArrowUp');
+  await expectOrder(list, [third, second, first]);
+
+  // Dismissing the picker does not discard order; it is separate from filter selection.
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.getByTestId('deck-tag-list-open').click();
+  await openBranches(list);
+  await expectOrder(list, [third, second, first]);
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('deck-study-menu').click();
+  await page.getByTestId('deck-tag-review-open').click();
+  const study = page.getByTestId('deck-tag-review-dialog');
+  await openBranches(study);
+  await expectOrder(study, [third, second, first]);
+
+  await page.goto(`/roam?deck=${main.id}`);
+  await page.getByTestId('roam-tags').click();
+  const roam = page.getByTestId('roam-tags-dialog');
+  await openBranches(roam);
+  await expectOrder(roam, [third, second, first]);
+
+  await page.goto(isolated.path);
+  await page.getByTestId('deck-tag-list-open').click();
+  await openBranches(list);
+  await expectOrder(list, [first, second, third]);
+});
