@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import type { MediaReference } from '../../editframe/runtime';
   import { t } from '../i18n';
+  import { handleTextareaTab } from '../text-indent';
   import { uploadErrorKeyFor } from '../media-upload';
   import { toast } from './ui/toast';
 
@@ -134,6 +135,7 @@
   spellcheck="false"
   value={display(value)}
   aria-busy={uploads > 0}
+  onkeydown={handleTextareaTab}
   onpaste={handlePaste}
   oninput={input}
   class="field-input mt-1.5 block w-full font-mono text-sm"

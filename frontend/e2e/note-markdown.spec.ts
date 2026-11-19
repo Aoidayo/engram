@@ -426,3 +426,18 @@ test('large Markdown images keep their ratio and accept a custom width', async (
   await roam.click();
   await expect(page.getByTestId('roam-image-viewer')).toBeVisible();
 });
+
+test('Markdown Tab and Shift+Tab change selected lines without moving focus', async ({ page }) => {
+  const { deckId } = await basicDeck(page, 'Markdown indentation');
+  await page.goto(`/decks/${deckId}/notes/new`);
+  await page.getByTestId('note-editor-mode-markdown').click();
+  const editor = page.getByTestId('note-field-front-markdown');
+  await editor.fill('one\ntwo');
+  await editor.selectText();
+  await editor.press('Tab');
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue('    one\n    two');
+  await editor.press('Shift+Tab');
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue('one\ntwo');
+});

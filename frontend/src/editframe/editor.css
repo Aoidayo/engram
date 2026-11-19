@@ -173,3 +173,23 @@ body {
   right: -7px;
   cursor: nwse-resize;
 }
+
+.edit-field :where(pre:has(> code)) {
+  direction: ltr;
+  margin-block: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  overflow-x: auto;
+  border: 1px solid #e4e4e7;
+  border-radius: 0.45rem;
+  background: #f4f4f5;
+  font: 0.92em/1.55 ui-monospace, monospace;
+  text-align: start;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 4;
+}
+
+.dark .edit-field :where(pre:has(> code)) {
+  border-color: #3f3f46;
+  background: #27272a;
+}

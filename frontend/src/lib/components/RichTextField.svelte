@@ -13,6 +13,7 @@
    */
   import { appVersion } from '../version';
   import { t } from '../i18n';
+  import { handleTextareaTab } from '../text-indent';
   import { pickerErrorKeyFor, uploadErrorKeyFor } from '../media-upload';
   import type { MediaItem } from '../api';
   import { toast } from './ui/toast';
@@ -30,6 +31,7 @@
     ChevronDown,
     ChevronUp,
     CodeXml,
+    SquareCode,
     Highlighter,
     ImagePlus,
     Images,
@@ -132,7 +134,16 @@
   let ttsSpeed = $state('');
   let ttsVisible = $state(true);
   /** The dialog waiting for the frame's `selection` reply. */
-  let awaitingSelection: 'ruby' | 'tts' | null = null;
+  let awaitingSelection: 'ruby' | 'tts' | 'code' | null = null;
+  let codeOpen = $state(false);
+  let codeText = $state('');
+  let codeLanguage = $state('');
+  const codeLanguages = [
+    ['java', 'Java'], ['go', 'Go'], ['python', 'Python'], ['sql', 'SQL'],
+    ['javascript', 'JavaScript'], ['typescript', 'TypeScript'], ['bash', 'Bash'],
+    ['c', 'C'], ['cpp', 'C++'], ['css', 'CSS'], ['json', 'JSON'],
+    ['kotlin', 'Kotlin'], ['rust', 'Rust'], ['xml', 'HTML / XML'], ['yaml', 'YAML'],
+  ];
   let disposed = false;
 
   // The value the frame last reported. A `value` prop equal to it came from this field, so echoing it
@@ -347,16 +358,22 @@
    * Opens the ruby or speech dialog once the frame has said what is selected, so the text input starts from the
    * selection the insert will replace. Without a ready frame there is no selection to ask about.
    */
-  function openWithSelection(dialog: 'ruby' | 'tts'): void {
+  function openWithSelection(dialog: 'ruby' | 'tts' | 'code'): void {
     if (!ready) {
       showDialog(dialog, '');
       return;
     }
     awaitingSelection = dialog;
-    send({ type: 'selection' });
+    send({ type: 'selection', purpose: dialog });
   }
 
-  function showDialog(dialog: 'ruby' | 'tts', selected: string): void {
+  function showDialog(dialog: 'ruby' | 'tts' | 'code', selected: string, lang = ''): void {
+    if (dialog === 'code') {
+      codeText = selected;
+      codeLanguage = lang;
+      codeOpen = true;
+      return;
+    }
     const text = selected.trim();
     if (dialog === 'ruby') {
       rubyBase = text;
@@ -373,6 +390,12 @@
       ttsLang = '';
     }
     ttsOpen = true;
+  }
+
+  function insertCode(): void {
+    if (!codeText.trim()) return;
+    command('insertCodeBlock', { text: codeText, lang: codeLanguage });
+    codeOpen = false;
   }
 
   function insertRuby(): void {
@@ -479,7 +502,8 @@
       case 'selection': {
         const dialog = awaitingSelection;
         awaitingSelection = null;
-        if (dialog) showDialog(dialog, typeof data.text === 'string' ? data.text : '');
+        if (dialog) showDialog(dialog, typeof data.text === 'string' ? data.text : '',
+          typeof data.lang === 'string' ? data.lang : '');
         return;
       }
       case 'upload': {
@@ -589,7 +613,7 @@
         <Palette class="size-4" aria-hidden="true" />
         <input
           type="color"
-          class="absolute inset-0 cursor-pointer opacity-0"
+          class="absolute inset-0 m-0 size-full cursor-pointer border-0 p-0 opacity-0"
           data-testid="{testId}-text-color"
           aria-label={$t('editor.text_color', { field: label })}
           disabled={sourceOpen}
@@ -603,7 +627,7 @@
         <Highlighter class="size-4" aria-hidden="true" />
         <input
           type="color"
-          class="absolute inset-0 cursor-pointer opacity-0"
+          class="absolute inset-0 m-0 size-full cursor-pointer border-0 p-0 opacity-0"
           data-testid="{testId}-highlight"
           aria-label={$t('editor.highlight', { field: label })}
           value="#fff59d"
@@ -714,6 +738,19 @@
         onclick={() => openWithSelection('tts')}
       >
         <Speech class="size-4" aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        class="{toolbarButton} w-auto gap-1 px-1.5"
+        data-testid="{testId}-insert-code"
+        aria-label={$t('editor.code.open')}
+        title={$t('editor.code.open')}
+        disabled={sourceOpen || !ready}
+        onmousedown={(event) => event.preventDefault()}
+        onclick={() => openWithSelection('code')}
+      >
+        <SquareCode class="size-4 shrink-0" aria-hidden="true" />
+        <span class="whitespace-nowrap text-xs font-medium">{$t('editor.code.open')}</span>
       </button>
       {#each insertActions as action (action.id)}
         <button
@@ -888,6 +925,46 @@
       </Button>
       <Button type="submit" variant="primary" size="sm" testId="{testId}-audio-submit" disabled={!audioCanInsert} loading={audioBusy}>
         {$t('editor.audio.insert')}
+      </Button>
+    </div>
+  </form>
+</Dialog>
+
+<Dialog
+  bind:open={codeOpen}
+  title={$t('editor.code.open')}
+  description={$t('editor.code.hint')}
+  testId="{testId}-code-dialog"
+>
+  <form class="space-y-4" onsubmit={(event) => { event.preventDefault(); insertCode(); }}>
+    <label class="block text-sm font-medium text-foreground">
+      <span>{$t('editor.code.language')}</span>
+      <select class="field-input mt-1.5 block w-full text-sm" bind:value={codeLanguage} data-testid="{testId}-code-language">
+        <option value="">{$t('editor.code.plain')}</option>
+        {#each codeLanguages as [value, name] (value)}<option {value}>{name}</option>{/each}
+        {#if codeLanguage && !codeLanguages.some(([value]) => value === codeLanguage)}
+          <option value={codeLanguage}>{codeLanguage}</option>
+        {/if}
+      </select>
+    </label>
+    <label class="block text-sm font-medium text-foreground">
+      <span>{$t('editor.code.text')}</span>
+      <!-- svelte-ignore a11y_autofocus -->
+      <textarea
+        class="field-input mt-1.5 block w-full resize-y font-mono text-sm"
+        rows="8"
+        wrap="off"
+        spellcheck="false"
+        autofocus
+        bind:value={codeText}
+        onkeydown={handleTextareaTab}
+        data-testid="{testId}-code-text"
+      ></textarea>
+    </label>
+    <div class="flex items-center justify-end gap-2">
+      <Button type="button" variant="ghost" onclick={() => (codeOpen = false)}>{$t('common.cancel')}</Button>
+      <Button type="submit" variant="primary" disabled={!codeText.trim()} testId="{testId}-code-submit">
+        {$t('editor.code.insert')}
       </Button>
     </div>
   </form>

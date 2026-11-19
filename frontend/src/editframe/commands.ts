@@ -1,3 +1,5 @@
+import type { TextEdit } from '../lib/text-indent';
+
 /**
  * DOM edits the rich-text frame performs for one toolbar command or keyboard shortcut.
  *
@@ -239,9 +241,15 @@ function blockFor(ctx: EditingContext, range: Range): HTMLElement {
       return child;
     }
   }
+  const { startContainer, startOffset, endContainer, endOffset } = range;
   const wrapper = ctx.doc.createElement('div');
   while (ctx.root.firstChild) wrapper.appendChild(ctx.root.firstChild);
   ctx.root.appendChild(wrapper);
+  // Moving a node resets live range boundaries in browsers; restore the caret inside the wrapper.
+  const restored = ctx.doc.createRange();
+  restored.setStart(startContainer === ctx.root ? wrapper : startContainer, startOffset);
+  restored.setEnd(endContainer === ctx.root ? wrapper : endContainer, endOffset);
+  selectRange(ctx, restored);
   return wrapper;
 }
 
@@ -256,17 +264,31 @@ export function alignBlock(ctx: EditingContext, value: AlignValue, fallback?: Ra
   block.style.textAlign = value;
 }
 
-/** Moves the block's left margin by one step; the step matches Anki's editor indent. */
+/** Move each selected block by one step without changing the selection. */
 export function indentBlock(ctx: EditingContext, delta: 1 | -1, fallback?: Range | null): void {
-  const block = blockFor(ctx, currentRange(ctx, fallback));
-  const current = Number.parseFloat(block.style.marginLeft) || 0;
-  const next = Math.min(400, Math.max(0, current + delta * 40));
-  if (next === 0) {
-    block.style.removeProperty('margin-left');
-    if (block.getAttribute('style') === '') block.removeAttribute('style');
-    return;
+  const range = currentRange(ctx, fallback);
+  const blocks = new Set<HTMLElement>();
+  if (!range.collapsed) {
+    const walker = ctx.doc.createTreeWalker(ctx.root, 5); // SHOW_ELEMENT | SHOW_TEXT
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType !== 3 && !(node instanceof Element && node.matches('br, img, audio, video, hr, p:empty, div:empty, li:empty'))) continue;
+      if (!range.intersectsNode(node) || (node === range.endContainer && range.endOffset === 0)
+        || (node === range.startContainer && range.startOffset === node.textContent?.length)) continue;
+      const block = closestWithin(node, BLOCK_TAGS, ctx.root);
+      if (block) blocks.add(block);
+    }
   }
-  block.style.marginLeft = `${next}px`;
+  if (!blocks.size) blocks.add(blockFor(ctx, range));
+  for (const block of blocks) {
+    const current = Number.parseFloat(block.style.marginLeft) || 0;
+    const next = Math.min(400, Math.max(0, current + delta * 40));
+    if (next === 0) {
+      block.style.removeProperty('margin-left');
+      if (block.getAttribute('style') === '') block.removeAttribute('style');
+    } else {
+      block.style.marginLeft = `${next}px`;
+    }
+  }
 }
 
 /** Inserts an HTML fragment at the selection, replacing selected content. */
@@ -283,6 +305,89 @@ export function insertHtml(ctx: EditingContext, html: string, fallback?: Range |
   else after.setStart(range.endContainer, range.endOffset);
   after.collapse(true);
   selectRange(ctx, after);
+}
+
+/** A code dialog edits the entire block when the selection stays inside one preformatted block. */
+export function codeBlockAt(ctx: EditingContext, range: Range): HTMLElement | null {
+  const block = closestTag(range.startContainer, 'pre', ctx.root);
+  return block?.contains(range.endContainer) ? block : null;
+}
+
+/** Apply a plain-text operation when both ends of the selection are inside one code element. */
+export function editCodeText(
+  ctx: EditingContext,
+  range: Range,
+  update: (value: string, start: number, end: number) => TextEdit,
+): boolean {
+  const code = codeBlockAt(ctx, range)?.querySelector(':scope > code');
+  if (!code?.contains(range.startContainer) || !code.contains(range.endContainer)) return false;
+  const leading = ctx.doc.createRange();
+  leading.setStart(code, 0);
+  leading.setEnd(range.startContainer, range.startOffset);
+  const start = leading.toString().length;
+  const result = update(code.textContent ?? '', start, start + range.toString().length);
+  const text = ctx.doc.createTextNode(result.value);
+  code.replaceChildren(text);
+  const next = ctx.doc.createRange();
+  next.setStart(text, result.start);
+  next.setEnd(text, result.end);
+  selectRange(ctx, next);
+  return true;
+}
+
+const CODE_FLOW = new Set(['DIV', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'SECTION', 'ARTICLE', 'ASIDE']);
+
+/** Insert a semantic code block, splitting a paragraph or inline wrapper when necessary. */
+export function putCodeBlock(ctx: EditingContext, range: Range, text: string, language: string): void {
+  const existing = codeBlockAt(ctx, range);
+  const pre = existing ?? ctx.doc.createElement('pre');
+  const code = pre.querySelector(':scope > code') ?? ctx.doc.createElement('code');
+  const lang = language.trim().toLowerCase();
+  for (const name of Array.from(code.classList)) {
+    if (name.startsWith('language-')) code.classList.remove(name);
+  }
+  if (/^[a-z0-9][a-z0-9_-]{0,29}$/.test(lang)) code.classList.add(`language-${lang}`);
+  if (code.className === '') code.removeAttribute('class');
+  // The code may contain HTML, quotes or closing tags, all of which must stay literal text.
+  code.textContent = text;
+  pre.replaceChildren(code);
+  if (!existing) {
+    range.deleteContents();
+    let parent = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+    let split: Element | null = null;
+    while (parent && parent !== ctx.root && !CODE_FLOW.has(parent.tagName)) {
+      split = parent;
+      parent = parent.parentElement;
+    }
+    if (split) {
+      const tail = ctx.doc.createRange();
+      tail.selectNodeContents(split);
+      tail.setStart(range.startContainer, range.startOffset);
+      const rest = tail.extractContents();
+      split.after(pre);
+      if (rest.textContent || rest.querySelector('img, audio, video, br')) {
+        const continuation = split.cloneNode(false) as Element;
+        continuation.removeAttribute('id');
+        continuation.append(rest);
+        pre.after(continuation);
+      }
+      if (!split.textContent && !split.querySelector('img, audio, video, br')) split.remove();
+    } else {
+      range.insertNode(pre);
+    }
+  }
+  // Leave normal text outside the code, including when this is the field's last block.
+  const caret = ctx.doc.createRange();
+  if (!pre.nextSibling) {
+    const paragraph = ctx.doc.createElement('div');
+    paragraph.append(ctx.doc.createElement('br'));
+    pre.after(paragraph);
+    caret.setStart(paragraph, 0);
+  } else {
+    caret.setStartAfter(pre);
+  }
+  caret.collapse(true);
+  selectRange(ctx, caret);
 }
 
 /**

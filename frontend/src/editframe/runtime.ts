@@ -3,8 +3,10 @@ import {
   applyStyle,
   clearFormatting,
   clozeNumber,
+  codeBlockAt,
   currentRange,
   endRange,
+  editCodeText,
   escapeAttribute,
   escapeHtml,
   htmlToPlainText,
@@ -12,6 +14,7 @@ import {
   insertHtml,
   pasteHtml,
   plainTextToHtml,
+  putCodeBlock,
   rangeInRoot,
   toggleInline,
   toggleList,
@@ -20,6 +23,7 @@ import {
   type EditingContext,
 } from './commands';
 import { createImageResize } from './image-resize';
+import { handleTextareaTab, indentText, isIndentKey, replaceText } from '../lib/text-indent';
 
 /**
  * The rich-text editing frame runtime.
@@ -516,6 +520,10 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
       case 'insertMedia':
         if (message.media) insertMedia(message.media.url, message.media.name, message.media.mime);
         break;
+      case 'insertCodeBlock':
+        if (!message.text?.trim()) return;
+        putCodeBlock(ctx, range, message.text, message.lang ?? '');
+        break;
       case 'insertRuby':
         if (message.base && message.reading) insertHtml(ctx, rubyMarkup(message.base, message.reading), savedRange);
         break;
@@ -548,11 +556,30 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
   /** Ctrl+Shift+C adds the next cloze number; Ctrl+Alt+Shift+C reuses the highest one. */
   function handleKeydown(event: KeyboardEvent): void {
     shiftPressed = event.shiftKey;
+    if (isRich() && !event.defaultPrevented && isIndentKey(event)) {
+      event.preventDefault();
+      const range = commandRange();
+      if (!editCodeText(ctx, range, (value, start, end) => indentText(value, start, end, event.shiftKey))) {
+        indentBlock(ctx, event.shiftKey ? -1 : 1, range);
+      }
+      rememberRange();
+      postChange();
+      return;
+    }
     if (!isRich() || !(event.ctrlKey || event.metaKey) || !event.shiftKey) return;
     const key = event.key.toLowerCase();
     if (key !== 'c') return;
     event.preventDefault();
     command({ type: 'command', name: event.altKey ? 'clozeSame' : 'cloze' });
+  }
+
+  function handleBeforeInput(event: InputEvent): void {
+    if (!isRich() || !event.cancelable || (event.inputType !== 'insertParagraph' && event.inputType !== 'insertLineBreak')) return;
+    if (editCodeText(ctx, commandRange(), (value, start, end) => replaceText(value, start, end, '\n'))) {
+      event.preventDefault();
+      rememberRange();
+      postChange();
+    }
   }
 
   function handleKeyup(event: KeyboardEvent): void {
@@ -570,13 +597,19 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     event.preventDefault();
     rememberRange();
     const data = event.clipboardData;
+    const pastedText = data?.getData('text/plain') ?? '';
+    if (pastedText && editCodeText(ctx, commandRange(), (value, start, end) => replaceText(value, start, end, pastedText))) {
+      rememberRange();
+      postChange();
+      return;
+    }
     const files = data ? Array.from(data.files ?? []) : [];
     if (files.length > 0) {
       files.forEach(uploadFile);
       return;
     }
     const pastedHtml = data?.getData('text/html') ?? '';
-    const text = data?.getData('text/plain') ?? '';
+    const text = pastedText;
     const keepFormatting = !shiftPressed;
     const source = pastedHtml !== '' ? pastedHtml : plainTextToHtml(text);
     insertAndSelectImage(pasteHtml(ctx, source, keepFormatting));
@@ -640,11 +673,18 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
       case 'wrap':
         if (typeof data.wrapped === 'boolean') setWrapped(data.wrapped);
         return;
-      case 'selection':
-        // The parent asks for the selected text to prefill an insert dialog. The range is the one a command would act
-        // on, so the text it reports is the text the insert replaces.
-        post({ type: 'selection', text: isRich() ? currentRange(ctx, savedRange).toString() : '' });
+      case 'selection': {
+        const range = isRich() ? commandRange() : null;
+        const block = range && data.purpose === 'code' ? codeBlockAt(ctx, range) : null;
+        const code = block?.querySelector(':scope > code');
+        const lang = code && Array.from(code.classList).find((name) => name.startsWith('language-'))?.slice(9);
+        post({
+          type: 'selection',
+          text: block ? (code ?? block).textContent ?? '' : range?.toString() ?? '',
+          ...(data.purpose === 'code' ? { lang: lang ?? '' } : {}),
+        });
         return;
+      }
       case 'theme':
         if (typeof data.dark === 'boolean') applyTheme(data.dark);
         return;
@@ -697,6 +737,7 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
 
   root.addEventListener('input', onInput);
   root.addEventListener('keydown', handleKeydown);
+  root.addEventListener('beforeinput', handleBeforeInput);
   root.addEventListener('paste', handlePaste);
   root.addEventListener('drop', handleDrop);
   root.addEventListener('dragover', (event) => event.preventDefault());
@@ -704,6 +745,8 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
   root.addEventListener('keyup', handleKeyup);
   root.addEventListener('mouseup', rememberRange);
   plainArea.addEventListener('input', onPlainInput);
+  plainArea.addEventListener('keydown', handleTextareaTab);
+  sourceArea.addEventListener('keydown', handleTextareaTab);
   sourceArea.addEventListener('input', onSourceInput);
   doc.addEventListener('selectionchange', onSelectionChange);
   win.addEventListener('keydown', trackShift);
@@ -729,12 +772,15 @@ export function createRuntime(options: EditFrameOptions = {}): EditFrameRuntime 
     destroy() {
       root.removeEventListener('input', onInput);
       root.removeEventListener('keydown', handleKeydown);
+      root.removeEventListener('beforeinput', handleBeforeInput);
       root.removeEventListener('paste', handlePaste);
       root.removeEventListener('drop', handleDrop);
       root.removeEventListener('keyup', rememberRange);
       root.removeEventListener('keyup', handleKeyup);
       root.removeEventListener('mouseup', rememberRange);
       plainArea.removeEventListener('input', onPlainInput);
+      plainArea.removeEventListener('keydown', handleTextareaTab);
+      sourceArea.removeEventListener('keydown', handleTextareaTab);
       sourceArea.removeEventListener('input', onSourceInput);
       doc.removeEventListener('selectionchange', onSelectionChange);
       win.removeEventListener('keydown', trackShift);
