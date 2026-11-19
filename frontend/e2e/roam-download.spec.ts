@@ -103,9 +103,11 @@ test('updating a download keeps the prior snapshot until a new one is ready', as
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   const button = page.getByTestId('roam-download');
   const status = page.getByTestId('roam-download-status');
+  const freshness = page.getByTestId('roam-deck-freshness');
   await expect(question).toHaveText('First');
   await button.click();
   await expect(button).toHaveAccessibleName(/Update download|更新下载/);
+  await expect(freshness).toHaveText(/Up to date|已是最新/);
   await page.getByTestId('roam-next').click();
   await expect(question).toHaveText('Keep');
 
@@ -113,6 +115,8 @@ test('updating a download keeps the prior snapshot until a new one is ready', as
   expect((await api(page, 'DELETE', `/api/v1/notes/${first.id}`)).status).toBe(200);
   expect((await api(page, 'POST', path + '/notes', { notes: ['Added', 'Added again'].map(seed) })).json)
     .toMatchObject({ created: 2 });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(freshness).toHaveText(/Update available · Modified|有更新 · 修改：/);
 
   const fullBatch = (url: URL) => url.pathname === path + '/preview/cards' && url.searchParams.get('per_page') === '100';
   let release: (() => void) | undefined;
@@ -139,6 +143,7 @@ test('updating a download keeps the prior snapshot until a new one is ready', as
 
   await button.click();
   await expect(question).toHaveText('Keep updated');
+  await expect(freshness).toHaveText(/Up to date|已是最新/);
   await expect(page.getByTestId('roam-prev')).toBeDisabled();
   await page.getByTestId('roam-questions').click();
   await expect(page.getByTestId('roam-question-summary')).toHaveText(['Keep updated', 'Last', 'Added', 'Added again']);

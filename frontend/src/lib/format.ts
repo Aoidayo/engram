@@ -12,6 +12,16 @@ export function formatNumber(value: number, locale: string): string {
   return new Intl.NumberFormat(locale).format(value);
 }
 
+/** Relative time for a deck change. */
+export function formatRelativeChange(timestamp: number, now: number, locale: string): string {
+  const seconds = Math.max(0, Math.floor((now - timestamp) / 1000));
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  if (seconds >= 86_400) return format.format(-Math.floor(seconds / 86_400), 'day');
+  if (seconds >= 3600) return format.format(-Math.floor(seconds / 3600), 'hour');
+  if (seconds >= 60) return format.format(-Math.floor(seconds / 60), 'minute');
+  return format.format(-seconds, 'second');
+}
+
 /** A byte count in decimal megabytes, without the translated unit label. */
 export function formatMegabytes(bytes: number, locale: string): string {
   return new Intl.NumberFormat(locale, {

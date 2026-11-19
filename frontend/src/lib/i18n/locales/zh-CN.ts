@@ -2121,4 +2121,8 @@ export const zhCN: LocaleCatalog = {
   'roam.download.error': '未能下载卡片，请重试。',
   'roam.download.update': '更新下载',
   'roam.download.update_error': '更新失败，仍可使用上次下载的卡片。',
+  'roam.download.freshness.latest': '已是最新',
+  'roam.download.freshness.modified': '有更新 · 修改：{time}',
+  'roam.download.freshness.detected': '有更新 · 检测到修改：{time}',
+  'roam.download.freshness.unknown': '暂时无法确认是否最新',
 };

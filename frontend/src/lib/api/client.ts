@@ -1220,6 +1220,12 @@ export class ApiClient {
     );
   }
 
+  async deckPreviewStatus(deckId: string, signal: AbortSignal): Promise<{ revision: string; modified_at: string }> {
+    return this.request<{ revision: string; modified_at: string }>(
+      `/api/v1/decks/${encodeURIComponent(deckId)}/preview/status`, { signal, cache: 'no-store' },
+    );
+  }
+
   async deckPreviewMedia(deckId: string, signal: AbortSignal): Promise<{ media_base: string; files: Array<{ name: string; version: string }> }> {
     return this.request<{ media_base: string; files: Array<{ name: string; version: string }> }>(
       `/api/v1/decks/${encodeURIComponent(deckId)}/preview/media`, { signal },

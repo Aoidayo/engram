@@ -39,6 +39,7 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 	router.GET("/decks/:id/preview", s.deckPreviewPageRoute)
 	router.GET("/api/v1/decks/:id/preview/cards", s.deckPreviewCards)
 	router.GET("/api/v1/decks/:id/preview/media", s.deckPreviewMedia)
+	router.GET("/api/v1/decks/:id/preview/status", s.deckPreviewStatus)
 	router.POST("/api/v1/decks/:id/preview/answer", s.sessions.CSRFMiddleware(), s.deckPreviewAnswer)
 	router.GET("/api/v1/decks/:id/preview/note-step", s.deckPreviewNoteStep)
 	router.GET("/api/v1/decks/:id/preview/card-position", s.deckPreviewCardPosition)
@@ -230,6 +231,22 @@ func estimatePreviewGzipBytes(sample previewCardsResponse) (int64, error) {
 		return 0, err
 	}
 	return int64(compressed.Len()) * sample.Total / int64(len(sample.Cards)), nil
+}
+
+// deckPreviewStatus compares downloaded content without rendering its faces.
+func (s *Server) deckPreviewStatus(c *gin.Context) {
+	deck, _, ok := s.previewDeck(c)
+	if !ok {
+		return
+	}
+	revision, changed, err := s.cards.RoamRevision(c.Request.Context(), deck)
+	if err != nil {
+		s.logger.Error("read roam revision failed", "deck_id", deck.ID, "error", err)
+		writeRenderError(c, http.StatusInternalServerError, api.CodeInternal)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"revision": revision, "modified_at": changed})
 }
 
 // deckPreviewMedia returns only local media names. The client uses one media

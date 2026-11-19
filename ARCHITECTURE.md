@@ -482,6 +482,10 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   first page. It replaces the previous snapshot only after the new card fetch succeeds and
   the media attempts finish. Cancellation preserves the previous snapshot. Leaving the page
   or changing the scope clears it. The download does not provide persistent offline access.
+  The deck status endpoint fingerprints card and note metadata, template versions and local
+  media hashes without rendering faces. Roam compares that fingerprint on focus and every
+  30 seconds while visible. It checks the fingerprint before and after a download so a
+  detected concurrent edit does not replace the previous snapshot.
   The question picker pages through plain-text front summaries in the current session order.
   Selecting a summary or entering a position jumps without touching review state.
   The page never reads the study queue or submits ratings. Space flips the card and the arrow

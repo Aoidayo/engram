@@ -705,3 +705,40 @@ func TestEstimatePreviewGzipBytesScalesCappedSample(t *testing.T) {
 		t.Fatalf("estimated size = %d (%v), want %d", got, err, want)
 	}
 }
+
+func TestDeckPreviewStatusTracksContentAndRequiresDeckAccess(t *testing.T) {
+	srv, db, ownerID, cookies, _ := newNotesServer(t)
+	deck := seedReviewDeck(t, db, ownerID, "Revision deck")
+	target := "/api/v1/decks/" + deck.PublicID + "/preview/status"
+	read := func() string {
+		t.Helper()
+		rec := previewGet(t, srv, target, cookies, false)
+		var body struct {
+			Revision   string    `json:"revision"`
+			ModifiedAt time.Time `json:"modified_at"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); rec.Code != http.StatusOK || err != nil || body.Revision == "" || body.ModifiedAt.IsZero() {
+			t.Fatalf("bad preview status %d: %s (%v)", rec.Code, rec.Body, err)
+		}
+		return body.Revision
+	}
+	empty := read()
+	note := seedBasic(t, db, deck.ID, "Question", "Answer")
+	added := read()
+	if empty == added || added != read() {
+		t.Fatal("expected a stable revision after adding a card")
+	}
+	if err := db.Model(note).UpdateColumn("custom_position", 7).Error; err != nil {
+		t.Fatal(err)
+	}
+	if added == read() {
+		t.Fatal("manual reorder did not change revision")
+	}
+	if rec := previewGet(t, srv, target, nil, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous status = %d", rec.Code)
+	}
+	_, stranger, _ := createUserAndLogin(t, srv, db, "status-stranger")
+	if rec := previewGet(t, srv, target, stranger, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("unrelated user status = %d", rec.Code)
+	}
+}

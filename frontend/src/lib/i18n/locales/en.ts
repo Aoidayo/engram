@@ -2122,4 +2122,8 @@ export const en: LocaleCatalog = {
   'roam.download.error': 'Could not download cards. Try again.',
   'roam.download.update': 'Update download',
   'roam.download.update_error': 'Could not update. The previous download is still available.',
+  'roam.download.freshness.latest': 'Up to date',
+  'roam.download.freshness.modified': 'Update available · Modified {time}',
+  'roam.download.freshness.detected': 'Update available · Detected {time}',
+  'roam.download.freshness.unknown': 'Could not check for updates',
 };

@@ -7,7 +7,7 @@
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
   import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
-  import { formatNumber, htmlToText } from '../format';
+  import { formatNumber, formatRelativeChange, htmlToText } from '../format';
   import { localeStore, t } from '../i18n';
   import { newRoamSeed, readRoamBookmark, seededRoamDraw, shuffledPositions, type RoamBookmark } from '../roam-order';
   import { preloadRoamMedia, roamMediaURL } from '../roam-preload';
@@ -45,6 +45,11 @@
   let downloadedPages = new Map<number, DeckPreviewCardsResponse>();
   let downloadedMedia: DownloadMedia | null = null;
   let frameRevision = $state(0);
+  type DownloadRevision = { revision: string; modified_at: string };
+  let savedRevision: DownloadRevision | null = null;
+  let revisionRequest: AbortController | null = null;
+  let deckFreshness = $state<{ kind: 'latest' | 'unknown' } | { kind: 'modified' | 'detected'; at: number } | null>(null);
+  let freshnessNow = $state(Date.now());
   let downloadRequest: AbortController | null = null;
   let savedDownloadState: 'idle' | 'done' | 'partial' = 'idle';
   let downloadState = $state<'idle' | 'cards' | 'media' | 'done' | 'partial' | 'error' | 'update_error'>('idle');
@@ -329,6 +334,34 @@
     cancelDownload();
     downloadedPages = new Map();
     downloadedMedia = null;
+    savedRevision = null;
+    revisionRequest?.abort();
+    revisionRequest = null;
+    deckFreshness = null;
+  }
+
+  async function checkDownloadedRevision(): Promise<void> {
+    freshnessNow = Date.now();
+    if (!savedRevision || downloading || revisionRequest || document.hidden) return;
+    const previous = savedRevision;
+    const request = new AbortController();
+    revisionRequest = request;
+    try {
+      const current = await apiClient.deckPreviewStatus(deckId, request.signal);
+      if (request.signal.aborted || savedRevision !== previous) return;
+      if (current.revision === previous.revision) {
+        deckFreshness = { kind: 'latest' };
+      } else if (Date.parse(current.modified_at) > Date.parse(previous.modified_at)) {
+        deckFreshness = { kind: 'modified', at: Date.parse(current.modified_at) };
+      } else if (deckFreshness?.kind !== 'detected') {
+        // Reordering and some media changes have no durable modification timestamp.
+        deckFreshness = { kind: 'detected', at: freshnessNow };
+      }
+    } catch {
+      if (!request.signal.aborted && savedRevision === previous) deckFreshness = { kind: 'unknown' };
+    } finally {
+      if (revisionRequest === request) revisionRequest = null;
+    }
   }
 
   function applyDownload(cache: Map<number, DeckPreviewCardsResponse>, offsets: Map<string, number>, count: number, mediaChanged: boolean): void {
@@ -388,6 +421,8 @@
     if (!deckId || total === null || cardLoading) return;
     const request = new AbortController();
     downloadRequest = request;
+    revisionRequest?.abort();
+    revisionRequest = null;
     const { signal } = request;
     const id = deckId;
     const tags = [...selectedTags];
@@ -402,7 +437,10 @@
     downloadState = 'cards';
     try {
       // Reuse the previous token's URLs for unchanged media, but renew well before its expiry.
-      const media = await apiClient.deckPreviewMedia(id, signal).catch(() => null);
+      const [revision, media] = await Promise.all([
+        apiClient.deckPreviewStatus(id, signal),
+        apiClient.deckPreviewMedia(id, signal).catch(() => null),
+      ]);
       if (signal.aborted) return;
       const now = Date.now();
       const reuseBase = Boolean(media?.media_base && previous && now - previous.issuedAt < 60 * 60 * 1000);
@@ -459,6 +497,11 @@
       };
       await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
       if (signal.aborted) return;
+      const confirmed = await apiClient.deckPreviewStatus(id, signal);
+      if (signal.aborted) return;
+      if (confirmed.revision !== revision.revision) throw new Error('Roam deck changed during download');
+      savedRevision = confirmed;
+      deckFreshness = { kind: 'latest' };
       downloadedMedia = base ? { base, issuedAt: reuseBase ? previous!.issuedAt : now, versions } : null;
       const mediaChanged = reuseBase && files.some(({ name, version }) => versions.get(name) === version);
       applyDownload(cache, offsets, count, mediaChanged);
@@ -974,7 +1017,14 @@
 
   onMount(() => {
     void loadDecks();
+    const revisionTimer = window.setInterval(() => void checkDownloadedRevision(), 30_000);
+    window.addEventListener('focus', checkDownloadedRevision);
+    document.addEventListener('visibilitychange', checkDownloadedRevision);
     return () => {
+      window.clearInterval(revisionTimer);
+      window.removeEventListener('focus', checkDownloadedRevision);
+      document.removeEventListener('visibilitychange', checkDownloadedRevision);
+      revisionRequest?.abort();
       disposed = true;
       downloadRequest?.abort();
       requestToken++;
@@ -1073,6 +1123,17 @@
     </PageHeader>
   {/if}
 
+  {#if deckFreshness}
+    <div class="mb-2" role="status" data-testid="roam-deck-freshness">
+      <Badge variant={deckFreshness.kind === 'latest' ? 'success' : deckFreshness.kind === 'unknown' ? 'neutral' : 'warning'}>
+        {#if 'at' in deckFreshness}
+          {$t(`roam.download.freshness.${deckFreshness.kind}`, { time: formatRelativeChange(deckFreshness.at, freshnessNow, $localeStore) })}
+        {:else}
+          {$t(`roam.download.freshness.${deckFreshness.kind}`)}
+        {/if}
+      </Badge>
+    </div>
+  {/if}
   {#if downloadState !== 'idle'}
     <p class="mb-2 text-sm text-muted-foreground" role="status" data-testid="roam-download-status">
       {$t(`roam.download.${downloadState}`, { current: formatNumber(downloadCount, $localeStore), total: formatNumber(downloadTotal, $localeStore) })}
