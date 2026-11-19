@@ -7,6 +7,7 @@
   import { t } from '../i18n';
   import { apiClient, ApiClientError } from '../api';
   import type { MediaItem, Note, NotePreviewCard, NoteType, NoteTypeField } from '../api';
+  import NoteDeckSidebar from '../components/NoteDeckSidebar.svelte';
   import NoteFieldsForm from '../components/NoteFieldsForm.svelte';
   import MarkdownField from '../components/MarkdownField.svelte';
   import ImageOcclusionEditor from '../components/ImageOcclusionEditor.svelte';
@@ -25,7 +26,7 @@
   import { emptyFields, type FieldSpec } from '../card-fields';
   import type { RichFieldOptions } from '../components/RichTextField.svelte';
   import type { MediaReference } from '../../editframe/runtime';
-  import { Check, ChevronLeft, ChevronRight, Eye, Pencil, Plus, RefreshCw, Trash2, X } from '@lucide/svelte';
+  import { Check, ChevronLeft, ChevronRight, Eye, PanelLeft, Pencil, Plus, RefreshCw, Trash2, X } from '@lucide/svelte';
 
   // One implementation covers both create and edit: whether the address carries a noteId decides the mode, and every other part of the UI is identical item by item
   // (note type, fields with their own insertion tools, tags and live preview). A successful create always leaves the editor, leaving no second "create another" path.
@@ -41,7 +42,26 @@
   const returnTo = $derived(
     safeReturnPath($routeStore.query[RETURN_PARAM]) ?? `/decks/${encodeURIComponent(deckId)}`
   );
-  const returnPage = $derived(matchRoute(returnTo).route?.path);
+  const returnMatch = $derived(matchRoute(returnTo));
+  const returnPage = $derived(returnMatch.route?.path);
+  const returnsToDeck = $derived(returnPage === '/decks/:id' && returnMatch.params.id === deckId);
+  const listQuery = $derived(returnsToDeck ? returnMatch.query : {});
+  const deckPanelPage = $derived(Math.max(1, Number.parseInt($routeStore.query.deck_panel_page ?? listQuery.page ?? '', 10) || 1));
+  const deckListHref = $derived(`/decks/${encodeURIComponent(deckId)}`);
+  let deckPanelWide = $state(false);
+  let deckPanelPreference = $state<boolean | null>(null);
+  const deckPanelOpen = $derived(!isCreate && (deckPanelPreference ?? deckPanelWide));
+
+  function toggleDeckPanel(): void {
+    deckPanelPreference = !deckPanelOpen;
+    try { window.sessionStorage.setItem('engram-note-deck-panel', deckPanelPreference ? 'open' : 'closed'); } catch {}
+  }
+
+  function linkDeckCard(id: string, page: number): string {
+    const editor = `${deckListHref}/notes/${encodeURIComponent(id)}/edit`;
+    const initial = Number.parseInt(listQuery.page ?? '', 10) || 1;
+    return withReturn(page === initial ? editor : withParam(editor, 'deck_panel_page', String(page)), returnTo);
+  }
 
   // The shortcut to the note type page opens its create dialog and carries this editor's address, so the
   // note type page can send the author back here. The address drops a type handed back by an earlier
@@ -483,11 +503,11 @@
   }
 
   /**
-   * Follows a note type shortcut. With unsaved changes the click is held and a confirmation opens instead, because the
+   * Follows an editor shortcut. With unsaved changes the click is held and a confirmation opens instead, because the
    * note type page replaces this one and the draft would be lost without a word. A modified click (new tab) is left to
    * the browser: it keeps this page and its draft.
    */
-  function followTypeShortcut(event: MouseEvent, href: string): void {
+  function followEditorLink(event: MouseEvent, href: string): void {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if (baselineDraft === null || draftSignature === baselineDraft) return;
     event.preventDefault();
@@ -798,8 +818,17 @@
   });
 
   onMount(() => {
+    const media = window.matchMedia('(min-width: 1280px)');
+    const updateDeckPanel = () => (deckPanelWide = media.matches);
+    updateDeckPanel();
+    media.addEventListener('change', updateDeckPanel);
+    try {
+      const preference = window.sessionStorage.getItem('engram-note-deck-panel');
+      if (preference === 'open' || preference === 'closed') deckPanelPreference = preference === 'open';
+    } catch {}
     void load();
     return () => {
+      media.removeEventListener('change', updateDeckPanel);
       // Unmount/route change: stop the pending debounce and make every in-flight callback exit before writing state.
       disposed = true;
       clearPreviewTimer();
@@ -813,7 +842,9 @@
 
 <!-- The sticky action bar carries its own vertical padding, so the page's default bottom padding would
      only add an empty band under the buttons when the form is short. -->
-<Page as="section" class="pb-0">
+<Page as="section" class={deckPanelOpen ? 'max-w-[96rem] pb-0' : 'pb-0'}>
+  <div class={deckPanelOpen ? 'xl:grid xl:grid-cols-[13.5rem_minmax(0,1fr)] xl:items-start xl:gap-x-6' : ''}>
+  <div class={deckPanelOpen ? 'min-w-0 xl:col-start-2' : 'min-w-0'}>
   <PageHeader
     title={isCreate ? $t('note_create.title') : $t('note_edit.title')}
     back={{
@@ -823,6 +854,19 @@
     }}
   >
     {#snippet actions()}
+      {#if !isCreate}
+        <Button
+          variant="outline"
+          size="lg"
+          testId="note-deck-sidebar-toggle"
+          ariaExpanded={deckPanelOpen}
+          ariaControls={deckPanelOpen ? 'note-deck-sidebar' : undefined}
+          onclick={toggleDeckPanel}
+        >
+          <PanelLeft class="size-4" aria-hidden="true" />
+          {$t('note_edit.deck_panel.label')}
+        </Button>
+      {/if}
       {#if markdownEditing}
         <label class="inline-flex h-10 cursor-pointer items-center gap-2 px-2 text-sm text-muted-foreground">
           <Checkbox checked={markdownLivePreview} label={$t('note_preview.live')} testId="note-preview-live" onCheckedChange={setMarkdownLivePreview} />
@@ -844,6 +888,22 @@
       </Button>
     {/snippet}
   </PageHeader>
+  </div>
+  {#if deckPanelOpen}
+    <NoteDeckSidebar
+      {deckId}
+      {noteId}
+      {noteTypes}
+      initialPage={deckPanelPage}
+      query={listQuery.q ?? ''}
+      tag={listQuery.tag ?? ''}
+      sort={listQuery.sort === 'created' ? 'created' : 'custom'}
+      returnHref={returnsToDeck ? returnTo : deckListHref}
+      linkFor={linkDeckCard}
+      onfollow={followEditorLink}
+    />
+  {/if}
+  <div class={deckPanelOpen ? 'min-w-0 xl:col-start-2' : 'min-w-0'}>
   {#if loading}
     <Skeleton testId="note-edit-loading" label={$t('note_edit.loading')} lines={6} />
   {:else if !isCreate && loadError && !note}
@@ -883,7 +943,7 @@
                       size="xs"
                       href={editTypeHref}
                       testId="note-edit-edit-type"
-                      onclick={(event) => followTypeShortcut(event, editTypeHref)}
+                      onclick={(event) => followEditorLink(event, editTypeHref)}
                     >
                       <Pencil class="size-3.5" aria-hidden="true" />
                       <span>{$t('note_edit.type.edit')}</span>
@@ -894,7 +954,7 @@
                     size="xs"
                     href={newTypeHref}
                     testId="note-edit-new-type"
-                    onclick={(event) => followTypeShortcut(event, newTypeHref)}
+                    onclick={(event) => followEditorLink(event, newTypeHref)}
                   >
                     <Plus class="size-3.5" aria-hidden="true" />
                     <span>{$t('note_edit.type.create')}</span>
@@ -1309,4 +1369,6 @@
     </Dialog>
 
   {/if}
+  </div>
+  </div>
 </Page>

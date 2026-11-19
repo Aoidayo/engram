@@ -137,3 +137,11 @@ export function htmlToText(html: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/** The first two distinct, non-empty fields in note-type order, for compact note navigation. */
+export function summarizeNoteFields(fields: Record<string, unknown>, order: readonly string[] = []): { primary: string; secondary: string } {
+  const keys = [...order.filter((key) => key in fields), ...Object.keys(fields).filter((key) => !order.includes(key))];
+  const filled = keys.map((key) => htmlToText(fieldText(fields[key]))).filter(Boolean);
+  const primary = filled[0] ?? '';
+  return { primary, secondary: filled.find((value) => value !== primary) ?? '' };
+}

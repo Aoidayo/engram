@@ -2179,4 +2179,7 @@ export const zhCN: LocaleCatalog = {
   'editor.markdown_block.failed': '未能渲染 Markdown。',
   'editor.markdown_block.insert': '插入 Markdown 块',
   'editor.markdown_block.replace': '替换 Markdown 块',
+  'note_edit.deck_panel.label': '卡组卡片',
+  'note_edit.deck_panel.count': '{count} 张卡片',
+  'note_edit.deck_panel.untitled': '无标题卡片',
 };

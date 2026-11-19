@@ -6,7 +6,7 @@
   import { withParam, withReturn } from '../return-to';
   import { moveNotesInList, type NotePlacement } from '../note-order';
   import { localeStore, t } from '../i18n';
-  import { fieldText, formatIsoDay, formatMegabytes, htmlToText } from '../format';
+  import { formatIsoDay, formatMegabytes, summarizeNoteFields } from '../format';
   import { timeZoneStore } from '../auth';
   import { apiClient, ApiClientError } from '../api';
   import type { Deck, DeckQueueCount, DeckTag, Note, BulkNotesResponse } from '../api';
@@ -902,13 +902,7 @@
    * before "front". A note whose type is not loaded falls back to the map's order.
    */
   function noteSummary(note: Note): { primary: string; secondary: string } {
-    const flat = (value: unknown) => htmlToText(fieldText(value));
-    const order = (note.note_type && fieldOrder[note.note_type]) || [];
-    const keys = [...order.filter((key) => key in note.fields), ...Object.keys(note.fields).filter((key) => !order.includes(key))];
-    const filled = keys.map((key) => flat(note.fields[key])).filter((value) => value !== '');
-    const primary = filled[0] ?? '';
-    const secondary = filled.find((value) => value !== primary) ?? '';
-    return { primary, secondary };
+    return summarizeNoteFields(note.fields, fieldOrder[note.note_type ?? '']);
   }
 
   /**

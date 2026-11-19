@@ -2180,4 +2180,7 @@ export const en: LocaleCatalog = {
   'editor.markdown_block.failed': 'Could not render Markdown.',
   'editor.markdown_block.insert': 'Insert Markdown block',
   'editor.markdown_block.replace': 'Replace Markdown block',
+  'note_edit.deck_panel.label': 'Deck cards',
+  'note_edit.deck_panel.count': '{count} cards',
+  'note_edit.deck_panel.untitled': 'Untitled card',
 };
