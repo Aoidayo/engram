@@ -15,6 +15,7 @@
   import DeckSettingsView from './DeckSettingsView.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
   import TagTree from '../components/TagTree.svelte';
+  import TagInput from '../components/TagInput.svelte';
   import Checkbox from '../components/ui/Checkbox.svelte';
   import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
@@ -621,14 +622,20 @@
         if (generation !== listGeneration) return;
       }
 
-      const res = await apiClient.getDeckNotes(deckId, {
+      const params = {
         page: targetPage,
         per_page: perPage,
         q: filters.q || undefined,
         tag: filters.tag || undefined,
         ...(sort === 'custom' ? { sort: 'custom' as const } : {}),
-      });
+      };
+      let res = await apiClient.getDeckNotes(deckId, params);
       if (generation !== listGeneration) return;
+      const lastPage = Math.max(1, Math.ceil(res.total / res.per_page));
+      if (background && res.page > lastPage) {
+        res = await apiClient.getDeckNotes(deckId, { ...params, page: lastPage });
+        if (generation !== listGeneration) return;
+      }
 
       notes = res.notes;
       total = res.total;
@@ -827,9 +834,13 @@
       // The dialog closes only once the request completes: the confirm button spins while in flight, and on failure the error stays in the dialog.
       bulkTagsOpen = false;
       confirmingBulkDelete = false;
-      if (action === 'delete') selectedIds = [];
-      await loadData(1);
-      if (action === 'delete') void loadProgress();
+      if (action === 'delete') {
+        await loadData(1);
+        void loadProgress();
+      } else {
+        // Keep the mounted rows and scroll position while the server returns the updated tag/filter results.
+        await loadData(page, true);
+      }
       if (res.affected > 0) downloadSizeRevision++;
     } catch (err) {
       bulkError = err instanceof ApiClientError && err.isForbidden ? 'error.forbidden' : 'notes.bulk_failed';
@@ -1676,16 +1687,7 @@
   description={$t('notes.selected_count', { count: selectedIds.length })}
   testId="notes-bulk-tags-dialog"
 >
-  <label class="block text-sm font-medium text-foreground">
-    <span class="sr-only">{$t('notes.bulk_tag_placeholder')}</span>
-    <input
-      type="text"
-      data-testid="bulk-tag-input"
-      placeholder={$t('notes.bulk_tag_placeholder')}
-      bind:value={bulkTagInput}
-      class="field-input w-full text-sm"
-    />
-  </label>
+  <TagInput {deckId} bind:value={bulkTagInput} browse disabled={bulkBusy} testId="bulk-tag-input" />
   <p class="mt-1.5 text-xs text-muted-foreground">{$t('notes.bulk_tags_hint')}</p>
   {#if bulkError}
     <p role="alert" data-testid="notes-bulk-error" class="mt-3 text-sm text-destructive-foreground">{$t(bulkError)}</p>

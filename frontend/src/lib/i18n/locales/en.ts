@@ -1143,7 +1143,7 @@ export const en: LocaleCatalog = {
   'notes.copy_failed': 'Could not copy. Select it manually.',
   'notes.external_ref': 'External reference',
   'notes.bulk_tags': 'Edit tags',
-  'notes.bulk_tags_hint': 'Separate tags with commas.',
+  'notes.bulk_tags_hint': 'Choose an existing tag, or type to search or add a new one. Separate multiple tags with commas.',
   'notes.delete_desc': 'This cannot be undone.',
   'notes.bulk_delete_desc': '{count} cards will be deleted. This cannot be undone.',
   'notes.bulk_delete_desc.one': '1 card will be deleted. This cannot be undone.',

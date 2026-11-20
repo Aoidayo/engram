@@ -1142,7 +1142,7 @@ export const zhCN: LocaleCatalog = {
   'notes.copy_failed': '复制失败，请手动选择。',
   'notes.external_ref': '外部引用',
   'notes.bulk_tags': '编辑标签',
-  'notes.bulk_tags_hint': '多个标签用逗号分隔。',
+  'notes.bulk_tags_hint': '可直接选择已有标签，也可输入搜索或新建；多个标签用逗号分隔。',
   'notes.delete_desc': '删除后无法恢复。',
   'notes.bulk_delete_desc': '将删除 {count} 张卡片，删除后无法恢复。',
   'notes.bulk_delete_desc.one': '将删除 {count} 张卡片，删除后无法恢复。',

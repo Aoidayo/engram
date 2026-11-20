@@ -3,7 +3,13 @@
   import { apiClient } from '../api';
   import { t } from '../i18n';
 
-  let { deckId, value = $bindable() }: { deckId: string; value: string } = $props();
+  let {
+    deckId,
+    value = $bindable(),
+    browse = false,
+    disabled = false,
+    testId = 'note-tags-editor',
+  }: { deckId: string; value: string; browse?: boolean; disabled?: boolean; testId?: string } = $props();
   const id = $props.id();
   let input: HTMLInputElement;
   let choices = $state<string[]>([]);
@@ -28,15 +34,15 @@
   const token = $derived(value.slice(start, end).trim().toLowerCase());
 
   const suggestions = $derived.by(() => {
-    if (!token) return [];
+    if (!token && !browse) return [];
     const existing = new Set((value.slice(0, start) + value.slice(end)).split(',').map((tag) => tag.trim().toLowerCase()));
     const matches = choices.filter((tag) => {
       const path = tag.toLowerCase();
-      return path !== token && path.includes(token) && !existing.has(path) && !tag.includes(',');
+      return (browse || path !== token) && path.includes(token) && !existing.has(path) && !tag.includes(',');
     });
     return matches.sort((a, b) => Number(b.toLowerCase().startsWith(token)) - Number(a.toLowerCase().startsWith(token))).slice(0, 8);
   });
-  const open = $derived(focused && !dismissed && suggestions.length > 0);
+  const open = $derived(!disabled && (browse || focused) && !dismissed && suggestions.length > 0);
 
   function updateCaret() {
     const position = input.selectionStart ?? value.length;
@@ -46,12 +52,14 @@
 
   async function choose(tag: string) {
     const prefix = value.slice(0, start) + (start === 0 ? '' : ' ');
-    value = prefix + tag + value.slice(end);
+    const suffix = value.slice(end);
+    const next = prefix + tag + (browse && !suffix ? ', ' : '');
+    value = next + suffix;
     active = -1;
-    dismissed = true;
+    dismissed = !browse || !!suffix;
     await tick();
     input.focus();
-    input.setSelectionRange(prefix.length + tag.length, prefix.length + tag.length);
+    input.setSelectionRange(next.length, next.length);
     updateCaret();
   }
 
@@ -77,7 +85,9 @@
   <label for={`${id}-tags`} class="block text-sm font-medium text-foreground">{$t('note_edit.tags')}</label>
   <input
     id={`${id}-tags`}
-    data-testid="note-tags-editor"
+    data-testid={testId}
+    {disabled}
+    placeholder={browse ? $t('notes.bulk_tag_placeholder') : undefined}
     class="field-input mt-1.5 w-full text-sm"
     bind:this={input}
     bind:value
@@ -98,7 +108,7 @@
   />
   <p id={`${id}-hint`} class="mt-1 text-xs text-muted-foreground">{$t('tags.path_hint')}</p>
   {#if open}
-    <div id={`${id}-suggestions`} role="listbox" aria-label={$t('tags.suggestions')} class="absolute inset-x-0 z-20 mt-1 max-h-52 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+    <div id={`${id}-suggestions`} role="listbox" aria-label={$t('tags.suggestions')} class="mt-1 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground {browse ? 'max-h-36' : 'absolute inset-x-0 z-20 max-h-52 shadow-md'}">
       {#each suggestions as path, index (path)}
         <button
           type="button"
