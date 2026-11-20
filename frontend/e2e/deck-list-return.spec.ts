@@ -54,8 +54,22 @@ test('returns from the note editor to the same scroll position on a filtered dec
   const y = await page.evaluate(() => window.scrollY);
   expect(y).toBeGreaterThan(400);
   await last.getByRole('link', { name: 'Position card 82' }).click();
-  await page.getByTestId('note-edit-back').click();
-  await assertRestored(y);
+  const notesRoute = `**/api/v1${path}/notes?*`;
+  let releaseRefresh!: () => void;
+  const refresh = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  await page.route(notesRoute, async (route) => {
+    await refresh;
+    await route.continue();
+  }, { times: 1 });
+  const refreshing = page.waitForRequest((request) => new URL(request.url()).pathname === `/api/v1${path}/notes`);
+  try {
+    await page.getByTestId('note-edit-back').click();
+    await refreshing;
+    await assertRestored(y);
+    await expect(page.getByTestId('notes-loading')).toHaveCount(0);
+  } finally {
+    releaseRefresh();
+  }
 
   await last.hover();
   await last.getByTestId(/^edit-note-/).click();

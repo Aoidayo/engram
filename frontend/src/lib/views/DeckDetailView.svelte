@@ -7,7 +7,8 @@
   import { moveNotesInList, type NotePlacement } from '../note-order';
   import { localeStore, t } from '../i18n';
   import { formatIsoDay, formatMegabytes, summarizeNoteFields } from '../format';
-  import { timeZoneStore } from '../auth';
+  import { authStore, timeZoneStore } from '../auth';
+  import { recallDeckList, rememberDeckList } from '../deck-list-return';
   import { apiClient, ApiClientError } from '../api';
   import type { Deck, DeckQueueCount, DeckTag, Note, BulkNotesResponse } from '../api';
   import DeckSharingView from './DeckSharingView.svelte';
@@ -252,15 +253,16 @@
 
   // This list's address, filters and page included: mirrored into the address bar, and handed to the card
   // editor as its return path.
-  const listAddress = $derived.by(() => {
+  function deckListAddress(filters: { q: string; tag: string }, currentPage: number): string {
     const params = new URLSearchParams();
-    if (appliedFilters.q) params.set('q', appliedFilters.q);
-    if (appliedFilters.tag) params.set('tag', appliedFilters.tag);
-    if (page > 1) params.set('page', String(page));
+    if (filters.q) params.set('q', filters.q);
+    if (filters.tag) params.set('tag', filters.tag);
+    if (currentPage > 1) params.set('page', String(currentPage));
     if (sort === 'created') params.set('sort', 'created');
     const search = params.toString();
     return `${$routeStore.path}${search ? `?${search}` : ''}`;
-  });
+  }
+  const listAddress = $derived(deckListAddress(appliedFilters, page));
   const createHref = $derived(withReturn(`/decks/${encodeURIComponent(deckId)}/notes/new`, listAddress));
 
   /** The editor link of one card, returning to this list as it is now. */
@@ -271,20 +273,36 @@
   function openEditor(event: MouseEvent, noteId: string): void {
     if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
-    const y = Math.round(window.scrollY);
-    // Keep the position in both the original history entry and the editor's explicit return link.
-    window.history.replaceState({ ...window.history.state, deckScroll: { list: listAddress, y } }, '');
-    navigate(editHref(noteId, y > 0 ? withParam(listAddress, scrollParam, String(y)) : listAddress));
+    navigate(editHref(noteId, rememberListReturn()));
   }
 
-  function restorePoint(): number | null {
+  function rememberListReturn(): string {
+    const y = Math.round(window.scrollY);
+    // The original history entry handles browser Back; the address handles the editor's own return link.
+    window.history.replaceState({ ...window.history.state, deckScroll: { list: listAddress, y } }, '');
+    const user = get(authStore).user;
+    if (user && deck) {
+      rememberDeckList(String(user.id), listAddress, $state.snapshot({ deck, notes, total, fieldOrder, progress }));
+    }
+    return withParam(listAddress, scrollParam, String(y));
+  }
+
+  function restorePoint(address = listAddress): number | null {
     const fromEditor = initialQuery[scrollParam];
     if (fromEditor && /^\d+$/.test(fromEditor) && Number.isSafeInteger(Number(fromEditor))) return Number(fromEditor);
     const stored = window.history.state?.deckScroll;
-    if (stored?.list === listAddress && Number.isSafeInteger(stored.y) && stored.y >= 0) return stored.y;
+    if (stored?.list === address && Number.isSafeInteger(stored.y) && stored.y >= 0) return stored.y;
     return null;
   }
 
+  async function restoreListScroll(generation: number): Promise<void> {
+    if (returnScroll === null) return;
+    await tick();
+    if (generation === listGeneration && returnScroll !== null) {
+      window.scrollTo({ top: returnScroll, behavior: 'instant' });
+      returnScroll = null;
+    }
+  }
   const totalPages = $derived(Math.max(1, Math.ceil(total / perPage)));
   const hasFilter = $derived(Boolean(queryInput.trim() || tagInput.trim()));
   const allSelected = $derived(notes.length > 0 && notes.every((n) => selectedIds.includes(n.id)));
@@ -577,11 +595,11 @@
   /**
    * Load the deck's card data and the deck metadata
    */
-  async function loadData(targetPage = 1): Promise<void> {
+  async function loadData(targetPage = 1, background = false): Promise<void> {
     if (!deckId) return;
     const generation = ++listGeneration;
     resetDrag();
-    loading = true;
+    loading = !background;
     error = null;
     page = targetPage;
     clearSelection();
@@ -617,18 +635,14 @@
       replaceAddress(listAddress);
     } catch (err) {
       if (generation !== listGeneration) return;
-      error = err instanceof Error ? err : new Error(String(err));
+      // A transient refresh failure must not replace the restored list. Do not retain it after access is denied.
+      if (!background || (err instanceof ApiClientError && (err.isUnauthorized || err.isForbidden || err.isNotFound))) {
+        error = err instanceof Error ? err : new Error(String(err));
+      }
     } finally {
       if (generation === listGeneration) {
         loading = false;
-        if (!error && returnScroll !== null) {
-          // The loading skeleton is shorter than the card list. Scroll only after the rows exist.
-          await tick();
-          if (generation === listGeneration && returnScroll !== null) {
-            window.scrollTo({ top: returnScroll, behavior: 'instant' });
-            returnScroll = null;
-          }
-        }
+        if (!error) await restoreListScroll(generation);
       }
     }
   }
@@ -921,7 +935,28 @@
 
   onMount(() => {
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (initialLoading) loadData(initialPage);
+    if (initialLoading) {
+      const filters = { q: queryInput.trim(), tag: tagInput.trim() };
+      const address = deckListAddress(filters, initialPage);
+      const y = restorePoint(address);
+      const user = get(authStore).user;
+      const cached = user && y !== null ? recallDeckList(String(user.id), address) : null;
+      if (cached) {
+        ({ deck, notes, total, fieldOrder, progress } = cached);
+        page = initialPage;
+        appliedFilters = filters;
+        loading = false;
+        returnScroll = y;
+        returnScrollRead = true;
+        replaceAddress(listAddress);
+        const generation = listGeneration;
+        void restoreListScroll(generation).then(() => {
+          if (!destroyed && generation === listGeneration) void loadData(initialPage, true);
+        });
+      } else {
+        void loadData(initialPage);
+      }
+    }
     void loadProgress();
     void loadFieldOrder();
     columnWidths = readColumnWidths();
