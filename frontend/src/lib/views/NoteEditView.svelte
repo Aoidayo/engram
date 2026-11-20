@@ -52,19 +52,16 @@
   const listQuery = $derived(returnsToDeck ? returnMatch.query : {});
   const deckPanelPage = $derived(Math.max(1, Number.parseInt($routeStore.query.deck_panel_page ?? listQuery.page ?? '', 10) || 1));
   const deckListHref = $derived(`/decks/${encodeURIComponent(deckId)}`);
-  let deckPanelWide = $state(false);
-  let deckPanelPreference = $state<boolean | null>(null);
-  const deckPanelOpen = $derived(!isCreate && (deckPanelPreference ?? deckPanelWide));
+  // A link from the sidebar carries its page, so switching cards keeps the sidebar the user already opened.
+  let deckPanelOpen = $state(untrack(() => !isCreate && $routeStore.query.deck_panel_page !== undefined));
 
   function toggleDeckPanel(): void {
-    deckPanelPreference = !deckPanelOpen;
-    try { window.sessionStorage.setItem('engram-note-deck-panel', deckPanelPreference ? 'open' : 'closed'); } catch {}
+    deckPanelOpen = !deckPanelOpen;
   }
 
   function linkDeckCard(id: string, page: number): string {
     const editor = `${deckListHref}/notes/${encodeURIComponent(id)}/edit`;
-    const initial = Number.parseInt(listQuery.page ?? '', 10) || 1;
-    return withReturn(page === initial ? editor : withParam(editor, 'deck_panel_page', String(page)), returnTo);
+    return withReturn(withParam(editor, 'deck_panel_page', String(page)), returnTo);
   }
 
   // The shortcut to the note type page opens its create dialog and carries this editor's address, so the
@@ -825,17 +822,8 @@
   });
 
   onMount(() => {
-    const media = window.matchMedia('(min-width: 1280px)');
-    const updateDeckPanel = () => (deckPanelWide = media.matches);
-    updateDeckPanel();
-    media.addEventListener('change', updateDeckPanel);
-    try {
-      const preference = window.sessionStorage.getItem('engram-note-deck-panel');
-      if (preference === 'open' || preference === 'closed') deckPanelPreference = preference === 'open';
-    } catch {}
     void load();
     return () => {
-      media.removeEventListener('change', updateDeckPanel);
       // Unmount/route change: stop the pending debounce and make every in-flight callback exit before writing state.
       disposed = true;
       clearPreviewTimer();

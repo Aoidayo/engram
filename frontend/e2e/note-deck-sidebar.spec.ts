@@ -23,10 +23,21 @@ test('browses the parent deck alongside the editor without losing unsaved change
   expect(made.json).toMatchObject({ created: 52 });
 
   await page.goto(`${path}?q=Sidebar&tag=selected&page=2`);
-  await page.getByRole('link', { name: 'Sidebar note 51', exact: true }).click();
+  const firstCard = page.getByRole('link', { name: 'Sidebar note 51', exact: true });
+  await expect(firstCard).toBeVisible();
+  let listRequests = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === `/api/v1${path}/notes`) listRequests++;
+  });
+  await firstCard.click();
   const sidebar = page.getByTestId('note-deck-sidebar');
   const toggle = page.getByTestId('note-deck-sidebar-toggle');
   const editor = page.getByTestId('note-editor-form');
+  await expect(editor).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(sidebar).toHaveCount(0);
+  expect(listRequests).toBe(0);
+  await toggle.click();
   await expect(sidebar.getByRole('link', { name: 'Editor sidebar deck' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Sidebar note 51' })).toHaveAttribute('aria-current', 'page');
   await expect(sidebar.getByRole('link', { name: 'Sidebar note 52' })).toBeVisible();
@@ -58,7 +69,6 @@ test('browses the parent deck alongside the editor without losing unsaved change
   expect(returned.searchParams.get('page')).toBe('2');
   expect(returned.searchParams.get('tag')).toBe('selected');
 
-  await page.evaluate(() => window.sessionStorage.removeItem('engram-note-deck-panel'));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('link', { name: 'Sidebar note 51', exact: true }).click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
