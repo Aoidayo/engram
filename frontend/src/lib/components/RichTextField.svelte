@@ -508,7 +508,13 @@
       return;
     }
     try {
-      const media = await upload(file);
+      // Read native clipboard files before handing them to fetch. Chromium can fail to stream a Finder file
+      // sent across the sandbox boundary even though the bytes can be read and copied into a regular File.
+      const payload = file.type.startsWith('image/')
+        ? new File([await file.arrayBuffer()], file.name, { type: file.type, lastModified: file.lastModified })
+        : file;
+      if (disposed) return;
+      const media = await upload(payload);
       if (disposed) return;
       send({ type: 'uploaded', id, ...media });
     } catch (err) {

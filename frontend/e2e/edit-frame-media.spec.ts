@@ -161,3 +161,29 @@ test('pasting an image selects four resize handles and saves its new width on th
   await expect(cardImage).toHaveCSS('width', `${width + 8}px`);
   await expect(cardImage).toHaveCSS('height', `${(width + 8) / 2}px`);
 });
+
+test('pastes an image file through the sandbox without changing its bytes', async ({ page }) => {
+  await signIn(page);
+  const { deckId } = await seedDeck(page, 'Clipboard file image');
+  await page.goto(`/decks/${deckId}/notes/new`);
+  const frame = await firstEditFrame(page);
+  const editor = frame.locator('#editor');
+  await editor.focus();
+
+  const uploaded = page.waitForResponse((res) =>
+    res.url().endsWith(`/decks/${deckId}/media`) && res.request().method() === 'POST');
+  await editor.evaluate((element, png) => {
+    const transfer = new DataTransfer();
+    const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    transfer.items.add(new File([bytes], '测试图片.png', { type: 'image/png' }));
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, PNG_BASE64);
+  const response = await uploaded;
+  expect(response.status()).toBe(201);
+  const media = await response.json() as { name: string; url: string; mime: string };
+  expect(media.mime).toBe('image/png');
+  await loadedImage(frame, media.name);
+  const stored = await page.request.get(media.url);
+  expect(stored.ok()).toBe(true);
+  expect(await stored.body()).toEqual(Buffer.from(PNG_BASE64, 'base64'));
+});
