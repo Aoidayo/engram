@@ -969,40 +969,43 @@ type TagCount struct {
 	Notes int    `json:"notes"`
 }
 
-// DeckTagCounts returns each stored tag and inferred ancestor, with distinct note counts including descendants.
-// Tags are decoded and aggregated in Go: tags_json is TEXT and a JSON array cannot be expanded in SQL across databases.
-// Rows with corrupt data count as untagged (TagsOrEmpty), so one dirty row does not drag down the whole list.
+// DeckTagCounts returns tags and inferred ancestors with distinct note counts including descendants.
+// Tags have no timestamps of their own. Visit notes oldest first so each tag takes the position of
+// its earliest visible note. Tags first seen on the same note keep that note's tag order.
 func (s *NoteStore) DeckTagCounts(ctx context.Context, deckID uint64) ([]TagCount, error) {
 	var raws []string
 	if err := s.db.WithContext(ctx).Model(&Note{}).
 		Where("deck_id = ?", deckID).
+		Order("created_at ASC, id ASC").
 		Pluck("tags_json", &raws).Error; err != nil {
 		return nil, fmt.Errorf("load tags for deck %d: %w", deckID, err)
 	}
-	counts := map[string]int{}
+	out := make([]TagCount, 0)
+	indexes := map[string]int{}
 	for _, raw := range raws {
-		// A note with multiple tags in the same branch counts only once at the ancestor.
+		// Multiple tags from the same note count only once at each shared ancestor.
 		seen := map[string]struct{}{}
 		for _, tag := range NormalizeTags(TagsOrEmpty(raw)) {
-			seen[tag] = struct{}{}
-			path := ""
-			for _, part := range strings.Split(tag, "::") {
-				path += part
-				if path != "" {
-					seen[path] = struct{}{}
+			parts := strings.Split(tag, "::")
+			for i := range parts {
+				path := strings.Join(parts[:i+1], "::")
+				if path == "" {
+					continue
 				}
-				path += "::"
+				if _, ok := seen[path]; ok {
+					continue
+				}
+				seen[path] = struct{}{}
+				index, ok := indexes[path]
+				if !ok {
+					index = len(out)
+					indexes[path] = index
+					out = append(out, TagCount{Tag: path})
+				}
+				out[index].Notes++
 			}
 		}
-		for tag := range seen {
-			counts[tag]++
-		}
 	}
-	out := make([]TagCount, 0, len(counts))
-	for tag, n := range counts {
-		out = append(out, TagCount{Tag: tag, Notes: n})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
 	return out, nil
 }
 

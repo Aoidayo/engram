@@ -93,7 +93,7 @@ func TestWhereNoteTagsAny(t *testing.T) {
 }
 
 // TestDeckTagCounts asserts the deck tag summary: only non-deleted notes of this deck count, a repeated tag within one note counts once,
-// corrupt data counts as untagged, and the result is ordered by tag name ascending.
+// corrupt data counts as untagged, and tags follow the age of their earliest visible note.
 func TestDeckTagCounts(t *testing.T) {
 	for driver, db := range testDatabases(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -114,6 +114,7 @@ func TestDeckTagCounts(t *testing.T) {
 				}
 				return n
 			}
+			// Insert the older note last to show that creation time, not row insertion, sets the order.
 			mk(deckID, `["创新","文化传承"]`)
 			mk(deckID, `["创新","创新"]`)
 			mk(deckID, `["InnoDB::页::页目录","InnoDB::页::链表","InnoDB"]`)
@@ -125,15 +126,19 @@ func TestDeckTagCounts(t *testing.T) {
 				t.Fatalf("soft delete note: %v", err)
 			}
 			mk(otherDeckID, `["别的卡组"]`)
+			older := mk(deckID, `["旧标签"]`)
+			if err := db.Model(&older).UpdateColumn("created_at", now.Add(-time.Hour)).Error; err != nil {
+				t.Fatalf("set older creation time: %v", err)
+			}
 
 			got, err := NewNoteStore(db).DeckTagCounts(ctx, deckID)
 			if err != nil {
 				t.Fatalf("DeckTagCounts() error = %v", err)
 			}
 			want := []TagCount{
-				{Tag: "InnoDB", Notes: 2}, {Tag: "InnoDB::行格式", Notes: 1},
-				{Tag: "InnoDB::页", Notes: 1}, {Tag: "InnoDB::页::链表", Notes: 1}, {Tag: "InnoDB::页::页目录", Notes: 1},
-				{Tag: "创新", Notes: 2}, {Tag: "文化传承", Notes: 1},
+				{Tag: "旧标签", Notes: 1}, {Tag: "创新", Notes: 2}, {Tag: "文化传承", Notes: 1},
+				{Tag: "InnoDB", Notes: 2}, {Tag: "InnoDB::页", Notes: 1}, {Tag: "InnoDB::页::页目录", Notes: 1},
+				{Tag: "InnoDB::页::链表", Notes: 1}, {Tag: "InnoDB::行格式", Notes: 1},
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("DeckTagCounts() = %+v, want %+v", got, want)

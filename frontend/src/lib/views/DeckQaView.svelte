@@ -47,6 +47,7 @@
   let cards = $state<DeckPreviewCard[]>([]);
   const readyAnswers = new SvelteSet<string>();
   let savedOrder = $state<string[]>([]);
+  let defaultOrder = $state<string[]>([]);
   let loading = $state(true);
   let failed = $state(false);
   let revision = $state(0);
@@ -62,7 +63,7 @@
   let activeSection = $state('');
   let bottomSpace = $state(0);
   let anchor: { id: string; scrollY: number } | null = null;
-  const sections = $derived(qaSections(cards, savedOrder));
+  const sections = $derived(qaSections(cards, [...new Set([...savedOrder, ...defaultOrder])]));
   const activeIndex = $derived(sections.findIndex(({ id }) => id === activeSection));
   const everyAnswerOpen = $derived(cards.length > 0 && cards.every(({ card_id }) => overrides[card_id] ?? expandedAll));
 
@@ -89,6 +90,7 @@
     const request = new AbortController();
     title = '';
     cards = [];
+    defaultOrder = [];
     readyAnswers.clear();
     activeSection = '';
     bottomSpace = 0;
@@ -106,6 +108,7 @@
 
   async function loadCards(id: string, signal: AbortSignal) {
     const collected = new Map<string, DeckPreviewCard>();
+    const tagOrder = apiClient.getDeckTags(id, signal).then(({ tags }) => tags.map(({ tag }) => tag)).catch(() => []);
     try {
       for (let page = 1; ; page++) {
         const data = await apiClient.deckPreviewCards(id, { page, perPage, sort: 'custom' }, { frame: true, signal });
@@ -113,6 +116,9 @@
         for (const card of data.cards) collected.set(card.card_id, card);
         if (data.cards.length === 0 || page * data.per_page >= data.total) break;
       }
+      const order = await tagOrder;
+      if (signal.aborted) return;
+      defaultOrder = order;
       cards = [...collected.values()];
     } catch {
       if (!signal.aborted) failed = true;

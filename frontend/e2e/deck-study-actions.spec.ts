@@ -279,3 +279,38 @@ test('dragging reorders sibling tags only and shares the saved order across pick
   await openBranches(list);
   await expectOrder(list, [first, second, third]);
 });
+
+test('unranked tags go oldest first and new tags follow the saved sibling order', async ({ page }) => {
+  await signIn(page);
+  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Chronological tags' });
+  expect(created.status).toBe(201);
+  const path = '/decks/' + (created.json as { id: string }).id;
+  const endpoint = '/api/v1' + path;
+  const type = await api(page, 'POST', endpoint + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const note_type = (type.json as { id: string }).id;
+  const addTags = (labels: string[]) => api(page, 'POST', endpoint + '/notes', {
+    notes: labels.map((tag) => ({ note_type, fields: { front: tag, back: 'Answer' }, tags: [tag] })),
+  });
+  expect((await addTags(['Topic::Zulu', 'Topic::Alpha'])).json).toMatchObject({ created: 2 });
+  await page.goto(path + '/qa');
+  const qa = page.getByTestId('deck-qa');
+  await expect(qa.getByTestId('qa-item').locator('button')).toHaveText(['Q: Topic::Zulu', 'Q: Topic::Alpha']);
+
+  await page.goto(path);
+  const open = page.getByTestId('deck-tag-list-open');
+  const dialog = page.getByTestId('deck-tag-list-dialog');
+  const children = dialog.locator('[data-tag-row^="Topic::"]');
+  const expand = async () => {
+    await open.click();
+    await dialog.getByRole('button', { name: /^(Expand|展开) Topic$/ }).click();
+  };
+  await expand();
+  await expect(children).toHaveText([/Zulu/, /Alpha/]);
+  await children.last().locator('button[draggable]').press('ArrowUp');
+  await expect(children).toHaveText([/Alpha/, /Zulu/]);
+  await page.keyboard.press('Escape');
+  expect((await addTags(['Topic::Aardvark'])).json).toMatchObject({ created: 1 });
+  await expand();
+  await expect(children).toHaveText([/Alpha/, /Zulu/, /Aardvark/]);
+});

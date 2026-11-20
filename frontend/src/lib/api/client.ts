@@ -1007,8 +1007,8 @@ export class ApiClient {
   }
 
   /** List a deck's tags with their note counts (GET /api/v1/decks/:id/tags), for choosing review by tag. */
-  async getDeckTags(deckId: string): Promise<DeckTagsResponse> {
-    return this.request<DeckTagsResponse>(`/api/v1/decks/${encodeURIComponent(String(deckId))}/tags`);
+  async getDeckTags(deckId: string, signal?: AbortSignal): Promise<DeckTagsResponse> {
+    return this.request<DeckTagsResponse>(`/api/v1/decks/${encodeURIComponent(String(deckId))}/tags`, { signal });
   }
 
   /**
