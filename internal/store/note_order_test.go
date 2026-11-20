@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -147,5 +148,34 @@ func TestDeckDeletionWaitsForOrderLockBeforeDeletingNotes(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "lock deck for write") || !strings.Contains(err.Error(), "55P03") {
 		t.Fatalf("delete should wait for the deck lock before starting its cascade, got %v", err)
+	}
+}
+
+func TestPositionedNoteRollsBackWhenTargetDisappears(t *testing.T) {
+	for driver, db := range testDatabases(t) {
+		t.Run(driver, func(t *testing.T) {
+			ctx, deck, notes := setupMarkdownNotes(t, db)
+			target := noteOfKind(t, db, deck, "basic")
+			fields := map[string]any{"front": "Question", "back": "Answer"}
+			if _, err := notes.Create(ctx, target, fields); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.WithContext(ctx).Delete(target).Error; err != nil {
+				t.Fatal(err)
+			}
+			note := noteOfKind(t, db, deck, "basic")
+			err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				return notes.CreatePositionedInTx(ctx, tx, note, fields, target.PublicID, false)
+			})
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("insert relative to a deleted target returned %v, want not found", err)
+			}
+			if _, err := notes.ByPublicID(ctx, note.PublicID); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("positioned insert was not rolled back: %v", err)
+			}
+			if _, count, err := NewCardStore(db).ListByDeck(ctx, deck, CardListOptions{Sort: CardListSortCustom}); err != nil || count != 0 {
+				t.Fatalf("rollback left a visible card: count=%d, error=%v", count, err)
+			}
+		})
 	}
 }

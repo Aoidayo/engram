@@ -528,8 +528,15 @@ type ImportNote struct {
 	// this level. A nil SourceURL, or an absent Extra, keeps the value stored on the note being updated, so an
 	// import that only rewrites content does not erase metadata it never named. An explicit value writes over
 	// it, and an empty source_url or a null extra clears the column.
-	SourceURL *string         `json:"source_url"`
-	Extra     json.RawMessage `json:"extra"`
+	SourceURL *string             `json:"source_url"`
+	Extra     json.RawMessage     `json:"extra"`
+	Position  *ImportNotePosition `json:"position"`
+}
+
+// ImportNotePosition places a new note before or after an existing note in the same deck.
+type ImportNotePosition struct {
+	TargetID  string `json:"target_id"`
+	Placement string `json:"placement"`
 }
 
 // ImportRequest is the bulk create/update body; dry_run and on_conflict are body fields.
@@ -569,6 +576,7 @@ type importPlan struct {
 	existing *store.Note
 	note     store.Note
 	fields   map[string]any
+	position *ImportNotePosition
 }
 
 // ImportNotes bulk-adds/updates cards: idempotent per (deck_id, external_ref).
@@ -698,7 +706,24 @@ func (a *API) ImportNotes(ctx context.Context, userID, deckID uint64, apiKeyID *
 				}
 			}
 		}
-		plans = append(plans, importPlan{index: i, action: action, existing: existing, note: n, fields: item.Fields})
+		if pos := item.Position; pos != nil {
+			pos.TargetID = strings.TrimSpace(pos.TargetID)
+			if action != "create" || pos.TargetID == "" || (pos.Placement != "before" && pos.Placement != "after") {
+				resp.Errors = append(resp.Errors, ImportError{i, CodeInvalidRequest})
+				hasFailure = true
+				continue
+			}
+			target, err := a.notes.ByPublicID(ctx, pos.TargetID)
+			if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && target.DeckID != d.ID) {
+				resp.Errors = append(resp.Errors, ImportError{i, CodeNotFound})
+				hasFailure = true
+				continue
+			}
+			if err != nil {
+				return ImportResponse{}, err
+			}
+		}
+		plans = append(plans, importPlan{index: i, action: action, existing: existing, note: n, fields: item.Fields, position: item.Position})
 	}
 
 	if onConflict == "fail" && hasFailure {
@@ -762,7 +787,11 @@ func (a *API) writeImportBatch(ctx context.Context, batch []importPlan, resp *Im
 			switch p.action {
 			case "create":
 				n := p.note
-				_, rowErr = a.notes.CreateInTx(ctx, tx, &n, p.fields)
+				if pos := p.position; pos != nil {
+					rowErr = a.notes.CreatePositionedInTx(ctx, tx, &n, p.fields, pos.TargetID, pos.Placement == "after")
+				} else {
+					_, rowErr = a.notes.CreateInTx(ctx, tx, &n, p.fields)
+				}
 			default: // update
 				if p.existing.DeletedAt.Valid {
 					rowErr = a.notes.RestoreInTx(ctx, tx, p.existing.ID)
@@ -782,7 +811,11 @@ func (a *API) writeImportBatch(ctx context.Context, batch []importPlan, resp *Im
 				// error, both already shaped for the caller, becomes the reason; everything else is the
 				// stable internal_error code.
 				a.logger.Error("import row failed", "deck_id", p.note.DeckID, "index", p.index, "error", rowErr)
-				resp.Errors = append(resp.Errors, ImportError{p.index, importRowFailureReason(rowErr)})
+				reason := importRowFailureReason(rowErr)
+				if p.position != nil && errors.Is(rowErr, gorm.ErrRecordNotFound) {
+					reason = CodeNotFound
+				}
+				resp.Errors = append(resp.Errors, ImportError{p.index, reason})
 				continue
 			}
 			if p.action == "create" {

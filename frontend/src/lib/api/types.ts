@@ -597,6 +597,7 @@ export interface CreateNotesRequest {
     note_type: string;
     fields: Record<string, unknown>;
     tags: string[];
+    position?: { target_id: string; placement: 'before' | 'after' };
   }>;
   dry_run?: boolean;
   on_conflict?: 'skip' | 'update' | 'fail';

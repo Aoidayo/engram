@@ -30,7 +30,7 @@
   import ColumnResizeHandle from '../components/ui/ColumnResizeHandle.svelte';
   import PackageExportOptions from '../components/PackageExportOptions.svelte';
   import { DropdownMenu } from 'bits-ui';
-  import { ChevronDown, ChevronLeft, ChevronRight, CirclePause, CirclePlay, Compass, Copy, Download, Eye, FileText, GripVertical, MoreHorizontal, MoveVertical, Pause, Pencil, Play, Plus, RefreshCw, Search, SearchX, Tags, Trash2, X } from '@lucide/svelte';
+  import { ChevronDown, ChevronLeft, ChevronRight, CirclePause, CirclePlay, Compass, Copy, Download, Eye, FileText, GripVertical, ArrowUp, ArrowDown, MoreHorizontal, MoveVertical, Pause, Pencil, Play, Plus, RefreshCw, Search, SearchX, Tags, Trash2, X } from '@lucide/svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
 
   interface Props {
@@ -285,6 +285,12 @@
       rememberDeckList(String(user.id), listAddress, $state.snapshot({ deck, notes, total, fieldOrder, progress }));
     }
     return withParam(listAddress, scrollParam, String(y));
+  }
+
+  function insertAdjacent(note: Note, placement: NotePlacement): void {
+    const createPath = `/decks/${encodeURIComponent(deckId)}/notes/new`;
+    const target = withParam(withParam(createPath, 'position_target', note.id), 'position_side', placement);
+    navigate(withReturn(target, rememberListReturn()));
   }
 
   function restorePoint(address = listAddress): number | null {
@@ -1439,6 +1445,15 @@
                       {$t('notes.copy_id')}
                     </DropdownMenu.Item>
                     {#if canEditContent}
+                      <DropdownMenu.Separator class={menuClasses.separator} />
+                      <DropdownMenu.Item class={menuClasses.item} data-testid="insert-note-before-{note.id}" onSelect={() => insertAdjacent(note, 'before')}>
+                        <ArrowUp aria-hidden="true" />
+                        {$t('notes.insert_before')}
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item class={menuClasses.item} data-testid="insert-note-after-{note.id}" onSelect={() => insertAdjacent(note, 'after')}>
+                        <ArrowDown aria-hidden="true" />
+                        {$t('notes.insert_after')}
+                      </DropdownMenu.Item>
                       <DropdownMenu.Separator class={menuClasses.separator} />
                       <DropdownMenu.Item
                         class={menuClasses.destructiveItem}

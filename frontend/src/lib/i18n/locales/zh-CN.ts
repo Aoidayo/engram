@@ -2187,4 +2187,7 @@ export const zhCN: LocaleCatalog = {
   'deck.qa.render_complete': '答案已全部渲染（{total} / {total}）',
   'deck.qa.rendering_item': '正在渲染这张卡片…',
   'deck.qa.render_delayed': '渲染时间较长，可重试。',
+  'notes.insert_before': '在上方插入卡片',
+  'notes.insert_after': '在下方插入卡片',
+  'note_create.insert_target_missing': '目标卡片已不存在，未创建新卡片。',
 };

@@ -2188,4 +2188,7 @@ export const en: LocaleCatalog = {
   'deck.qa.render_complete': 'All answers rendered ({total} / {total})',
   'deck.qa.rendering_item': 'Rendering this card…',
   'deck.qa.render_delayed': 'Rendering is taking longer than expected.',
+  'notes.insert_before': 'Insert card above',
+  'notes.insert_after': 'Insert card below',
+  'note_create.insert_target_missing': 'The target card no longer exists. The new card was not created.',
 };

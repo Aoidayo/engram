@@ -85,6 +85,16 @@
           "minLength": 1,
           "description": "Opaque public id of an existing note in the deck addressed by the endpoint. The note is rewritten in place and its cards and every user's review progress are kept. Mutually exclusive with 'external_ref'; the note must belong to the deck in the path, and an unknown or deleted id is reported as a per-row error."
         },
+        "position": {
+          "type": "object",
+          "description": "For a new note only. Insert relative to the target note in the deck's custom order.",
+          "required": ["target_id", "placement"],
+          "properties": {
+            "target_id": { "type": "string", "minLength": 1 },
+            "placement": { "enum": ["before", "after"] }
+          },
+          "additionalProperties": false
+        },
         "tags": {
           "type": "array",
           "items": {

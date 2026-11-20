@@ -6,7 +6,7 @@
   import { NOTE_TYPE_PARAM, RETURN_PARAM, safeReturnPath, withParam, withReturn, withoutParam } from '../return-to';
   import { t } from '../i18n';
   import { apiClient, ApiClientError } from '../api';
-  import type { MediaItem, Note, NotePreviewCard, NoteType, NoteTypeField } from '../api';
+  import type { CreateNotesRequest, MediaItem, Note, NotePreviewCard, NoteType, NoteTypeField } from '../api';
   import NoteDeckSidebar from '../components/NoteDeckSidebar.svelte';
   import NoteFieldsForm from '../components/NoteFieldsForm.svelte';
   import MarkdownField from '../components/MarkdownField.svelte';
@@ -42,6 +42,10 @@
   const returnTo = $derived(
     safeReturnPath($routeStore.query[RETURN_PARAM]) ?? `/decks/${encodeURIComponent(deckId)}`
   );
+  const insertPosition = $derived.by<CreateNotesRequest['notes'][number]['position']>(() => {
+    const { position_target: target_id, position_side: placement } = $routeStore.query;
+    return isCreate && target_id && (placement === 'before' || placement === 'after') ? { target_id, placement } : undefined;
+  });
   const returnMatch = $derived(matchRoute(returnTo));
   const returnPage = $derived(returnMatch.route?.path);
   const returnsToDeck = $derived(returnPage === '/decks/:id' && returnMatch.params.id === deckId);
@@ -785,15 +789,18 @@
     saving = true;
     try {
       const result = await apiClient.createNotes(deckId, {
-        notes: [{ note_type: noteTypeId, fields: submittedFields(false), tags: parseTags() }],
+        notes: [{ note_type: noteTypeId, fields: submittedFields(false), tags: parseTags(), ...(insertPosition ? { position: insertPosition } : {}) }],
       });
       // The user left while the request was in flight (route change/unmount): no more state writes, and do not pull them to the return page either.
       if (disposed) return;
       if (result.dry_run || result.created !== 1 || result.errors.length > 0) {
-        reportSaveError(null);
+        if (insertPosition && result.errors.some(({ reason }) => reason === 'not_found')) {
+          toast.error($t('note_create.insert_target_missing'));
+        } else reportSaveError(null);
         return;
       }
-      navigate(returnTo);
+      // Relative placement is visible only in custom order; cancellation still follows the original return link.
+      navigate(insertPosition && returnsToDeck ? withoutParam(returnTo, 'sort') : returnTo);
     } catch (err) {
       if (disposed) return;
       reportSaveError(err);
