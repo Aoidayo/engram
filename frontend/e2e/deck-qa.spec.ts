@@ -217,7 +217,7 @@ test('the deck QA article follows tag and card order, reveals answers in frames,
   expect(writes).toEqual([]);
 });
 
-test('shows render progress and reveals the complete question without another click', async ({ page }) => {
+test('shows render progress and keeps the complete question collapsed until requested', async ({ page }) => {
   await signIn(page);
   const deck = await api(page, 'POST', '/api/v1/decks', { name: 'QA render progress' });
   expect(deck.status).toBe(201);
@@ -260,6 +260,8 @@ test('shows render progress and reveals the complete question without another cl
 
   await expect(progress).toHaveText(/All answers rendered.*2\s*\/\s*2/);
   await expect(row.getByTestId('qa-face-loading')).toHaveCount(0);
+  await expect(row.locator('iframe[data-side="question"]')).toHaveCount(0);
+  await row.getByText('View original question', { exact: true }).click();
   const original = row.frameLocator('iframe[data-side="question"]');
   await expect(original.locator('strong')).toHaveText('question');
   await expect(original.locator('pre code')).toHaveText('SELECT 1;');

@@ -15,15 +15,17 @@
     onkey: (message: CardFrameKey, frame: HTMLIFrameElement) => void;
   } = $props();
 
+  let originalOpen = $state(false);
   let questionReady = $state(false);
   let answerReady = $state(false);
   let delayed = $state(false);
   let questionAttempt = $state(0);
   let answerAttempt = $state(0);
-  const waiting = $derived(opened && (!questionReady || !answerReady));
+  const waiting = $derived(opened && ((originalOpen && !questionReady) || !answerReady));
 
   $effect(() => {
-    if (!opened) questionReady = false;
+    if (!opened) originalOpen = false;
+    if (!opened || !originalOpen) questionReady = false;
   });
 
   $effect(() => {
@@ -35,7 +37,7 @@
   });
 
   function retryPending(): void {
-    if (!questionReady) questionAttempt++;
+    if (originalOpen && !questionReady) questionAttempt++;
     if (!answerReady) answerAttempt++;
   }
 </script>
@@ -53,25 +55,27 @@
     </div>
   {/if}
   {#if opened}
-    <div>
-      <p class="text-xs font-medium text-muted-foreground">{$t('deck.qa.original_question')}</p>
-      {#key questionAttempt}
-        <CardFrame
-          html={item.card.front.html}
-          css={faceStyle(NOTE_PREVIEW_CSS, item.card.front.css)}
-          bodyClass={item.card.front.body_class}
-          mediaBase={item.card.front.media_base}
-          avTags={item.card.front.av_tags ?? []}
-          ordinal={item.card.ordinal}
-          bind:shown={questionReady}
-          side="question"
-          focusAnswer={false}
-          title={$t('deck.qa.original_question')}
-          {onimage}
-          {onkey}
-        />
-      {/key}
-    </div>
+    <details open={originalOpen} ontoggle={(event) => (originalOpen = event.currentTarget.open)}>
+      <summary class="w-fit cursor-pointer rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">{$t('deck.qa.original_question')}</summary>
+      {#if originalOpen}
+        {#key questionAttempt}
+          <CardFrame
+            html={item.card.front.html}
+            css={faceStyle(NOTE_PREVIEW_CSS, item.card.front.css)}
+            bodyClass={item.card.front.body_class}
+            mediaBase={item.card.front.media_base}
+            avTags={item.card.front.av_tags ?? []}
+            ordinal={item.card.ordinal}
+            bind:shown={questionReady}
+            side="question"
+            focusAnswer={false}
+            title={$t('deck.qa.original_question')}
+            {onimage}
+            {onkey}
+          />
+        {/key}
+      {/if}
+    </details>
     <p class="border-t border-border pt-2 text-xs font-medium text-muted-foreground">{$t('deck.qa.answer')}</p>
   {/if}
   {#key answerAttempt}

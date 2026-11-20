@@ -1908,7 +1908,7 @@ export const en: LocaleCatalog = {
   'deck.qa.untagged': 'Untagged',
   'deck.qa.expand_all': 'Expand all',
   'deck.qa.collapse_all': 'Collapse all',
-  'deck.qa.original_question': 'Original question',
+  'deck.qa.original_question': 'View original question',
   'deck.qa.answer': 'Answer',
   'deck.qa.non_text_question': 'Question with non-text content',
   'deck.preview.open': 'Preview cards',

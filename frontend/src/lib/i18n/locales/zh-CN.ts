@@ -1907,7 +1907,7 @@ export const zhCN: LocaleCatalog = {
   'deck.qa.untagged': '未分类',
   'deck.qa.expand_all': '展开全部',
   'deck.qa.collapse_all': '折叠全部',
-  'deck.qa.original_question': '完整题目',
+  'deck.qa.original_question': '查看原题',
   'deck.qa.answer': '答案',
   'deck.qa.non_text_question': '含非文本内容的题目',
   'deck.preview.open': '预览卡片',
