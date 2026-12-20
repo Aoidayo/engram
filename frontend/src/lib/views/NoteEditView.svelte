@@ -24,7 +24,10 @@
   import CardFrame from '../components/CardFrame.svelte';
   import { NOTE_PREVIEW_CSS, faceStyle } from '../card-frame';
   import { emptyFields, type FieldSpec } from '../card-fields';
-  import type { RichFieldOptions } from '../components/RichTextField.svelte';
+  import { authStore } from '../auth';
+  import BlockAnswer from '../components/BlockAnswer.svelte';
+  import { answerRoles } from '../components/blockAnswer';
+  import RichTextField, { type RichFieldOptions } from '../components/RichTextField.svelte';
   import type { MediaReference } from '../../editframe/runtime';
   import { Check, ChevronLeft, ChevronRight, Eye, PanelLeft, Pencil, Plus, RefreshCw, Trash2, X } from '@lucide/svelte';
 
@@ -91,7 +94,7 @@
   // A format override needs to survive mode switches, even after the source is cleared to an empty string.
   type FieldWrite = string | { markdown: string } | { html: string };
   let fieldFormats = $state<Record<string, { markdown: string } | 'html'>>({});
-  let editorMode = $state<'rich' | 'markdown'>('rich');
+  let editorMode = $state<'blocks' | 'rich' | 'markdown'>('blocks');
   let conversion = $state<{ field: NoteTypeField; to: 'markdown' | 'html' } | null>(null);
   let tagsText = $state('');
   // The note's origin link. It is not a field of the note type: the server keeps it in its own column.
@@ -214,16 +217,24 @@
 
   // The mask editor owns the occlusion field, and the cloze alternatives editor owns engram_meta as raw JSON.
   // The other fields share one form; only the fields the backend marks eligible may use the Markdown editor.
+  const answerSpec = $derived(selectedType?.config.templates.length === 1 ? selectedType.config.templates[0]?.answer : null);
+  const roles = $derived(answerRoles(editorMode === 'rich' ? null : answerSpec, fieldDefs, fields, fieldFormats));
+  const choiceKey = $derived(roles.size && answerSpec?.control.startsWith('choice_')
+    ? [...roles].find(([,role]) => role === 'answer' || role === 'answers')?.[0] : undefined);
   const specs = $derived<FieldSpec[]>(
     fieldDefs
-      .filter((field) => field.name !== occlusionField && field.name !== 'engram_meta')
+      .filter((field) => field.name !== occlusionField && field.name !== 'engram_meta' && field.name !== choiceKey)
       .map((field) => ({ key: field.name, control: 'textarea', required: false }))
   );
   const fieldLabels = $derived(
     Object.fromEntries(
       fieldDefs
         .filter((field) => field.name !== 'engram_meta')
-        .map((field) => [field.name, field.name])
+        .map((field) => {
+          const key = 'note.fields.' + field.name;
+          const localized = $t(key);
+          return [field.name, field.id === field.name && localized !== key ? localized : field.name];
+        })
     )
   );
   const fieldOptions = $derived(Object.fromEntries(fieldDefs.map((field) => [field.name, optionsFor(field)])));
@@ -235,7 +246,7 @@
   const eligibleIDs = $derived(new Set(eligibleFields.map((field) => field.id)));
   const markdownEditing = $derived(editorMode === 'markdown' && eligibleFields.length > 0);
   const livePreview = $derived(!markdownEditing || markdownLivePreview);
-  const showPreview = $derived(livePreview || previewOpen);
+  const showPreview = $derived(previewOpen);
   const faceFields = $derived(
     fieldDefs
       .filter((field) => field.name !== 'engram_meta')
@@ -521,7 +532,10 @@
    */
   function changeNoteType(next: string): void {
     const type = noteTypes.find((entry) => entry.id === next);
-    if (!type) return;
+    if (!type || next === noteTypeId) return;
+    if (Object.values(fields).some(Boolean) || Object.keys(fieldFormats).length) {
+      if (!window.confirm($t('blocks.switch'))) return;
+    }
     noteTypeId = type.id;
     fields = emptyNoteFields(type.config.fields);
     fieldFormats = {};
@@ -584,7 +598,7 @@
   function closePreview(): void {
     if (!previewOpen) return;
     previewOpen = false;
-    if (!livePreview) discardPreview();
+    discardPreview();
     const trigger = previewTrigger;
     previewTrigger = null;
     if (trigger) void tick().then(() => trigger.focus());
@@ -593,6 +607,8 @@
   function setMarkdownLivePreview(enabled: boolean): void {
     if (!markdownEditing || markdownLivePreview === enabled) return;
     markdownLivePreview = enabled;
+    if (enabled) previewOpen = true;
+    else closePreview();
     try {
       window.localStorage.setItem(MARKDOWN_LIVE_PREVIEW_KEY, enabled ? '1' : '0');
     } catch {
@@ -607,10 +623,10 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !previewOpen) return;
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
     // A confirmation dialog closes itself on Escape. Its key press must not also shut the drawer.
     if (deleteOpen || conversion) return;
-    closePreview();
+    escapeEditor();
   }
 
   function clearPreviewTimer(): void {
@@ -736,6 +752,7 @@
           adoptFields(updated, type);
           baselineDraft = draftSignature;
         }
+        dropDraft();
         toast.success($t('note_edit.saved'));
       }
       // The draft has already been changed: keep what the user is typing (do not adopt it) and do not falsely report "saved".
@@ -758,6 +775,7 @@
     try {
       await apiClient.deleteNote(note.id);
       if (disposed) return;
+      dropDraft();
       deleteOpen = false;
       toast.success($t('notes.delete_success'));
       navigate(returnTo, true);
@@ -796,6 +814,7 @@
         } else reportSaveError(null);
         return;
       }
+      dropDraft();
       // Relative placement is visible only in custom order; cancellation still follows the original return link.
       navigate(insertPosition && returnsToDeck ? withoutParam(returnTo, 'sort') : returnTo);
     } catch (err) {
@@ -806,13 +825,12 @@
     }
   }
 
-  // A live-to-manual transition drops the pending result. Do not track the draft until live preview resumes.
+  // A closed preview must not schedule renders or subscribe to typing.
   $effect(() => {
-    if (!previewReady) return;
+    if (!previewReady || !previewOpen) return;
     if (!livePreview) {
       untrack(() => {
-        if (previewOpen) closePreview();
-        else discardPreview();
+        if (manualPreviewSignature === null) refreshManualPreview();
       });
       return;
     }
@@ -820,6 +838,46 @@
     void current;
     untrack(() => schedulePreview());
   });
+
+  let fullscreen = $state(false);
+  let draftEpoch = $state(0);
+  let pendingDraft = $state('');
+  let draftOwner = $state('');
+  let wroteDraft = false;
+  let storageFailed = $state(false);
+  const draftKey = $derived(JSON.stringify(['engram:editor:1', $authStore.user?.id,deckId,noteId,insertPosition]));
+  function dropDraft() {
+    pendingDraft='';
+    wroteDraft=false;
+    try { if(draftOwner===draftKey) localStorage.removeItem(draftKey); } catch { storageFailed=true; }
+  }
+  function restoreDraft() {
+    try {
+      const d=JSON.parse(pendingDraft);
+      if (draftSignature !== baselineDraft || !noteTypes.some(t=>t.id===d.type) || d.baseline!==baselineDraft) {
+        toast.error($t('blocks.conflict')); return;
+      }
+      noteTypeId=d.type; fields=d.fields; fieldFormats=d.formats; tagsText=d.tags; sourceURL=d.source;
+      editorMode = d.mode === 'rich' || d.mode === 'markdown' ? d.mode : 'blocks'; draftEpoch++; pendingDraft='';
+    } catch { toast.error($t('blocks.conflict')); }
+  }
+  $effect(()=>{
+    if (!baselineDraft || loading || !$authStore.user || !selectedType) return;
+    // Authentication and note loading can finish in either order. Read before writing, once per account.
+    if (draftOwner!==draftKey) {
+      draftOwner=draftKey;
+      wroteDraft=false;
+      try { pendingDraft=localStorage.getItem(draftKey)??''; } catch { storageFailed=true; }
+    }
+    if (pendingDraft) return;
+    if (draftSignature===baselineDraft) {if(wroteDraft) dropDraft();return;}
+    const data=JSON.stringify({baseline:baselineDraft,type:noteTypeId,fields,formats:fieldFormats,tags:tagsText,source:sourceURL,mode:editorMode});
+    const key=draftKey;
+    try {localStorage.setItem(key,data);wroteDraft=true;} catch {storageFailed=true;}
+  });
+  function escapeEditor(){
+    if (previewOpen) closePreview(); else fullscreen=false;
+  }
 
   onMount(() => {
     void load();
@@ -837,6 +895,7 @@
 
 <!-- The sticky action bar carries its own vertical padding, so the page's default bottom padding would
      only add an empty band under the buttons when the form is short. -->
+<div class={fullscreen ? 'fixed inset-0 z-40 overflow-auto bg-background' : 'contents'}>
 <Page as="section" class={deckPanelOpen ? 'max-w-[96rem] pb-0' : 'pb-0'}>
   <div class={deckPanelOpen ? 'xl:grid xl:grid-cols-[13.5rem_minmax(0,1fr)] xl:items-start xl:gap-x-6' : ''}>
   <div class={deckPanelOpen ? 'min-w-0 xl:col-start-2' : 'min-w-0'}>
@@ -849,6 +908,7 @@
     }}
   >
     {#snippet actions()}
+      <Button variant="outline" size="lg" onclick={()=>fullscreen=!fullscreen}>{$t(fullscreen?'blocks.exit':'blocks.full')}</Button>
       {#if !isCreate}
         <Button
           variant="outline"
@@ -883,6 +943,14 @@
       </Button>
     {/snippet}
   </PageHeader>
+  {#if pendingDraft}
+    <div class="my-3 flex flex-wrap items-center gap-3 rounded-lg border border-border p-3 text-sm">
+      {$t('blocks.draft')}
+      <Button size="sm" onclick={restoreDraft}>{$t('blocks.restore')}</Button>
+      <Button size="sm" variant="outline" onclick={dropDraft}>{$t('blocks.discard')}</Button>
+    </div>
+  {/if}
+  {#if storageFailed}<p class="text-sm text-destructive">{$t('blocks.storage')}</p>{/if}
   </div>
   {#if deckPanelOpen}
     <NoteDeckSidebar
@@ -968,14 +1036,18 @@
               {/if}
             </div>
 
-            {#if eligibleFields.length > 0}
+            {#if fieldDefs.length > 0}
               <SegmentedControl
                 value={editorMode}
                 options={[
-                  { value: 'rich', label: $t('note_edit.mode.rich') },
-                  { value: 'markdown', label: $t('note_edit.mode.markdown') },
+                  { value: 'blocks', label: $t('blocks.mode') },
+                  ...(eligibleFields.length ? [{ value: 'markdown', label: $t('note_edit.mode.markdown') }] : []),
+                  { value: 'rich', label: $t('blocks.legacy') },
                 ]}
-                onValueChange={(next) => (editorMode = next === 'markdown' ? 'markdown' : 'rich')}
+                onValueChange={(next) => {
+                  if (next === 'markdown' && !markdownLivePreview) closePreview();
+                  editorMode = next === 'markdown' ? 'markdown' : next === 'rich' ? 'rich' : 'blocks';
+                }}
                 ariaLabel={$t('note_edit.mode.label')}
                 itemTestIdPrefix="note-editor-mode-"
               />
@@ -1028,7 +1100,21 @@
                     >{$t('note_edit.mode.convert_html')}</Button>
                   </div>
                 {:else}
-                  {@render richEditor()}
+                  {#if roles.has(key) && !markdownMode}
+                    {#key noteTypeId + ':' + draftEpoch}
+                      <BlockAnswer role={roles.get(key)!} {label} value={html} answer={choiceKey ? fieldHTML(choiceKey) : ''}
+                        multi={answerSpec?.control === 'choice_multi'}
+                        onchange={(value, answer) => { fields[key]=value; if(choiceKey && answer !== undefined) fields[choiceKey]=answer; }} />
+                    {/key}
+                  {:else if editorMode === 'blocks' && !field.plain_text}
+                    {#key noteTypeId + ':' + draftEpoch + ':' + editorMode}
+                      <RichTextField blocks cloze={key===clozeTextFieldName} {label} value={html} testId="note-field-{key}"
+                        options={fieldOptions[key]} upload={uploadMarkdownImage} mediaBase={fieldMediaBase}
+                        mediaDeckId={deckId} pickMedia={pickFieldMedia} onvalue={v=>fields[key]=v} onescape={escapeEditor}/>
+                    {/key}
+                  {:else}
+                    {@render richEditor()}
+                  {/if}
                   {#if markdownMode}
                     <Button
                       type="button"
@@ -1152,7 +1238,7 @@
                 <button
                   type="button"
                   data-testid="note-preview-close"
-                  class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring {livePreview ? 'lg:hidden' : ''}"
+                  class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   aria-label={$t('note_preview.close')}
                   title={$t('note_preview.close')}
                   onclick={() => closePreview()}
@@ -1196,18 +1282,18 @@
                 </div>
               {/if}
 
-              <div class="min-h-0 flex-1 overflow-y-auto p-4">
+              <div class="min-h-0 flex-1 overflow-y-auto p-4 [scrollbar-gutter:stable]">
                 {#if previewStatus === 'empty'}
                   <p data-testid="note-preview-empty" class="py-8 text-center text-sm text-muted-foreground">{$t(livePreview ? 'note_preview.empty' : 'note_preview.empty_manual')}</p>
                 {/if}
                 {#if shownCard}
                   {@const card = shownCard}
                   {@const index = shownIndex}
-                  <!-- Keep the last result mounted while loading. The status line is enough feedback for short Markdown updates. -->
+                  <!-- Keep the last result mounted while loading. Do not dim the old face while a replacement is rendering. -->
                   <div
                     data-testid="note-preview-result"
                     aria-busy={previewStatus === 'loading'}
-                    class="space-y-4 transition-opacity duration-150 {previewStatus === 'loading' && !markdownEditing ? 'opacity-60' : ''}"
+                    class="space-y-4"
                   >
                       <div class="divide-y divide-border overflow-hidden rounded-md border border-border bg-background">
                         <div data-testid="note-preview-front-{index}" class="space-y-2 p-4">
@@ -1367,3 +1453,4 @@
   </div>
   </div>
 </Page>
+</div>

@@ -110,6 +110,25 @@ afterEach(() => {
 });
 
 describe('RichTextField message protocol', () => {
+  it.each([true, false])('reports the actual clipboard result (success=%s)', async (success) => {
+    const writeText = vi.fn(async () => { if (!success) throw new Error('Clipboard unavailable'); });
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    vi.mocked(toast.success).mockClear();
+    vi.mocked(toast.error).mockClear();
+    try {
+      const fake = mountField({ blocks: true });
+      message(fake, { type: 'copyCode', text: 'const x = 1;' });
+      await flushAsync();
+      expect(writeText).toHaveBeenCalledWith('const x = 1;');
+      expect(toast.success).toHaveBeenCalledTimes(success ? 1 : 0);
+      expect(toast.error).toHaveBeenCalledTimes(success ? 0 : 1);
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('sends the field HTML and its options when the frame is ready', () => {
     const fake = mountField({ value: '<p>hello</p>', options: { rtl: true, font: 'serif', size: 18, description: 'Write here' } });
     const load = lastLoad(fake);
@@ -357,7 +376,7 @@ describe('RichTextField ruby and speech dialogs', () => {
   it('asks the frame for the selection and prefills the ruby dialog with it', async () => {
     const fake = mountField();
     (target.querySelector('[data-testid="field-insert-ruby"]') as HTMLButtonElement).click();
-    expect(lastPosted(fake)).toEqual({ type: 'selection' });
+    expect(lastPosted(fake)).toEqual({ type: 'selection', purpose: 'ruby' });
     expect(input('field-ruby-base')).toBeNull();
 
     message(fake, { type: 'selection', text: ' 漢字 ' });

@@ -279,7 +279,14 @@ async function previewFront(index = 0): Promise<string> {
   return (await shownHtmlOnSide(target, 'question'))[index] ?? '';
 }
 
+async function openPreviewPanel() {
+  await flush();
+  target.querySelector<HTMLButtonElement>('[data-testid="note-preview-toggle"]')!.click();
+  await flush();
+}
+
 beforeEach(() => {
+  vi.stubGlobal('confirm', () => true);
   window.localStorage?.removeItem('engram-markdown-live-preview');
   setLocale('zh-CN');
   vi.useFakeTimers();
@@ -288,6 +295,7 @@ beforeEach(() => {
 
 afterEach(() => {
   while (mountedInstances.length > 0) unmount(mountedInstances.pop()!);
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
   document.body.innerHTML = '';
@@ -295,7 +303,7 @@ afterEach(() => {
 });
 
 describe('unified note editor — create mode', () => {
-  it('renders the full editor with an automatic (button-less) preview and no empty-id note read', async () => {
+  it('renders the full editor with on-demand preview and no empty-id note read', async () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
     const getNote = vi.spyOn(apiClient, 'getNote');
 
@@ -307,7 +315,8 @@ describe('unified note editor — create mode', () => {
     expect(target.querySelector('[data-testid="note-edit-type"]')?.textContent).toContain('Basic');
     expect(target.querySelector(`[data-testid="${FRONT}"]`)).toBeTruthy();
     // No content entered: takes the empty path and sends no preview request to the server.
-    expect(target.querySelector('[data-testid="note-preview-empty"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="note-preview-panel"]')).toBeNull();
+    expect(target.querySelector('[data-testid="note-editor-mode-blocks"]')).toBeTruthy();
     expect(previewNote).not.toHaveBeenCalled();
     // Initialization must never GET a remote card with an empty id.
     expect(getNote).not.toHaveBeenCalled();
@@ -319,6 +328,7 @@ describe('unified note editor — create mode', () => {
       .mockResolvedValue(createResponse([{ front: '<p>rendered Q</p>', back: '<p>A</p>' }]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'Q');
@@ -349,6 +359,7 @@ describe('unified note editor — create mode', () => {
     });
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'Q');
@@ -371,6 +382,7 @@ describe('unified note editor — create mode', () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'Q');
@@ -398,6 +410,7 @@ describe('unified note editor — create mode', () => {
       .mockReturnValueOnce(second.promise);
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'A');
@@ -427,6 +440,7 @@ describe('unified note editor — create mode', () => {
       .mockResolvedValueOnce(createResponse([{ front: '<p>GOOD</p>', back: '' }]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'A');
@@ -452,6 +466,7 @@ describe('unified note editor — create mode', () => {
     );
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     setField(FRONT, 'Q');
     await flush();
@@ -466,6 +481,7 @@ describe('unified note editor — create mode', () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'kept');
@@ -492,6 +508,7 @@ describe('unified note editor — create mode', () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, '0');
@@ -509,6 +526,7 @@ describe('unified note editor — create mode', () => {
     );
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     setField(FRONT, 'Q');
     await flush();
@@ -527,6 +545,7 @@ describe('unified note editor — create mode', () => {
     vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([{ front: front, back: '' }]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     setField(FRONT, 'Q');
     await flush();
@@ -545,6 +564,7 @@ describe('unified note editor — create mode', () => {
       .mockResolvedValueOnce(createResponse([{ front: '<p>SECOND</p>', back: '' }]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
 
     setField(FRONT, 'A');
@@ -590,7 +610,7 @@ describe('unified note editor — create mode', () => {
     expect(load.size).toBe(22);
 
     // A field with no options set keeps the editor defaults.
-    expect(target.querySelector('[data-testid="note-field-Back-toolbar"]')).toBeTruthy();
+    expect(target.querySelector('[data-testid="note-field-Back"]')?.getAttribute('src')).toContain('?blocks=1');
     expect(previewNote).not.toHaveBeenCalled();
   });
 
@@ -742,20 +762,21 @@ describe('unified note editor — create mode', () => {
     expect(target.querySelector('[data-testid="media-picker-toggle"]')).toBeNull();
     expect(target.querySelector('[data-testid="shortcode-insert"]')).toBeNull();
     // The tools sit in the header of the field they write into, and the old insertion dialog is gone.
-    expect(target.querySelector(`[data-testid="${FRONT}-insert-image"]`)).toBeTruthy();
-    expect(target.querySelector(`[data-testid="${FRONT}-toolbar"]`)).toBeTruthy();
+    expect(target.querySelector(`[data-testid="${FRONT}-insert-image"]`)).toBeNull();
+    expect(target.querySelector(`[data-testid="${FRONT}"]`)?.getAttribute('src')).toContain('?blocks=1');
     expect(target.querySelector('[data-testid="note-insert-dialog"]')).toBeNull();
   });
 });
 
 describe('unified note editor — edit mode', () => {
-  it('loads an existing note and runs the initial preview automatically', async () => {
+  it('loads an existing note and runs the initial preview on request', async () => {
     vi.spyOn(apiClient, 'getNote').mockResolvedValue(noteFixture());
     const previewNote = vi
       .spyOn(apiClient, 'previewNote')
       .mockResolvedValue(createResponse([{ front: '<p>Q</p>', back: '<p>A</p>' }]));
 
     mountEditor({ id: '5', noteId: '9' });
+    await openPreviewPanel();
     await flush();
 
     // The frame announces itself, then receives the loaded field value.
@@ -810,6 +831,7 @@ describe('unified note editor — edit mode', () => {
       .mockResolvedValue(noteFixture({ source_url: 'https://example.com/new' }));
 
     mountEditor({ id: '5', noteId: '9' });
+    await openPreviewPanel();
     await flush();
     const input = target.querySelector<HTMLInputElement>('[data-testid="note-source-url"]')!;
     expect(input.value).toBe('https://example.com/old');
@@ -860,6 +882,7 @@ describe('unified note editor — edit mode', () => {
     );
 
     mountEditor({ id: '5', noteId: '9' }, {}, [custom]);
+    await openPreviewPanel();
     await flush();
 
     // The deck has only this type, so no selector is shown; its fields are shown in config order, labelled by field name.
@@ -995,6 +1018,7 @@ describe('unified note editor — manual preview', () => {
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValue(createResponse([{ front: '<p>Manual result</p>', back: '' }]));
     mountEditor({ id: '5' }, {}, [{ ...basicNoteType(), markdown_field_ids: ['front', 'back'] }]);
+    await openPreviewPanel();
     await flush();
 
     expect(target.querySelector('[data-testid="note-preview-live"]')).toBeNull();
@@ -1048,6 +1072,7 @@ describe('unified note editor — lifecycle and routes', () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockReturnValue(pending.promise);
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     setField(FRONT, 'R');
     await flush();
@@ -1124,16 +1149,11 @@ describe('unified note editor — preview drawer below the desktop breakpoint', 
     mountEditor({ id: '5' });
     await flush();
 
-    // Closed by default: the panel is hidden below lg, and lg restores it as the second column.
-    expect(panel().classList.contains('hidden')).toBe(true);
-    expect(panel().className).toContain('lg:flex');
-    expect(panel().getAttribute('data-open')).toBeNull();
-    expect(panel().getAttribute('aria-hidden')).toBeNull();
-    // The way in exists only where the preview is not already on screen.
-    expect(toggle().className).toContain('lg:hidden');
-    expect(toggle().textContent?.trim()).toBe('预览');
+    expect(panel()).toBeNull();
+    expect(toggle().className).not.toContain('lg:hidden');
     expect(toggle().getAttribute('aria-expanded')).toBe('false');
-    expect(toggle().getAttribute('aria-controls')).toBe('note-preview-panel');
+    openDrawer();
+    await flush();
     // At lg and wider the panel is the sticky column, as before.
     expect(panel().parentElement?.className).toContain('lg:sticky');
     // A named landmark at both breakpoints: the heading names the panel, and nothing claims to be modal.
@@ -1151,6 +1171,7 @@ describe('unified note editor — preview drawer below the desktop breakpoint', 
       .mockResolvedValueOnce(createResponse([{ front: '<p>after</p>', back: '' }]));
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     setField(FRONT, 'first');
     await flush();
@@ -1201,8 +1222,7 @@ describe('unified note editor — preview drawer below the desktop breakpoint', 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flush();
 
-    expect(panel().getAttribute('data-open')).toBeNull();
-    expect(panel().classList.contains('hidden')).toBe(true);
+    expect(panel()).toBeNull();
     expect(toggle().getAttribute('aria-expanded')).toBe('false');
     // Focus goes back to the button that opened the drawer.
     expect(document.activeElement).toBe(toggle());
@@ -1224,16 +1244,17 @@ describe('unified note editor — preview drawer below the desktop breakpoint', 
     close.click();
     await flush();
 
-    expect(panel().getAttribute('data-open')).toBeNull();
+    expect(panel()).toBeNull();
     expect(document.activeElement).toBe(toggle());
   });
 
-  it('renders the desktop preview unchanged while the drawer stays closed', async () => {
+  it('renders the desktop preview when requested', async () => {
     vi.spyOn(apiClient, 'previewNote').mockResolvedValue(
       createResponse([{ front: '<p>desktop</p>', back: '<p>back</p>' }])
     );
 
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     setField(FRONT, 'Q');
     await flush();
@@ -1244,7 +1265,7 @@ describe('unified note editor — preview drawer below the desktop breakpoint', 
     expect(target.querySelector('[data-testid="note-preview-result"]')).toBeTruthy();
     expect(await previewFront()).toContain('desktop');
     expect(panel().className).toContain('max-h-[calc(100vh-3rem)]');
-    expect(panel().getAttribute('data-open')).toBeNull();
+    expect(panel().getAttribute('data-open')).toBe('true');
   });
 });
 
@@ -1578,15 +1599,13 @@ describe('unified note editor — media library picker', () => {
     const listMedia = vi.spyOn(apiClient, 'listMediaForPicker').mockResolvedValue({ items: [libraryItem], next_cursor: '' });
     const register = vi.spyOn(apiClient, 'registerDeckMediaName').mockResolvedValue({ name: registeredName });
     mountEditor({ id: '5' });
-    await flush();
+    await openPreviewPanel();
     const frame = frameFor(FRONT);
     fromFrame(frame, { type: 'ready' });
     await flush();
     const loadsBefore = loadCount(frame);
 
-    const button = target.querySelector(`[data-testid="${FRONT}-insert-library"]`) as HTMLButtonElement | null;
-    expect(button).toBeTruthy();
-    button!.click();
+    fromFrame(frame, { type: 'mediaLibrary' });
     await flush();
 
     expect(listMedia).toHaveBeenCalledWith('', {});
@@ -1651,6 +1670,7 @@ describe('unified note editor — preview pager', () => {
   it('shows a single card without a pager', async () => {
     vi.spyOn(apiClient, 'previewNote').mockResolvedValue(createResponse([{ front: '<p>ONLY</p>', back: '<p>a</p>' }]));
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     await typeAndPreview('Q');
     expect(pager()).toBeNull();
@@ -1660,6 +1680,7 @@ describe('unified note editor — preview pager', () => {
   it('shows one card at a time and steps through them without wrapping', async () => {
     vi.spyOn(apiClient, 'previewNote').mockResolvedValue(threeCards);
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     await typeAndPreview('Q');
 
@@ -1692,6 +1713,7 @@ describe('unified note editor — preview pager', () => {
       ]),
     );
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     await typeAndPreview('Q');
     button('next').click();
@@ -1702,6 +1724,7 @@ describe('unified note editor — preview pager', () => {
   it('keeps the chosen card while typing and moves to the last card when the cards shrink', async () => {
     const previewNote = vi.spyOn(apiClient, 'previewNote').mockResolvedValue(threeCards);
     mountEditor({ id: '5' });
+    await openPreviewPanel();
     await flush();
     await typeAndPreview('Q');
     button('next').click();
@@ -2074,5 +2097,51 @@ describe('note editor — Markdown', () => {
     expect(createNotes).toHaveBeenCalledWith('5', {
       notes: [{ note_type: 'nt-second', fields: { Front: { markdown: 'second' } }, tags: [] }],
     });
+  });
+});
+
+describe('block editor — note type contracts', () => {
+  it.each([
+    ['basic', '', ['front','back']],
+    ['basic_both','',['front','back']],
+    ['cloze','cloze_blanks',['text']],
+    ['typed','text',['prompt','answer','accept','ignore_case','ignore_whitespace','regex']],
+    ['numeric','numeric',['prompt','value','unit','tolerance_absolute','tolerance_relative']],
+    ['choice_single','choice_single',['question','options','answer']],
+    ['choice_multi','choice_multi',['question','options','answers']],
+    ['true_false','true_false',['statement','answer']],
+    ['list','list',['prompt','items','ordered']],
+    ['short_answer','short_answer',['prompt','reference']],
+  ] as [string,string,string[]][])('retains unchanged %s fields without requesting preview', async (kind,control,keys)=>{
+    const type=noteType(kind,kind,keys.map(k=>noteTypeField(k,k)));
+    const template=type.config.templates[0]!;
+    if(control)template.answer={control,bindings:Object.fromEntries(keys.map(k=>[k,k]))};
+    if(kind==='basic_both')type.config.templates.push({...template,id:'reverse'});
+    const fields=Object.fromEntries(keys.map(k=>[k,({
+      text:'hello {{c1::word}}',options:'A<br>B',answer:kind==='true_false'?'true':'0',answers:'0<br>1',
+      ordered:'false',items:'one<br>two',ignore_case:'true',ignore_whitespace:'false',
+      value:'0',tolerance_absolute:'0.01',tolerance_relative:'0.05'
+    } as Record<string,string>)[k]??'sample']));
+    const loaded=noteFixture({note_type:kind,fields});
+    vi.spyOn(apiClient,'getNote').mockResolvedValue(loaded);
+    const preview=vi.spyOn(apiClient,'previewNote');
+    const save=vi.spyOn(apiClient,'updateNote').mockResolvedValue(loaded);
+    mountEditor({id:'5',noteId:'9'},{},[type]);
+    await flush();
+    expect(target.querySelector('iframe[src*="blocks=1"]')).toBeTruthy();
+    expect(preview).not.toHaveBeenCalled();
+    submitForm();await flush();
+    expect(save.mock.calls[0]?.[1].fields).toEqual({...fields,source_url:''});
+  });
+  it('moves the correct answer with a reordered option',async()=>{
+    const type=noteType('multi','multi',['question','options','answers'].map(k=>noteTypeField(k,k)));
+    type.config.templates[0]!.answer={control:'choice_multi',bindings:{options:'options',answers:'answers'}};
+    const loaded=noteFixture({note_type:'multi',fields:{question:'Q',options:'A<br>B<br>C',answers:'0<br>2'}});
+    vi.spyOn(apiClient,'getNote').mockResolvedValue(loaded);
+    const save=vi.spyOn(apiClient,'updateNote').mockResolvedValue(loaded);
+    mountEditor({id:'5',noteId:'9'},{},[type]);await flush();
+    target.querySelector<HTMLButtonElement>('button[aria-label="下移"]')!.click();
+    await flush();submitForm();await flush();
+    expect(save.mock.calls[0]?.[1].fields).toMatchObject({options:'B<br>A<br>C',answers:'1<br>2'});
   });
 });

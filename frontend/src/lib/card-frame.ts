@@ -35,7 +35,12 @@ export const REVIEW_BACK_CSS = `:where(body){${REVIEW_TYPE_SCALE}}`;
 export const REVIEW_ANSWER_CSS = `:where(body){${REVIEW_TYPE_SCALE};font-weight:500}`;
 
 /** The note editor preview: the face keeps the page's default type scale. */
-export const NOTE_PREVIEW_CSS = `:where(body){${FACE_BASE}}`;
+export const NOTE_PREVIEW_CSS = `:where(body){${FACE_BASE}}
+html{overflow:hidden;}
+:where(#qa img:is([align="left" i], [align="center" i], [align="right" i])){display:block;float:none;max-width:100%;height:auto;}
+:where(#qa img[align="left" i]){margin-left:0;margin-right:auto;}
+:where(#qa img[align="center" i]){margin-left:auto;margin-right:auto;}
+:where(#qa img[align="right" i]){margin-left:auto;margin-right:0;}`;
 
 /**
  * The style string a frame receives: the view's engram face constant first, then the note type's own CSS.

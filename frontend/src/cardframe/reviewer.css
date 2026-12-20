@@ -136,6 +136,13 @@ body {
     display: revert;
   }
 
+  /* Block-editor image alignment is stored as an HTML attribute. */
+  #qa :where(img[align="center"]) {
+    display: block;
+    float: none;
+    margin-inline: auto;
+  }
+
   #qa :where(p, blockquote, figure, dl, dd, h1, h2, h3, h4, h5, h6, ul, ol, hr) {
     margin: revert;
   }

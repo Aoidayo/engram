@@ -12,7 +12,7 @@
    * the insertion point.
    */
   import { appVersion } from '../version';
-  import { t } from '../i18n';
+  import { t, localeStore } from '../i18n';
   import { handleTextareaTab } from '../text-indent';
   import { pickerErrorKeyFor, uploadErrorKeyFor } from '../media-upload';
   import { apiClient, type MediaItem } from '../api';
@@ -81,6 +81,9 @@
     testId: string;
     onvalue: (value: string) => void;
     /** Presentation options of this field; absent means the defaults (rich, expanded, left to right). */
+    blocks?: boolean;
+    cloze?: boolean;
+    onescape?: () => void;
     options?: RichFieldOptions;
     /** Uploads one file and returns its URL, deck media name and detected mime type. */
     upload?: (file: File) => Promise<MediaReference>;
@@ -98,10 +101,12 @@
     mediaBase?: string;
   }
 
-  let { value, label, testId, onvalue, options = {}, upload, pickMedia, mediaDeckId = '', mediaBase = '' }: Props = $props();
+  let { blocks=false, cloze=false, onescape, value, label, testId, onvalue, options = {}, upload, pickMedia, mediaDeckId = '', mediaBase = '' }: Props = $props();
 
   // The version segment only busts the iframe cache; a build without an injected version uses a fixed placeholder.
-  const src = $derived(`/edit-frame/${encodeURIComponent(appVersion() || 'dev')}`);
+  let fallback = $state(false);
+  const useBlocks = $derived(blocks && !fallback && !options.plainText);
+  const src = $derived(`/edit-frame/${encodeURIComponent(appVersion() || 'dev')}${useBlocks ? '?blocks=1' : ''}`);
 
   let iframe = $state<HTMLIFrameElement | null>(null);
   let ready = $state(false);
@@ -249,14 +254,23 @@
     iframe?.contentWindow?.postMessage(message, '*');
   }
 
+  const frameThemeTokens = ['background', 'foreground', 'surface', 'muted', 'muted-foreground', 'border', 'input', 'ring', 'popover', 'selected', 'radius'] as const;
+  function frameTheme(): Record<string, string> {
+    if (!useBlocks) return {};
+    const style = getComputedStyle(document.documentElement);
+    return Object.fromEntries(frameThemeTokens.map((name) => [name, style.getPropertyValue('--' + name).trim()]));
+  }
+
   function sendTheme(): void {
     if (!ready) return;
-    send({ type: 'theme', dark: document.documentElement.classList.contains('dark') });
+    send({ type: 'theme', dark: document.documentElement.classList.contains('dark'), tokens: frameTheme() });
   }
 
   function sendLoad(html: string): void {
     send({
-      type: 'load',
+      type: 'load', locale: $localeStore, cloze, library: !!pickMedia, canUpload: !!upload,
+      libraryLabel: $t('media.open'),
+      tokens: frameTheme(),
       html,
       plainText,
       rtl,
@@ -524,6 +538,15 @@
     }
   }
 
+  async function copyCode(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success($t('blocks.code_copied'));
+    } catch {
+      toast.error($t('notes.copy_failed'));
+    }
+  }
+
   function onMessage(event: MessageEvent): void {
     const frame = iframe;
     if (!frame || event.source !== frame.contentWindow) return;
@@ -531,6 +554,19 @@
     if (!isRecord(data) || typeof data.type !== 'string') return;
 
     switch (data.type) {
+      case 'fallback':
+        if (useBlocks) { ready=false; fallback=true; themedFrame=null; }
+        return;
+      case 'escape': onescape?.(); return;
+      case 'markdownDialog':
+        if (useBlocks && typeof data.source==='string') showDialog('markdown',data.source,'',!!data.source);
+        return;
+      case 'mediaLibrary':
+        if (useBlocks && pickMedia) pickerOpen = true;
+        return;
+      case 'copyCode':
+        if (useBlocks && typeof data.text === 'string') void copyCode(data.text);
+        return;
       case 'ready':
         ready = true;
         loadedSignature = '';
@@ -615,9 +651,12 @@
 
   $effect(() => {
     window.addEventListener('message', onMessage);
+    const dismiss = () => { if (useBlocks) send({ type: 'dismissBlockMenu' }); };
+    window.addEventListener('pointerdown', dismiss, true);
     return () => {
       disposed = true;
       window.removeEventListener('message', onMessage);
+      window.removeEventListener('pointerdown', dismiss, true);
     };
   });
 </script>
@@ -637,8 +676,11 @@
   </button>
 {/snippet}
 
-<div class="field-frame @container" data-testid="{testId}-frame">
-  {#if !plainText}
+<div class="field-frame @container" class:block-field-shell={useBlocks} data-testid="{testId}-frame">
+  {#if fallback}<p class="p-2 text-xs text-muted-foreground">{$t('blocks.fallback')}</p>{/if}
+  {#if useBlocks}
+    <!-- The block frame renders one toolbar, including the media controls. -->
+  {:else if !plainText}
     <div
       class="field-frame-header flex flex-wrap items-center gap-x-0.5 gap-y-1 px-1.5 py-1 @max-sm:gap-x-1"
       role="group"
@@ -1198,3 +1240,17 @@
 {#if pickMedia}
   <MediaPicker bind:open={pickerOpen} deckId={mediaDeckId} onchoose={chooseFromLibrary} testId="{testId}-media-picker" />
 {/if}
+
+<style>
+  .block-field-shell {
+    margin-top: .375rem;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--background);
+  }
+  .block-field-shell:focus-within {
+    border-color: var(--input);
+  }
+</style>

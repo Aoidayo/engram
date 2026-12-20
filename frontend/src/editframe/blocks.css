@@ -1,0 +1,418 @@
+/* The parent sizes this frame to its content. A transient inner scrollbar would reflow the document. */
+html.block-edit-frame, html.block-edit-frame body { overflow: hidden; }
+
+.blocks {
+  padding: 12px 16px 22px 34px;
+  min-height: 88px;
+  line-height: 1.7;
+  font-size: 15px;
+}
+.blocks p,
+.blocks h1,
+.blocks h2,
+.blocks h3,
+.blocks ul,
+.blocks ol {
+  margin: 0.32em 0;
+}
+.blocks p:only-child:has(> br:only-child)::before {
+  content: attr(data-placeholder);
+  color: #888;
+  pointer-events: none;
+  float: left;
+  height: 0;
+}
+.blocks:has(> p:only-child > br:only-child)::before {
+  content: attr(data-hint);
+  position: absolute;
+  color: #888;
+  pointer-events: none;
+  margin-top: 0.32em;
+}
+.blocks blockquote {
+  margin: 8px 0;
+  padding-left: 14px;
+  border-left: 3px solid #94a3b8;
+}
+.blocks pre,
+.blocks code,
+.blocks [data-engram-markdown] {
+  background: #80809014;
+  border-radius: 6px;
+  padding: 2px 4px;
+}
+.blocks pre,
+.blocks [data-engram-markdown] {
+  padding: 12px;
+  overflow: auto;
+  margin: 8px 0;
+}
+.blocks pre code {
+  background: none;
+  padding: 0;
+}
+.blocks a,
+.blocks .hljs-keyword,
+.blocks .hljs-title {
+  color: #4285ec;
+}
+.blocks .hljs-string,
+.blocks .hljs-number {
+  color: #059669;
+}
+.blocks .hljs-comment {
+  color: #888;
+}
+.blocks .blank {
+  background: #3b82f61a;
+  color: #4788ef;
+  border-bottom: 1px dashed;
+}
+.blocks .tableWrapper {
+  overflow: auto;
+}
+.blocks table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.blocks td,
+.blocks th {
+  min-width: 40px;
+  border: 1px solid #8886;
+  padding: 3px 8px;
+  position: relative;
+}
+.blocks th,
+.blocks .selectedCell {
+  background: #80809018;
+}
+.blocks [data-type='taskList'] {
+  list-style: none;
+  padding-left: 0;
+}
+.blocks [data-type='taskItem'] {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.blocks [data-type='taskItem'] > div {
+  flex: 1;
+}
+.blocks img {
+  height: auto;
+  max-width: 100%;
+}
+/* The image alignment lives on the saved img, but the resize wrapper owns its position. */
+.blocks [data-resize-container][data-node='image'] > [data-resize-wrapper] {
+  max-width: 100%;
+}
+.blocks [data-resize-wrapper] > img {
+  display: block;
+  float: none;
+}
+.blocks [data-resize-container][data-node='image']:has(> [data-resize-wrapper] > img[align='left']) {
+  justify-content: left;
+}
+.blocks [data-resize-container][data-node='image']:has(> [data-resize-wrapper] > img[align='center']) {
+  justify-content: center;
+}
+.blocks [data-resize-container][data-node='image']:has(> [data-resize-wrapper] > img[align='right']) {
+  justify-content: right;
+}
+.blocks [data-resize-container][data-node='image'].ProseMirror-selectednode {
+  outline: none;
+}
+.blocks [data-resize-container][data-node='image'].ProseMirror-selectednode > [data-resize-wrapper] {
+  outline: 2px solid #4387ff;
+}
+.blocks .ProseMirror-selectednode:not([data-node='image']) {
+  outline: 2px solid #4387ff;
+}
+.blocks [data-resize-handle] {
+  background: #4387ff;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.blocks [data-resize-container]:not(.ProseMirror-selectednode):not(:hover) [data-resize-handle] {
+  visibility: hidden;
+}
+.block-actions,
+.block-menu,
+.block-grip {
+  position: absolute;
+  z-index: 5;
+  max-width: calc(100% - 16px);
+}
+.block-actions[hidden] { display: none; }
+/* An iframe can be narrow on desktop; do not use the toolkit's borderless mobile variant. */
+.block-actions:not([hidden]) {
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  width: max-content;
+  padding: 3px;
+  border: 1px solid var(--eg-input);
+  border-radius: var(--eg-radius);
+  background: var(--eg-popover);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.12);
+}
+.block-menu {
+  box-sizing: border-box;
+  width: 218px;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid light-dark(#e4e4e7, #3f3f46);
+  border-radius: 9px;
+  background: light-dark(#fff, #18181b);
+  box-shadow: 0 5px 16px #0002;
+}
+.block-menu-heading {
+  padding: 5px 8px 3px;
+  color: light-dark(#71717a, #a1a1aa);
+  font-size: 11px;
+  font-weight: 600;
+}
+.block-menu .tiptap-button {
+  height: 29px;
+  gap: 8px;
+  border-radius: 5px;
+  padding-inline: 8px;
+  font-size: 13px;
+}
+.block-menu-symbol {
+  width: 16px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 12px;
+  opacity: .75;
+}
+.block-menu .tiptap-button:not([data-block-current]):is(:hover, :focus-visible) {
+  background: transparent;
+}
+.block-menu .tiptap-button[data-block-current] {
+  background: light-dark(#f0f0f2, #2c2c31);
+  color: inherit;
+}
+.block-menu .tiptap-button[data-block-current]:focus-visible {
+  outline: 1px solid light-dark(#d4d4d8, #52525b);
+  outline-offset: -1px;
+}
+/* The edit frame does not load the app stylesheet. Match the shell scrollbar here. */
+:is(.block-menu, .block-code-languages)::-webkit-scrollbar {
+  width: 6px;
+}
+:is(.block-menu, .block-code-languages)::-webkit-scrollbar-track {
+  background: transparent;
+}
+:is(.block-menu, .block-code-languages)::-webkit-scrollbar-thumb {
+  background: light-dark(#d4d4d8, #3f3f46);
+  border-radius: 9999px;
+}
+:is(.block-menu, .block-code-languages)::-webkit-scrollbar-thumb:hover {
+  background: light-dark(#a1a1aa, #52525b);
+}
+@supports not selector(::-webkit-scrollbar) {
+  :is(.block-menu, .block-code-languages) {
+    scrollbar-width: thin;
+    scrollbar-color: light-dark(#d4d4d8, #3f3f46) transparent;
+  }
+}
+.block-grip {
+  left: 4px;
+  padding: 0 4px;
+  cursor: grab;
+  font-size: 18px;
+  color: #888;
+  background: transparent;
+  border: 0;
+}
+#editor.dragging:after {
+  content: '';
+  position: absolute;
+  top: var(--line);
+  left: 30px;
+  right: 10px;
+  border-top: 2px solid #4387ff;
+  pointer-events: none;
+}
+
+.block-code {
+  position: relative;
+  margin: 8px 0;
+  border: 1px solid #8884;
+  border-radius: 8px;
+  background: #80809014;
+}
+.blocks .block-code > pre {
+  margin: 0;
+  padding: 10px 13px 12px;
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.block-code-toolbar {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 7px;
+  border-bottom: 1px solid var(--tt-toolbar-border-color);
+  gap: 4px;
+  font: 12px system-ui, sans-serif;
+}
+.block-code-picker {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-start: 7px;
+  z-index: 6;
+  width: min(248px, calc(100% - 14px));
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid light-dark(#dedee3, #43434b);
+  border-radius: 10px;
+  background: light-dark(#fff, #242428);
+  box-shadow: 0 8px 24px #0002;
+}
+.block-code-picker[hidden] { display: none; }
+.block-code-picker .tiptap-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 32px;
+  border: 1px solid light-dark(#d9d9e1, #4a4a53);
+  border-radius: 6px;
+  padding: 0 9px;
+  background: light-dark(#fafafa, #19191d);
+}
+.block-code-picker .tiptap-input:focus-visible {
+  outline: 2px solid light-dark(#94b7f7, #6f96da);
+  outline-offset: -1px;
+}
+.block-code-languages {
+  max-height: 200px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  margin-top: 5px;
+}
+.block-code-languages .tiptap-button {
+  min-height: 29px;
+  border-radius: 5px;
+  padding-inline: 9px;
+  text-align: start;
+}
+.block-code-languages .tiptap-button[aria-selected='true']::after {
+  content: '✓';
+  margin-inline-start: auto;
+}
+.block-code-empty { padding: 8px 9px; opacity: .7; }
+
+/* Only positioning and editor-specific layout; control colors and shapes come from Tiptap UI. */
+.block-field-toolbar {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--tt-toolbar-border-color);
+  background: var(--tt-toolbar-bg-color);
+}
+.block-field-toolbar .tiptap-toolbar {
+  /* A narrow desktop preview column is not a mobile viewport. Keep the bar in flow at every width. */
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+.block-actions [data-ui-host], .block-menu [data-ui-host], .block-code-languages [data-ui-host] { min-width: 0; }
+.block-menu .tiptap-button, .block-code-languages .tiptap-button { width: 100%; justify-content: flex-start; }
+.block-code-toolbar .tiptap-button { height: 26px; font-size: 12px; }
+.block-code-toolbar .tiptap-button svg { width: 14px; height: 14px; }
+
+
+.block-grip { width: 22px; height: 22px; padding: 0; line-height: 1; border-radius: 5px; }
+.block-grip:not([hidden]) { display: grid; place-items: center; }
+.block-grip svg { width: 13px; height: 13px; fill: currentColor; }
+.block-grip:hover { background: var(--tt-toolbar-border-color); }
+.block-code-toolbar [data-ui-host] { min-width: 0; }
+.block-code-toolbar [data-ui-host]:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Use the host app's theme tokens rather than the Tiptap demo palette. */
+:root {
+  --eg-background: light-dark(#fff, #09090b);
+  --eg-foreground: light-dark(#18181b, #f4f4f5);
+  --eg-surface: light-dark(#fafafa, #111113);
+  --eg-muted: light-dark(#f4f4f5, #1c1c1f);
+  --eg-muted-foreground: light-dark(#71717a, #a1a1aa);
+  --eg-border: light-dark(#e7e7ea, #27272a);
+  --eg-input: light-dark(#e4e4e7, #3f3f46);
+  --eg-ring: light-dark(#2563eb, #60a5fa);
+  --eg-popover: light-dark(#fff, #18181b);
+  --eg-selected: light-dark(#ededf0, #27272a);
+  --eg-radius: .5rem;
+}
+.block-field-toolbar {
+  padding: 5px 10px 4px;
+  border-color: transparent;
+  background: transparent;
+}
+.block-field-toolbar .tiptap-button, .block-code-toolbar .tiptap-button {
+  --tt-button-default-text-color: var(--eg-muted-foreground);
+  --tt-button-default-icon-color: var(--eg-muted-foreground);
+  --tt-button-hover-bg-color: var(--eg-selected);
+  --tt-button-hover-text-color: var(--eg-foreground);
+  --tt-button-hover-icon-color: var(--eg-foreground);
+  border-radius: calc(var(--eg-radius) - 2px);
+}
+.block-field-toolbar button[aria-controls='insert-block-menu'] {
+  padding-inline: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--eg-muted-foreground);
+}
+.block-field-toolbar button[aria-controls='insert-block-menu']:is(:hover, [aria-expanded='true']) {
+  background: var(--eg-selected);
+}
+.block-menu, .block-code-picker {
+  background: var(--eg-popover);
+  border-color: var(--eg-border);
+  border-radius: var(--eg-radius);
+  color: var(--eg-foreground);
+}
+.block-menu-heading { color: var(--eg-muted-foreground); }
+.block-menu .tiptap-button[data-block-current] { background: var(--eg-selected); }
+.block-code {
+  margin: 12px 0;
+  border-color: var(--eg-border);
+  border-radius: var(--eg-radius);
+  background: var(--eg-surface);
+}
+.block-code-toolbar {
+  padding: 4px 8px;
+  border-color: var(--eg-border);
+}
+.blocks .block-code > pre {
+  padding: 12px 14px;
+  border-radius: 0 0 var(--eg-radius) var(--eg-radius);
+  font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--eg-foreground);
+}
+.block-code-picker .tiptap-input {
+  background: var(--eg-background);
+  border-color: var(--eg-input);
+  color: var(--eg-foreground);
+}
+.block-code-picker .tiptap-input:focus-visible { outline-color: var(--eg-ring); }
+
+.block-field-toolbar .tiptap-toolbar { background: transparent; }
+.block-field-toolbar .tiptap-toolbar > .tiptap-toolbar-group > .tiptap-separator { opacity: .5; }
+.block-code { background: var(--eg-muted); border-color: transparent; }
+.block-code-toolbar { border-bottom: 0; padding-bottom: 0; }
+.blocks .block-code > pre { padding-top: 6px; }
+/* The saved language gets a checkmark; only the navigation target gets a fill. */
+.block-code-languages .tiptap-button[role='option'] {
+  background: transparent;
+  color: var(--eg-foreground);
+  transition-property: none;
+}
+.block-code-languages .tiptap-button[role='option'][data-language-current] {
+  background: var(--eg-selected);
+}
+
+.block-menu [data-ui-host] > .tiptap-button { transition-property: none; }

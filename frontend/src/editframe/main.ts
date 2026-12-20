@@ -8,5 +8,9 @@ import { createRuntime } from './runtime';
  * No application stylesheet is imported: the editing surface must stay the same whatever the SPA
  * theme does, and the frame document is served with the frame's own sandbox CSP.
  */
-const runtime = createRuntime();
-runtime.signalReady();
+const params = new URLSearchParams(location.search);
+if (params.has('blocks')) {
+  void import('./blocks').catch(() => parent.postMessage({ type: 'fallback' }, '*'));
+} else {
+  createRuntime().signalReady();
+}

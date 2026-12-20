@@ -419,7 +419,7 @@ describe('NoteEditView cloze alternatives integration', () => {
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
     await flush();
     expect(target.querySelector('[data-testid="cloze-alternatives-editor"]')).toBeNull();
-    expect(target.querySelector('[data-testid="cloze-alternatives-save-first"]')).not.toBeNull();
+    expect(target.querySelector('[data-testid="cloze-identify-draft"]')).not.toBeNull();
 
     target.querySelector<HTMLButtonElement>('[data-testid="note-submit"]')!.click();
     await flush();
