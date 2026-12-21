@@ -16,3 +16,4 @@ Codex 任务方案统一放在 `docs/codex/<主题>/`，目录使用简短的任
   [任务清单](codex/sync/todo.md) ·
   [设计文档](codex/sync/设计文档.md) ·
   [增量协议](codex/sync/增量协议.md)
+- Engram 图标：[设计文档](codex/icon/设计文档.md)
