@@ -426,3 +426,16 @@ milestone that holds no open task loses its section and heading.
 **Who edits the file.** Only the parent, with the user present. A subagent must never edit
 `ROADMAP.md` or any other project-context file (see section 5); it reports progress instead, and
 the parent verifies that report before acting on it.
+
+---
+
+## 8. Codex planning documents
+
+- Store every Codex plan under `docs/codex/<branch>/`, where `<branch>` is the branch name
+  without its `codex/` prefix. For example, branch `codex/card-table-links` uses
+  `docs/codex/card-table-links/`.
+- Each plan directory contains `plan.md` for the implementation plan and `todo.md` for the
+  checklist and acceptance records. Design and protocol documents for the same task stay in
+  that directory beside them.
+- Do not place Codex plan documents under product documentation directories such as
+  `docs/client/`. Keep links relative to the plan directory and update them when files move.
