@@ -7,7 +7,7 @@ import (
 )
 
 // editFramePath is the route prefix of the rich-text editing frame page. Like the card frame's route, the
-// path segment after it is a build version used only for cache busting, and the handler ignores its value.
+// path segment after it is a build version used only for cache busting, for legacy callers.
 const editFramePath = "/edit-frame/:version"
 
 // registerEditFrameRoutes mounts the rich-text editing frame page. It is public like the SPA shell: the
@@ -27,6 +27,9 @@ func editFrameCSP(origin string) string {
 	return frameCSP(origin, origin)
 }
 
+// Bump the prefix when changing the sandbox policy independently of the frame HTML.
+func blockFrameVersion(body []byte) string { return "b1-" + indexHashOf(body) }
+
 // editFrame serves the rich-text editing frame document.
 //
 // The editing area has the card frame's sandbox isolation: the field HTML is untrusted note content,
@@ -41,7 +44,9 @@ func (s *Server) editFrame(c *gin.Context) {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	if lang := requestLocale(c); lang != "" {
+	// Block frames receive their locale from the parent, never from a cached cookie variant.
+	immutable := c.Query("blocks") == "1" && c.Param("version") == blockFrameVersion(body)
+	if lang := requestLocale(c); !immutable && lang != "" {
 		body = setHTMLLang(body, lang)
 	}
 
@@ -51,13 +56,17 @@ func (s *Server) editFrame(c *gin.Context) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Del("X-Frame-Options")
 
+	if immutable {
+		h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else {
+		h.Set("Cache-Control", "no-cache, must-revalidate")
+	}
 	etag := `"` + indexHashOf(body) + `"`
 	if c.GetHeader("If-None-Match") == etag {
 		c.Status(http.StatusNotModified)
 		return
 	}
 
-	h.Set("Cache-Control", "no-cache, must-revalidate")
 	h.Set("ETag", etag)
 	c.Data(http.StatusOK, "text/html; charset=utf-8", body)
 }

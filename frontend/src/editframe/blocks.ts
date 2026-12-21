@@ -839,6 +839,7 @@ window.addEventListener('message', (e) => {
     post({ type: 'themed' });
   }
   if (d.type === 'load' && typeof d.html === 'string') {
+    document.documentElement.lang = d.locale === 'en' ? 'en' : 'zh-CN';
     localeStore.set(d.locale === 'en' ? 'en' : 'zh-CN');
     try { load(d); } catch { post({type:'fallback'}); }
   }

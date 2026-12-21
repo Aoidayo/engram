@@ -92,3 +92,15 @@ func TestEditFrameRejectsEmptyBuildEntry(t *testing.T) {
 		t.Errorf("GET /edit-frame/v1 without an editor entry status = %d, want 404", code)
 	}
 }
+
+func TestBlockFrameCacheVersion(t *testing.T) {
+	srv, _, _, _, _ := newNotesServer(t)
+	body := srv.shell.EditFrameHTML()
+	path := "/edit-frame/" + blockFrameVersion(body)
+	for url, want := range map[string]bool{path + "?blocks=1": true, path: false, path + "old?blocks=1": false} {
+		rec := getWithCookies(t, srv, url, nil)
+		if rec.Code != 200 || strings.Contains(rec.Header().Get("Cache-Control"), "immutable") != want || (want && rec.Body.String() != string(body)) {
+			t.Errorf("wrong frame or cache policy: %s", url)
+		}
+	}
+}

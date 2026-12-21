@@ -270,6 +270,9 @@ func (s *Shell) rebuild() {
 	if len(s.shellBlock) > 0 {
 		index = injectBeforeHeadEnd(index, s.shellBlock)
 	}
+	if len(s.rawEditFrame) > 0 {
+		index = injectBeforeHeadEnd(index, []byte(`<meta name="block-frame" content="`+blockFrameVersion(s.rawEditFrame)+`">`))
+	}
 	s.indexHTML = index
 
 	// The frame entry is a minimal document: only the Vite entry tags plus the MathJax meta, so it never reads a cookie and never

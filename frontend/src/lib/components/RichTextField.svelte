@@ -11,6 +11,7 @@
    * frame keeps the last caret it saw, so a click that moves focus into the toolbar does not lose
    * the insertion point.
    */
+  import { blockFrameURL, type prepareFrames } from '../blockFrames';
   import { appVersion } from '../version';
   import { t, localeStore } from '../i18n';
   import { handleTextareaTab } from '../text-indent';
@@ -75,6 +76,7 @@
   }
 
   interface Props {
+    frames?: ReturnType<typeof prepareFrames>;
     value: string;
     /** The field's visible name, used to name each action for assistive technology. */
     label: string;
@@ -101,12 +103,12 @@
     mediaBase?: string;
   }
 
-  let { blocks=false, cloze=false, onescape, value, label, testId, onvalue, options = {}, upload, pickMedia, mediaDeckId = '', mediaBase = '' }: Props = $props();
+  let { frames, blocks=false, cloze=false, onescape, value, label, testId, onvalue, options = {}, upload, pickMedia, mediaDeckId = '', mediaBase = '' }: Props = $props();
 
   // The version segment only busts the iframe cache; a build without an injected version uses a fixed placeholder.
   let fallback = $state(false);
   const useBlocks = $derived(blocks && !fallback && !options.plainText);
-  const src = $derived(`/edit-frame/${encodeURIComponent(appVersion() || 'dev')}${useBlocks ? '?blocks=1' : ''}`);
+  const src = $derived(useBlocks ? blockFrameURL() : `/edit-frame/${encodeURIComponent(appVersion() || 'dev')}`);
 
   let iframe = $state<HTMLIFrameElement | null>(null);
   let ready = $state(false);
@@ -547,6 +549,37 @@
     }
   }
 
+  function mountBlockFrame(host: HTMLElement) {
+    const prepared = frames?.take(host);
+    const frame = prepared?.frame ?? document.createElement('iframe');
+    if (!prepared) {
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.allow = 'autoplay';
+      frame.src = src;
+      host.append(frame);
+    }
+    iframe = frame;
+    if (prepared?.ready) {
+      ready = true;
+      loadedSignature = '';
+      sendTheme();
+      sendWrap();
+    }
+    $effect(() => {
+      frame.title = label;
+      frame.dataset.testid = testId;
+      frame.className = 'block w-full border-0 bg-transparent' + (frameShown ? '' : ' invisible');
+      frame.style.height = frameHeight + 'px';
+    });
+    return { destroy() {
+      frame.remove();
+      if (iframe === frame) {
+        iframe = null;
+        ready = false;
+      }
+    } };
+  }
+
   function onMessage(event: MessageEvent): void {
     const frame = iframe;
     if (!frame || event.source !== frame.contentWindow) return;
@@ -923,7 +956,9 @@
       </button>
     </div>
   {/if}
-  {#if expanded}
+  {#if expanded && useBlocks}
+    <div class="contents" use:mountBlockFrame></div>
+  {:else if expanded}
     <iframe
       bind:this={iframe}
       class="block w-full border-0 bg-transparent {frameShown ? '' : 'invisible'}"

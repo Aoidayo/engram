@@ -1,5 +1,6 @@
 <script lang="ts">
   import Skeleton from '../components/ui/Skeleton.svelte';
+  import { prepareFrames } from '../blockFrames';
   import { warmEditor } from '../warmEditor';
   import { onMount, tick, untrack } from 'svelte';
   import TagInput from '../components/TagInput.svelte';
@@ -155,6 +156,7 @@
   let previewReady = $state(false);
 
   // Non-reactive control slots: no state may be written after unmount; generation guarantees only the latest request can land.
+  let frames = $state.raw<ReturnType<typeof prepareFrames>>();
   let disposed = false;
   let previewGeneration = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -457,6 +459,7 @@
     loadError = false;
     metaError = false;
     typeProblem = '';
+    const noteRequest = isCreate ? null : apiClient.getNote(noteId).catch(() => null);
     // The deck's note types are the only field metadata: without them the form cannot be built.
     try {
       const response = await apiClient.listNoteTypes(deckId);
@@ -487,7 +490,7 @@
         }
       } else {
         // Read the target note directly by its public id; a note that does not belong to the deck in the address is treated as "does not exist", and cross-deck editing is forbidden.
-        const loaded = await apiClient.getNote(noteId);
+        const loaded = await noteRequest;
         if (disposed) return;
         const loadedNote = loaded && String(loaded.deck_id) === deckId ? loaded : null;
         note = loadedNote;
@@ -881,10 +884,12 @@
   }
 
   onMount(() => {
-    void load();
+    void load().finally(async () => { await tick(); frames?.dispose(); });
     warmEditor(false);
+    frames = prepareFrames();
     return () => {
       // Unmount/route change: stop the pending debounce and make every in-flight callback exit before writing state.
+      frames?.dispose();
       disposed = true;
       clearPreviewTimer();
     };
@@ -1110,7 +1115,7 @@
                     {/key}
                   {:else if editorMode === 'blocks' && !field.plain_text}
                     {#key noteTypeId + ':' + draftEpoch + ':' + editorMode}
-                      <RichTextField blocks cloze={key===clozeTextFieldName} {label} value={html} testId="note-field-{key}"
+                      <RichTextField blocks {frames} cloze={key===clozeTextFieldName} {label} value={html} testId="note-field-{key}"
                         options={fieldOptions[key]} upload={uploadMarkdownImage} mediaBase={fieldMediaBase}
                         mediaDeckId={deckId} pickMedia={pickFieldMedia} onvalue={v=>fields[key]=v} onescape={escapeEditor}/>
                     {/key}
