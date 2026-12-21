@@ -64,6 +64,8 @@ function render(host: HTMLElement, ui: ReactNode) {
 }
 
 export function clearOfficialUI(parent: HTMLElement) {
+  roots.get(parent)?.unmount();
+  roots.delete(parent);
   for (const host of Array.from(parent.querySelectorAll<HTMLElement>('[data-ui-host]'))) {
     roots.get(host)?.unmount();
   }

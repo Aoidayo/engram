@@ -36,3 +36,35 @@ test('block frames start during metadata fetch and receive only the validated fi
   await page.goto(path + '/notes/new');
   await expect(page.getByTestId('note-field-front').contentFrame().locator('.ProseMirror')).toHaveText('');
 });
+
+test('reuses only reset sandboxes across notes and never restores old text on undo', async ({ page }) => {
+  page.on('pageerror', error => console.error(error.message));
+  await signIn(page);
+  const deck = (await api(page, 'POST', '/api/v1/decks', { name: 'Isolation' })).json as { id: string };
+  const path = '/decks/' + deck.id;
+  const endpoint = '/api/v1' + path;
+  const type = (await api(page, 'POST', endpoint + '/note-types', { stock_id: 'engram:basic' })).json as { id: string };
+  await api(page, 'POST', endpoint + '/notes', {
+    notes: ['Alpha', 'Beta'].map(front => ({ note_type: type.id, fields: { front, back: front + ' answer' } })),
+  });
+  let requests = 0;
+  page.on('request', req => { if (req.url().includes('/edit-frame/')) requests++; });
+  await page.goto(path);
+  const edit = async (text: string) => {
+    const row = page.locator('[data-testid^=note-card-]').filter({ hasText: text });
+    await row.locator('[data-testid^=edit-note-]').click();
+    const front = page.getByTestId('note-field-front').contentFrame().locator('.ProseMirror');
+    await expect(front).toHaveText(text);
+    await expect(page.getByTestId('note-field-back').contentFrame().locator('.ProseMirror')).toHaveText(text + ' answer');
+    return front;
+  };
+  const first = await edit('Alpha');
+  await first.press('End');
+  await first.pressSequentially(' secret');
+  await expect(first).toContainText('secret');
+  await page.goBack();
+  const second = await edit('Beta');
+  await second.press('ControlOrMeta+z');
+  await expect(second).toHaveText('Beta');
+  expect(requests).toBe(2);
+});

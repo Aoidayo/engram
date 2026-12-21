@@ -550,7 +550,11 @@
   }
 
   function mountBlockFrame(host: HTMLElement) {
-    const prepared = frames?.take(host);
+    const prepared = frames?.take(host, () => {
+      iframe = null;
+      ready = false;
+      themedFrame = null;
+    });
     const frame = prepared?.frame ?? document.createElement('iframe');
     if (!prepared) {
       frame.setAttribute('sandbox', 'allow-scripts');
@@ -572,7 +576,8 @@
       frame.style.height = frameHeight + 'px';
     });
     return { destroy() {
-      frame.remove();
+      if (prepared) prepared.destroy();
+      else frame.remove();
       if (iframe === frame) {
         iframe = null;
         ready = false;

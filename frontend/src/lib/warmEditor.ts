@@ -1,13 +1,16 @@
-// Populate the HTTP cache without evaluating frame code in the application.
+import { prepareFrames } from './blockFrames';
 let started = false;
 export function warmEditor(idle: boolean) {
-  if (started) return;
   const connection = (navigator as Navigator & {
     connection?: { saveData?: boolean; effectiveType?: string };
   }).connection;
   if (idle && (connection?.saveData || connection?.effectiveType?.includes('2g'))) return;
 
   function start() {
+    if ('moveBefore' in document.body) {
+      if (idle) prepareFrames();
+      return;
+    }
     if (started) return;
     const files = document.querySelector<HTMLMetaElement>('meta[name="editor-assets"]')?.content;
     if (!files) return;

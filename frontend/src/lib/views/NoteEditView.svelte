@@ -884,12 +884,11 @@
   }
 
   onMount(() => {
-    void load().finally(async () => { await tick(); frames?.dispose(); });
+    void load();
     warmEditor(false);
     frames = prepareFrames();
     return () => {
       // Unmount/route change: stop the pending debounce and make every in-flight callback exit before writing state.
-      frames?.dispose();
       disposed = true;
       clearPreviewTimer();
     };

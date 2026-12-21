@@ -34,7 +34,7 @@ async function seedDeck(page: Page, name: string): Promise<{ deckId: string; typ
 /** The editing frame of the first rich-text field, once it is shown. */
 async function firstEditFrame(page: Page): Promise<Frame> {
   await expect(page.locator('iframe[src^="/edit-frame/"]').first()).toBeVisible();
-  const frame = page.frames().find((candidate) => candidate.url().includes('/edit-frame/'));
+  const frame = await (await page.getByTestId('note-field-front').elementHandle())?.contentFrame();
   expect(frame).toBeTruthy();
   return frame!;
 }
@@ -104,6 +104,8 @@ test('pasting an image selects four resize handles and saves its new width on th
   const { deckId } = await seedDeck(page, 'Rich text image resize');
   await page.setViewportSize({ width: 1500, height: 1000 });
   await page.goto(`/decks/${deckId}/notes/new`);
+  // The keyboard resize overlay belongs to the classic editor.
+  await page.getByTestId('note-editor-mode-rich').click();
   const frame = await firstEditFrame(page);
   const editor = frame.locator('#editor');
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -167,7 +169,7 @@ test('pastes an image file through the sandbox without changing its bytes', asyn
   const { deckId } = await seedDeck(page, 'Clipboard file image');
   await page.goto(`/decks/${deckId}/notes/new`);
   const frame = await firstEditFrame(page);
-  const editor = frame.locator('#editor');
+  const editor = frame.locator('#editor .ProseMirror');
   await editor.focus();
 
   const uploaded = page.waitForResponse((res) =>
