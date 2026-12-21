@@ -185,7 +185,7 @@ func runServe(ctx context.Context) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv, err := newWebServer(ctx, cfg, db, logger)
+	srv, err := newCentralWebServer(ctx, cfg, db, logger)
 	if err != nil {
 		return err
 	}
@@ -278,6 +278,16 @@ func runServe(ctx context.Context) error {
 // runServe and the integration tests share this single assembly path, so test dependencies do not drift from production.
 // ctx is the process context: the job runner started here runs on it, so a signal cancels the running subprocess.
 func newWebServer(ctx context.Context, cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*web.Server, error) {
+	return newWebServerWithSync(ctx, cfg, db, logger, false)
+}
+
+// newCentralWebServer enables incremental recording for central web writes.
+// Local client cores keep the same handlers without writing central outbox rows.
+func newCentralWebServer(ctx context.Context, cfg *config.Config, db *gorm.DB, logger *slog.Logger) (*web.Server, error) {
+	return newWebServerWithSync(ctx, cfg, db, logger, true)
+}
+
+func newWebServerWithSync(ctx context.Context, cfg *config.Config, db *gorm.DB, logger *slog.Logger, syncChanges bool) (*web.Server, error) {
 	// Trusted proxy list: parsed and validated at startup, and an invalid entry refuses startup outright.
 	// Empty by default = trust no proxy, so ClientIP() falls back to RemoteAddr.
 	trustedProxies, err := cfg.TrustedProxies()
@@ -329,7 +339,8 @@ func newWebServer(ctx context.Context, cfg *config.Config, db *gorm.DB, logger *
 		// Inline media inside deck packages: the byte root directory is the same as media storage.
 		MediaRoot: mediaStore.Root(),
 		// The upload ticket returns an absolute URL so agents can upload directly.
-		BaseURL: cfg.Get(config.KeyBaseURL).Value,
+		BaseURL:          cfg.Get(config.KeyBaseURL).Value,
+		SyncCursorSecret: []byte(cfg.Get(config.KeyEncryptionKey).Value),
 	})
 	if err != nil {
 		return nil, err
@@ -364,9 +375,10 @@ func newWebServer(ctx context.Context, cfg *config.Config, db *gorm.DB, logger *
 		return nil, err
 	}
 	webSrv, err := web.New(cfg.Get(config.KeyHTTPAddr).Value, web.Deps{
-		DevGzip: parseBool(cfg.Get(config.KeyDevGzip).Value),
-		DB:      db,
-		Logger:  logger,
+		SyncChanges: syncChanges,
+		DevGzip:     parseBool(cfg.Get(config.KeyDevGzip).Value),
+		DB:          db,
+		Logger:      logger,
 		SchemaVersion: func(ctx context.Context) (int, error) {
 			return store.CurrentVersion(ctx, db)
 		},

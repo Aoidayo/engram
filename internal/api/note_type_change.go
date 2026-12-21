@@ -160,6 +160,7 @@ func (a *API) CleanupEmptyCards(ctx context.Context, userID, deckID uint64, apiK
 // invalid_request naming the offending id. An operation that would soft-delete cards without ConfirmCardRemoval is
 // 409 card_removal_unconfirmed with the counts; a successful operation writes one audit row.
 func (a *API) ChangeNoteType(ctx context.Context, userID, deckID uint64, sourcePublicID string, apiKeyID *uint64, in ChangeNoteTypeInput) (ChangeNoteTypeResult, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	result := ChangeNoteTypeResult{DryRun: in.DryRun}
 	d, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
 	if err != nil {

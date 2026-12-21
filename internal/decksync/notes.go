@@ -20,26 +20,35 @@ type note struct {
 	Fields       map[string]string
 	Markdown     map[string]string `json:"markdown_fields"`
 	Tags         []string
+	SourceURL    *string         `json:"source_url"`
+	Extra        json.RawMessage `json:"extra"`
 }
-type base struct{ Local, Schema, Type, Hash string }
+type remoteNoteType struct {
+	Name    string
+	Version int
+	Config  notetype.Config
+}
+type base struct{ Local, Schema, Type, Hash, Revision string }
 type content struct {
 	Fields map[string]any `json:"fields"`
 	Tags   []string       `json:"tags"`
 }
 
-func (r remote) snapshot(path string, legacy bool) ([]note, map[string]notetype.Config, error) {
+func (r remote) snapshot(path string, legacy bool) ([]note, map[string]remoteNoteType, error) {
 	var ts struct {
 		Types []struct {
-			ID     string
-			Config notetype.Config
+			ID      string
+			Name    string
+			Version int
+			Config  notetype.Config
 		} `json:"note_types"`
 	}
 	if _, e := r.get(path+"/note-types", &ts); e != nil {
 		return nil, nil, e
 	}
-	types := map[string]notetype.Config{}
+	types := map[string]remoteNoteType{}
 	for _, t := range ts.Types {
-		types[t.ID] = t.Config
+		types[t.ID] = remoteNoteType{Name: t.Name, Version: t.Version, Config: t.Config}
 	}
 	var notes []note
 	seen := map[string]bool{}
@@ -52,7 +61,7 @@ func (r remote) snapshot(path string, legacy bool) ([]note, map[string]notetype.
 			return nil, nil, e
 		}
 		for _, n := range p.Notes {
-			if seen[n.ID] || !idPattern.MatchString(n.ID) || (!legacy && len(n.Revision) != 64) || len(types[n.Type].Fields) == 0 {
+			if seen[n.ID] || !idPattern.MatchString(n.ID) || (!legacy && len(n.Revision) != 64) || len(types[n.Type].Config.Fields) == 0 {
 				return nil, nil, errors.New("invalid snapshot")
 			}
 			seen[n.ID] = true
@@ -110,7 +119,7 @@ func local(ctx context.Context, db *gorm.DB, deck uint64) (map[string]store.Note
 	return m, nil
 }
 
-func bind(ctx context.Context, tx *gorm.DB, deck uint64, notes []note, types map[string]notetype.Config, b *binding, user uint64) error {
+func bind(ctx context.Context, tx *gorm.DB, deck uint64, notes []note, types map[string]remoteNoteType, b *binding, user uint64) error {
 	rows, e := local(ctx, tx, deck)
 	if e != nil {
 		return e
@@ -140,7 +149,7 @@ func bind(ctx context.Context, tx *gorm.DB, deck uint64, notes []note, types map
 		if e != nil {
 			return e
 		}
-		rc := types[n.Type]
+		rc := types[n.Type].Config
 		v, e := n.values(rc, cfg)
 		if e != nil {
 			return e
@@ -153,14 +162,14 @@ func bind(ctx context.Context, tx *gorm.DB, deck uint64, notes []note, types map
 		if e != nil {
 			return e
 		}
-		bases[n.ID] = base{l.PublicID, digest([]any{nt.PublicID, cfg, rc}), n.Type, digest(canonical)}
+		bases[n.ID] = base{l.PublicID, digest([]any{nt.PublicID, cfg, rc}), n.Type, digest(canonical), n.Revision}
 	}
 	raw, e := json.Marshal(bases)
 	b.Baseline = string(raw)
 	return e
 }
 
-func reconcile(r remote, db *gorm.DB, user, deck uint64, b *binding, notes []note, types map[string]notetype.Config, out *Result) error {
+func reconcile(r remote, db *gorm.DB, user, deck uint64, b *binding, notes []note, types map[string]remoteNoteType, out *Result) error {
 	var bases map[string]base
 	if e := json.Unmarshal([]byte(b.Baseline), &bases); e != nil {
 		return e
@@ -189,7 +198,7 @@ func reconcile(r remote, db *gorm.DB, user, deck uint64, b *binding, notes []not
 		if e != nil {
 			return e
 		}
-		rc := types[n.Type]
+		rc := types[n.Type].Config
 		if n.Type != x.Type || x.Schema != digest([]any{nt.PublicID, cfg, rc}) {
 			out.Conflicts++
 			continue
@@ -222,6 +231,9 @@ func reconcile(r remote, db *gorm.DB, user, deck uint64, b *binding, notes []not
 		case rh == x.Hash:
 			res, e := r.call("/sync/notes/"+n.ID, map[string]any{"note_type": n.Type, "fields": lv.Fields, "tags": lv.Tags}, n.Revision)
 			if e != nil {
+				if stopBatch(e) {
+					return e
+				}
 				out.Conflicts++
 				continue
 			}

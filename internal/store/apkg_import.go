@@ -756,6 +756,9 @@ func resolvePackageNoteTypes(ctx context.Context, tx *gorm.DB, deckID uint64, pk
 				if err := NewMediaNoteTypeStore(tx).Replace(ctx, row.ID, noteTypeMediaNames(target.Config)); err != nil {
 					return nil, fmt.Errorf("record media of note type %q: %w", nt.Name, err)
 				}
+				if err := recordNoteTypeUpsertTx(ctx, tx, row.ID); err != nil {
+					return nil, err
+				}
 				target.ID = row.ID
 				usedRow[row.ID] = true
 				out[nt.ID] = target
@@ -776,6 +779,9 @@ func resolvePackageNoteTypes(ctx context.Context, tx *gorm.DB, deckID uint64, pk
 		}
 		if err := NewMediaNoteTypeStore(tx).Replace(ctx, created.ID, noteTypeMediaNames(target.Config)); err != nil {
 			return nil, fmt.Errorf("record media of note type %q: %w", nt.Name, err)
+		}
+		if err := recordNoteTypeUpsertTx(ctx, tx, created.ID); err != nil {
+			return nil, err
 		}
 		target.ID = created.ID
 		usedRow[created.ID] = true
@@ -1078,8 +1084,20 @@ func (s *DeckStore) importPackageInTx(ctx context.Context, tx *gorm.DB, actorUse
 	}
 
 	if targetKind == "replace_deck" {
+		var replacing []uint64
+		if err := tx.WithContext(ctx).Model(&Note{}).Where("deck_id = ?", deckID).
+			Pluck("id", &replacing).Error; err != nil {
+			return fmt.Errorf("replace deck: list notes: %w", err)
+		}
+		tombstones, err := prepareNoteTombstones(ctx, tx, replacing)
+		if err != nil {
+			return err
+		}
 		if err := tx.WithContext(ctx).Where("deck_id = ?", deckID).Delete(&Note{}).Error; err != nil {
 			return fmt.Errorf("replace deck: clear notes: %w", err)
+		}
+		if err := recordNoteTombstones(ctx, tx, tombstones); err != nil {
+			return err
 		}
 	}
 
@@ -1452,6 +1470,9 @@ func writeDeckNote(ctx context.Context, tx *gorm.DB, actorUserID, deckID uint64,
 		if err := rebuildMediaNotes(ctx, tx, created.ID, deckID, mediaValues); err != nil {
 			return 0, false, err
 		}
+		if err := recordNoteUpsertTx(ctx, tx, created.ID); err != nil {
+			return 0, false, err
+		}
 		return created.ID, true, nil
 	}
 
@@ -1498,6 +1519,9 @@ func writeDeckNote(ctx context.Context, tx *gorm.DB, actorUserID, deckID uint64,
 		return 0, false, fmt.Errorf("update note %d: %w", old.ID, err)
 	}
 	if err := rebuildMediaNotes(ctx, tx, old.ID, deckID, mediaValues); err != nil {
+		return 0, false, err
+	}
+	if err := recordNoteUpsertTx(ctx, tx, old.ID); err != nil {
 		return 0, false, err
 	}
 	return old.ID, false, nil
@@ -1945,6 +1969,13 @@ func importDeckProgress(ctx context.Context, tx *gorm.DB, userID, deckID uint64,
 	if len(pendingReviews) > 0 {
 		if err := tx.WithContext(ctx).CreateInBatches(&pendingReviews, 100).Error; err != nil {
 			return fmt.Errorf("create review: %w", err)
+		}
+		if _, enabled := syncDeviceFromContext(ctx); enabled {
+			for i := range pendingReviews {
+				if err := RecordReviewChange(ctx, tx, &pendingReviews[i]); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

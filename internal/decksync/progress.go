@@ -170,6 +170,9 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 				ev := Event{ID: v.PublicID, Card: p.Card, Version: p.State.Version + j, At: v.ReviewedAt, Elapsed: v.ElapsedMS, Rating: a.Rating, Grade: v.Rating, GiveUp: a.GiveUp, Answer: json.RawMessage(a.Payload)}
 				res, err := r.call("/sync/reviews", ev, "")
 				if err != nil {
+					if stopBatch(err) {
+						return err
+					}
 					out.Conflicts++
 					break
 				}

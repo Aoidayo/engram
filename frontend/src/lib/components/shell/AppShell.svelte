@@ -6,6 +6,7 @@
   import { t } from '../../i18n';
   import { routeStore } from '../../router';
   import { authStore } from '../../auth';
+  import { desktop, startSync, requestSync, deferSync } from '../../client-sync';
   import { apiClient } from '../../api';
   import { cn } from '../ui/utils';
   import Button from '../ui/Button.svelte';
@@ -65,7 +66,16 @@
 
   // The sidebar's deck list and due counts stay in sync with writes: creating, deleting or renaming decks in a page, or adding/removing cards,
   // never changes the route, and refreshing only "when the page changes" would keep showing a stale list until the whole page is reloaded.
+  $effect(() => {
+    const user = $authStore.user?.id;
+    if (desktop && user && $authStore.authenticated) return untrack(startSync);
+    return undefined;
+  });
+  $effect(() => {
+    if (desktop) deferSync(/^\/review(?:\/|$)|\/notes\/|\/note-types/.test($routeStore.path));
+  });
   apiClient.onDataChanged = (kind) => {
+    if (desktop && $authStore.authenticated) requestSync(3000);
     if ($authStore.authenticated) handleDataChanged(apiClient, kind, mayRefreshSidebar);
   };
 

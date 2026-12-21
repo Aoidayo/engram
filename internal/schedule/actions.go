@@ -149,6 +149,9 @@ func Rollback(ctx context.Context, tx *gorm.DB, in UndoInput) (store.CardState, 
 	if err := tx.WithContext(ctx).Delete(&store.Review{}, last.ID).Error; err != nil {
 		return store.CardState{}, fmt.Errorf("schedule: undo: delete review %d: %w", last.ID, err)
 	}
+	if err := store.RecordReviewUndo(ctx, tx, &last); err != nil {
+		return store.CardState{}, err
+	}
 	if err := writeUndoAudit(ctx, tx, in, last); err != nil {
 		return store.CardState{}, err
 	}

@@ -485,6 +485,9 @@ func (s *NoteStore) createInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 	if err := rebuildMediaNotes(ctx, tx, n.ID, n.DeckID, mediaValues); err != nil {
 		return nil, err
 	}
+	if err := recordNoteUpsertTx(ctx, tx, n.ID); err != nil {
+		return nil, err
+	}
 	return created, nil
 }
 
@@ -610,6 +613,9 @@ func (s *NoteStore) updateInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 	if err := rebuildMediaNotes(ctx, tx, n.ID, n.DeckID, mediaValues); err != nil {
 		return nil, err
 	}
+	if err := recordNoteUpsertTx(ctx, tx, n.ID); err != nil {
+		return nil, err
+	}
 	return synced, nil
 }
 
@@ -617,14 +623,20 @@ func (s *NoteStore) updateInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 // Progress on the cards must survive, so card invisibility is implemented by filtering in the query layer (CardStore), not by cascading writes to cards.
 // Returns gorm.ErrRecordNotFound when the note is already deleted or absent.
 func (s *NoteStore) Delete(ctx context.Context, id uint64) error {
-	res := s.db.WithContext(ctx).Where("id = ?", id).Delete(&Note{})
-	if res.Error != nil {
-		return fmt.Errorf("delete note %d: %w", id, res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		tombstones, err := prepareNoteTombstones(ctx, tx, []uint64{id})
+		if err != nil {
+			return err
+		}
+		res := tx.Where("id = ?", id).Delete(&Note{})
+		if res.Error != nil {
+			return fmt.Errorf("delete note %d: %w", id, res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return recordNoteTombstones(ctx, tx, tombstones)
+	})
 }
 
 // RestoreInTx restores a soft-deleted note in the transaction given by the caller (bulk import commits per batch:
@@ -703,12 +715,16 @@ func (s *NoteStore) DeleteMany(ctx context.Context, ids []uint64, dryRun bool) (
 	}
 	var affected int64
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		tombstones, err := prepareNoteTombstones(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
 		res := tx.Where("id IN ?", ids).Delete(&Note{})
 		if res.Error != nil {
 			return fmt.Errorf("delete notes %v: %w", ids, res.Error)
 		}
 		affected = res.RowsAffected
-		return nil
+		return recordNoteTombstones(ctx, tx, tombstones)
 	})
 	if err != nil {
 		return 0, err
@@ -783,6 +799,9 @@ func (s *NoteStore) applyTags(ctx context.Context, ids []uint64, tags []string, 
 			if err := tx.Model(&Note{}).Where("id = ?", ch.id).
 				Updates(map[string]any{"tags_json": ch.raw, "updated_at": now}).Error; err != nil {
 				return fmt.Errorf("update tags for note %d: %w", ch.id, err)
+			}
+			if err := recordNoteUpsertTx(ctx, tx, ch.id); err != nil {
+				return err
 			}
 		}
 		affected = int64(len(changes))

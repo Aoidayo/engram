@@ -41,6 +41,9 @@ node_modules/
 
 # ── 本地产物 / 测试夹具 ────────────────────────────────────
 /tmp/
+/engram-preview/
+/Engram Preview.app/
+/Engram-Preview-*.dmg
 *.local.json
 testdata/local/
 *.log

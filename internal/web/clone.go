@@ -41,6 +41,9 @@ func (s *Server) deckClone(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if s.syncChanges {
+		ctx = store.WithSyncChanges(ctx, store.SyncServerDeviceID)
+	}
 
 	settings, err := s.decks.StudySettings(ctx, user.ID, src)
 	if err != nil {

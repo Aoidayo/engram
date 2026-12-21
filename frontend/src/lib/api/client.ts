@@ -789,10 +789,10 @@ export class ApiClient {
   /** Update one existing note through the authenticated, CSRF-protected REST API. */
   async updateNote(noteId: string, input: UpdateNoteRequest): Promise<Note> {
     const id = encodeURIComponent(String(noteId));
-    return this.request<Note>(`/api/v1/notes/${id}`, {
+    return this.notifying('cards', this.request<Note>(`/api/v1/notes/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
-    });
+    }));
   }
 
   /** Soft-delete one note through the authenticated, CSRF-protected REST API. */

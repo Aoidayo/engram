@@ -150,6 +150,7 @@ func (a *API) GetNoteType(ctx context.Context, userID, deckID uint64, publicID s
 // CreateNoteType writes a note type into a deck (scope: write, editor role). Name and config are
 // validated before the row is written; a validation error is 400 and names the offending field or template.
 func (a *API) CreateNoteType(ctx context.Context, userID, deckID uint64, apiKeyID *uint64, in CreateNoteTypeInput) (NoteTypeJSON, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	d, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
 	if err != nil {
 		return NoteTypeJSON{}, err
@@ -201,6 +202,7 @@ func (a *API) CreateNoteType(ctx context.Context, userID, deckID uint64, apiKeyI
 // cards without ConfirmCardRemoval is refused with 409 card_removal_unconfirmed and the same counts.
 // A successful update writes one audit row recording the counts.
 func (a *API) UpdateNoteType(ctx context.Context, userID, deckID uint64, publicID string, apiKeyID *uint64, in UpdateNoteTypeInput) (UpdateNoteTypeResult, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	empty := UpdateNoteTypeResult{DryRun: in.DryRun}
 	d, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
 	if err != nil {
@@ -330,6 +332,7 @@ func validateReservedFields(ctx context.Context, cfg, current notetype.Config) e
 // only by soft-deleted notes is refused with 409 note_type_purge_unconfirmed and the impact counts until the
 // caller repeats the request with confirmPurge, which hard-deletes those notes and their cards.
 func (a *API) DeleteNoteType(ctx context.Context, userID, deckID uint64, publicID string, apiKeyID *uint64, confirmPurge bool) (store.NoteTypePurgeImpact, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	empty := store.NoteTypePurgeImpact{}
 	d, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
 	if err != nil {

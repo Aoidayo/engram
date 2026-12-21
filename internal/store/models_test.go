@@ -41,6 +41,7 @@ var expectedTables = []string{
 	"api_keys", "jobs",
 	"audit_log", "schema_version", "sessions", "user_totp", "totp_recovery_codes", "mail_outbox",
 	"note_types", "media_names", "media_note_types",
+	"sync_streams", "sync_changes", "sync_state", "sync_conflicts",
 }
 
 func TestAutoMigrateCreatesAllTables(t *testing.T) {
@@ -54,7 +55,7 @@ func TestAutoMigrateCreatesAllTables(t *testing.T) {
 					t.Errorf("table %q missing after AutoMigrate", table)
 				}
 			}
-			if got, want := len(expectedTables), 25; got != want {
+			if got, want := len(expectedTables), 29; got != want {
 				t.Errorf("expected table list has %d entries, want %d", got, want)
 			}
 		})

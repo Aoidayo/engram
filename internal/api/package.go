@@ -45,6 +45,7 @@ func PackageQueryOptions(c *gin.Context) store.PackageOptions {
 // ImportDeckPackage parses and imports one deck package; target picks one of three destinations.
 // allowOthersProgress only takes effect when the caller is an admin (the progress-import boundary).
 func (a *API) ImportDeckPackage(ctx context.Context, u *store.User, apiKeyID *uint64, r io.Reader, opts store.PackageImportOptions) (*store.PackageImportReport, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	target, err := a.authorizeImportTarget(ctx, u.ID, opts.Target)
 	if err != nil {
 		return nil, err

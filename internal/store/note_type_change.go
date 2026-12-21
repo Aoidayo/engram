@@ -345,6 +345,9 @@ func (s *NoteStore) ChangeNoteType(ctx context.Context, deckID, sourceID, target
 			if err := rebuildMediaNotes(ctx, tx, note.ID, deckID, mediaFieldValues(tgtCfg, values)); err != nil {
 				return err
 			}
+			if err := recordNoteUpsertTx(ctx, tx, note.ID); err != nil {
+				return err
+			}
 
 			moved, stale, err := moveNoteCards(tx, note.ID, templatePlan, tgtCfg.Kind, now)
 			if err != nil {

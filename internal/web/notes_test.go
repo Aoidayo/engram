@@ -64,6 +64,14 @@ func newNotesServer(t *testing.T) (srv *Server, db *gorm.DB, ownerID uint64, coo
 	if err != nil {
 		t.Fatalf("api.New() error = %v", err)
 	}
+	codec, err := store.NewSecretCodec(testEncryptionKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	totpSvc, err := auth.NewTOTPService(store.NewTOTPStore(db), codec, auth.DefaultTOTPIssuer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv, err = New("127.0.0.1:0", Deps{
 		DB:            db,
 		Logger:        discardLogger(),
@@ -80,6 +88,7 @@ func newNotesServer(t *testing.T) (srv *Server, db *gorm.DB, ownerID uint64, coo
 		Auditor:    auditor,
 		Media:      mediaStore,
 		API:        apiSrv,
+		TOTP:       totpSvc,
 		LoginLimiter: auth.NewLoginLimiter(auth.LimiterConfig{
 			Sleep: func(context.Context, time.Duration) error { return nil },
 		}),

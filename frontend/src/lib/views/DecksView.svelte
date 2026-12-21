@@ -4,6 +4,7 @@
   import { formatMegabytes } from '../format';
   import { apiClient, ApiClientError } from '../api';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
+  import ClientSync from '../components/ClientSync.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
   import Button from '../components/ui/Button.svelte';
   import { toast } from '../components/ui/toast';
@@ -401,9 +402,11 @@
   onMount(() => {
     fetchDecks();
     fetchInvites();
+    window.addEventListener('engram:replica-updated', fetchDecks);
     window.addEventListener('keydown', handleKeydown);
     return () => {
       sizeRequest?.abort();
+      window.removeEventListener('engram:replica-updated', fetchDecks);
       window.removeEventListener('keydown', handleKeydown);
     };
   });
@@ -416,6 +419,9 @@
         <Button variant="ghost" size="icon" label={$t('decks.retry')} title={$t('decks.retry')} onclick={fetchDecks}>
           <RefreshCw class="size-4" aria-hidden="true" />
         </Button>
+      {/if}
+      {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window}
+        <ClientSync refresh={fetchDecks} />
       {/if}
       <!-- Deck package import entry; "import" in the sidebar is the same page, this is the nearby entry point. -->
       <Button variant="outline" size="lg" href="/import" testId="decks-import-open">

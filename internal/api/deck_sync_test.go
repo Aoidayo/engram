@@ -55,11 +55,16 @@ func TestOfflineReplica(t *testing.T) {
 			t.Fatal(e)
 		}
 		ns := store.NewNoteStore(env.db)
-		_, cfg, e := ns.NoteTypeFor(ctx, &n)
+		writeCtx := ctx
+		if env == server {
+			// The central server records business writes in its content stream.
+			writeCtx = store.WithSyncChanges(ctx, store.SyncServerDeviceID)
+		}
+		_, cfg, e := ns.NoteTypeFor(writeCtx, &n)
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, e = ns.Update(ctx, &n, map[string]any{cfg.Fields[0].ID: text, cfg.Fields[1].ID: "answer"}); e != nil {
+		if _, e = ns.Update(writeCtx, &n, map[string]any{cfg.Fields[0].ID: text, cfg.Fields[1].ID: "answer"}); e != nil {
 			t.Fatal(e)
 		}
 	}

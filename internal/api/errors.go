@@ -84,6 +84,8 @@ const (
 	CodeDeckImportBusy = "deck_import_busy"
 	// CodeRequestTooLarge means a JSON request body exceeded the server's JSON body cap.
 	CodeRequestTooLarge = "request_too_large"
+	// CodeSyncCursorInvalid means a cursor belongs to another scope or falls outside the committed stream range.
+	CodeSyncCursorInvalid = "sync_cursor_invalid"
 )
 
 // errorBody is the error object of the error envelope: {"error":{"code":"...","message":"..."}}.
@@ -131,7 +133,8 @@ var errorMessages = map[string]string{
 	CodeDeckImportBusy: "Too many package imports are already running. Try again when one finishes.",
 
 	// Stable code for a JSON request body over the server's JSON body cap.
-	CodeRequestTooLarge: "The request body is too large.",
+	CodeRequestTooLarge:   "The request body is too large.",
+	CodeSyncCursorInvalid: "The synchronization cursor is invalid for this stream.",
 
 	// Stable codes for deck package import (store.PackageError.Code).
 	store.CodePackageUnsafeEntry:     "The package contains an unsafe entry.",

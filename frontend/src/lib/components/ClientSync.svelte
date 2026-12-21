@@ -1,0 +1,186 @@
+<script lang="ts">
+  import { CloudDownload, RefreshCw } from '@lucide/svelte';
+  import { apiClient } from '../api';
+  import { t } from '../i18n';
+  import Button from './ui/Button.svelte';
+  import Dialog from './ui/Dialog.svelte';
+  import { refreshSidebarDecks } from './shell/sidebar';
+
+  let { refresh }: { refresh: () => Promise<void> } = $props();
+  import { autoState, configureSync, requestSync, syncRequest, type RemoteDeck } from '../client-sync';
+  let selected = $state<string[]>([]);
+  let busy = $state(false);
+  let useKey = $state(false);
+  let username = $state('');
+  let password = $state('');
+  let code = $state('');
+  let saved = $state(false);
+  let device = $state(false);
+  let editing = $state(false);
+  let running = $derived(busy || $autoState.status === 'busy');
+  let open = $state(new URLSearchParams(location.search).get('sync') === '1');
+  let address = $state(localStorage.getItem('engram.sync.address') ?? '');
+  let key = $state('');
+  let allowHTTP = $state(false);
+  let insecure = $derived(/^http:/i.test(address.trim()));
+  let decks = $state<RemoteDeck[]>([]);
+  let legacy = $state(false);
+  let hasSaved = $derived(!editing && Boolean($autoState.address));
+  $effect(() => {
+    const stored = $autoState.address;
+    if (stored && !editing) { address = stored; saved = true; }
+  });
+
+  let status = $state('');
+  let failed = $state(false);
+  const input = 'mt-1.5 h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring';
+
+  function reset() {
+    saved = false;
+    selected = [];
+    device = false;
+    decks = [];
+    status = '';
+    failed = false;
+  }
+
+  function changeConnection() {
+    editing = true;
+    reset();
+    key = password = code = '';
+  }
+
+  async function sync(deck = '', action = '') {
+    const reuse = saved || action === 'saved';
+    if (running || (!reuse && action !== 'forget' && ((useKey && !key.trim()) || (insecure && !allowHTTP)))) return;
+    busy = true;
+    failed = false;
+    status = $t('client.busy');
+    try {
+      const login = !reuse && !action && !useKey && !device;
+      const result = await syncRequest(action === 'forget' ? {action} : reuse ? { action: action === 'save' ? 'save_saved' : 'saved', deck, selected } : {
+        address: address.trim(), allowHTTP, deck, selected,
+        ...(login ? { action: 'login', username: username.trim(), password, code } : { action, device, key: key.trim() }),
+      });
+      if (login) {
+        code = '';
+        if (['totp', 'login_failed', 'key_cleanup_failed'].includes(result.status)) {
+          failed = true; status = $t(`client.${result.status}`); return;
+        }
+        device = true; password = '';
+      }
+      if (action === 'forget' || action === 'save') {
+        if (result.status === 'enabled' || result.status === 'disabled') {
+          configureSync(result);
+          if (action === 'forget') { reset(); editing = false; key = password = code = ''; }
+        }
+        status = $t(`client.${result.status}`);
+        return;
+      }
+      if (reuse) {
+        if (!saved) reset();
+        saved = true; address = $autoState.address; key = password = code = '';
+      }
+      if (!reuse && result.status !== 'account') {
+        configureSync({ ...result, status: 'connected', selected: [], address: address.trim() });
+        editing = false; saved = true; address = $autoState.address; key = password = code = '';
+      }
+      if (result.status !== 'account') localStorage.setItem('engram.sync.address', address.trim());
+      decks = result.decks ?? [];
+      legacy = result.Legacy;
+      if (!deck) selected = decks.filter(d => d.native && $autoState.address === address.trim() && $autoState.selected.includes(d.id)).map(d => d.id);
+      failed = result.Conflicts > 0 || result.status === 'account';
+      status = result.status === 'synced'
+        ? $t('client.synced', { p: result.Pulled, s: result.Pushed, c: result.Conflicts })
+        : $t(`client.${result.status}`);
+      if (result.ContentOnly) status += $t('client.contentonly');
+      if (deck) await Promise.allSettled([refresh(), refreshSidebarDecks(apiClient, true)]);
+    } catch {
+      failed = true;
+      status = $t('client.failed');
+    } finally { busy = false; }
+  }
+</script>
+
+{#if $autoState.selected.length}
+  <Button variant="ghost" disabled={running} title={$autoState.last} onclick={() => requestSync()}>
+    {$t(`client.${$autoState.status}`, { c: $autoState.conflicts })}
+  </Button>
+{/if}
+<Button variant="outline" size="lg" onclick={() => open = true}>
+  <RefreshCw class={running ? 'size-4 animate-spin' : 'size-4'} aria-hidden="true" />{$t('client.sync')}
+</Button>
+<Dialog bind:open title={$t('client.sync_title')} description={$t('client.remote-help')} size="lg">
+  {#if $autoState.selected.length}
+    <div class="mt-3 rounded-lg bg-muted p-3 text-sm">
+      <p class="break-all">{$autoState.address} · {$t('client.active', { count: $autoState.selected.length })}</p>
+      <p role="status">{$t(`client.${$autoState.status}`, { c: $autoState.conflicts })}</p>
+      {#if $autoState.last}<p class="text-xs text-muted-foreground">{$t('client.last', { time: $autoState.last })}</p>{/if}
+      <div class="mt-2 flex gap-2">
+        <Button disabled={running} onclick={() => requestSync()}>{$t('client.now')}</Button>
+        <Button variant="outline" disabled={running} onclick={() => sync('', 'saved')}>{$t('client.manage')}</Button>
+        <Button variant="outline" disabled={running} onclick={() => sync('', 'forget')}>{$t('client.forget')}</Button>
+      </div>
+    </div>
+  {:else if hasSaved}
+    <div class="mt-3 rounded-lg bg-muted p-3 text-sm">
+      <p class="break-all">{$autoState.address} · {$t('client.connected')}</p>
+      <p class="mt-1 text-xs text-muted-foreground">{$t('client.connection_saved')}</p>
+      <div class="mt-2 flex gap-2">
+        <Button disabled={running} onclick={() => sync('', 'saved')}>{$t('client.list_saved')}</Button>
+        <Button variant="outline" disabled={running} onclick={() => sync('', 'forget')}>{$t('client.forget')}</Button>
+      </div>
+    </div>
+  {:else if $autoState.status === 'vault_error'}
+    <p role="alert">{$t('client.vault_error')}</p>
+  {/if}
+  {#if saved || hasSaved}
+    <Button variant="ghost" disabled={running} onclick={changeConnection}>{$t('client.switch')}</Button>
+  {:else}
+  <form class="mt-4 space-y-3 text-sm" onsubmit={(event) => { event.preventDefault(); void sync(); }}>
+    <label class="block">{$t('client.remote-label')}
+      <input class={input} type="url" placeholder="https://engram.example.com" required disabled={running} bind:value={address}
+        oninput={() => { key = password = code = ''; allowHTTP = false; reset(); }} />
+    </label>
+    <label class="flex items-center gap-2"><input type="checkbox" disabled={running} bind:checked={useKey} onchange={() => { key = password = code = ''; reset(); }} />{$t('client.use_key')}</label>
+    {#if !useKey}
+      <label class="block">{$t('client.username')}<input class={input} required disabled={running} autocomplete="off" bind:value={username} oninput={() => {password = code = ''; reset();}} /></label>
+      {#if !device}
+        <label class="block">{$t('client.password')}<input type="password" class={input} required disabled={running} autocomplete="off" bind:value={password} /></label>
+        <label class="block">{$t('client.code')}<input class={input} disabled={running} autocomplete="one-time-code" bind:value={code} /></label>
+        <p class="text-xs text-muted-foreground">{$t('client.issue')}</p>
+      {/if}
+    {:else}
+    <label class="block">{$t('client.key')}
+      <input class={input} type="password" autocomplete="off" required disabled={running} bind:value={key} oninput={reset} />
+    </label>
+    {/if}
+    {#if insecure}
+      <label class="flex items-start gap-2 text-xs leading-5 text-destructive">
+        <input class="mt-1" type="checkbox" required disabled={running} bind:checked={allowHTTP} onchange={reset} />{$t('client.http-warning-text')}
+      </label>
+    {/if}
+    <Button type="submit" disabled={running}>{!useKey && !device ? $t('client.login') : $t('client.connect')}</Button>
+    {#if editing && $autoState.address}
+      <Button type="button" variant="ghost" disabled={running} onclick={() => { editing = false; reset(); }}>{$t('client.cancel_switch')}</Button>
+    {/if}
+  </form>
+  {/if}
+  <p role="status" class="mt-3 text-sm {failed ? 'text-destructive' : 'text-muted-foreground'}">{status}</p>
+  {#each decks as deck (deck.id)}
+    <div class="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3 text-sm">
+      <label class="flex min-w-0 items-center gap-2">
+        {#if deck.native}<input type="checkbox" bind:group={selected} value={deck.id} disabled={running} aria-label={$t('client.select', { name: deck.name })} />{/if}
+        <span class="truncate" title={deck.name}>{deck.name}</span>
+      </label>
+      <Button variant="outline" disabled={running || (legacy && deck.downloaded)} onclick={() => sync(deck.id)}>
+        {#if deck.downloaded}<RefreshCw class="size-4" />{legacy ? $t('client.saved') : $t('client.sync')}
+        {:else}<CloudDownload class="size-4" />{$t('client.download')}{/if}
+      </Button>
+    </div>
+  {/each}
+  {#if decks.some(d => d.native)}
+    <p class="my-3 text-xs text-muted-foreground">{$t('client.auto_help')}</p>
+    <Button disabled={running || !selected.length} onclick={() => sync('', 'save')}>{$t('client.enable')}</Button>
+  {/if}
+</Dialog>

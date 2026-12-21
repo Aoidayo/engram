@@ -29,6 +29,9 @@ import (
 
 // Deps holds the explicitly wired dependencies (AGENTS.md §2.4: explicit wiring at the entry point, no container).
 type Deps struct {
+	// SyncChanges enables central incremental change recording for web writes
+	// that do not pass through the API service (currently deck cloning).
+	SyncChanges bool
 	// DevGzip enables opt-in compression without a development reverse proxy.
 	DevGzip bool
 	DB      *gorm.DB
@@ -104,10 +107,11 @@ type Deps struct {
 
 // Server holds the routes and the listen address.
 type Server struct {
-	addr    string
-	logger  *slog.Logger
-	handler http.Handler
-	db      *gorm.DB
+	syncChanges bool
+	addr        string
+	logger      *slog.Logger
+	handler     http.Handler
+	db          *gorm.DB
 	// schemaVersion is injected by main, so web does not depend back on store's concrete implementation.
 	schemaVersion func(ctx context.Context) (int, error)
 	assets        *Assets
@@ -241,6 +245,7 @@ func New(addr string, deps Deps) (*Server, error) {
 	}
 
 	s := &Server{
+		syncChanges:    deps.SyncChanges,
 		addr:           addr,
 		logger:         logger,
 		db:             deps.DB,

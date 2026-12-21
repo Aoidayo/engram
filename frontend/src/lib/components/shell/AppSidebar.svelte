@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Component } from 'svelte';
   import {
+    RefreshCw,
     House,
     CirclePlay,
     Compass,
@@ -195,6 +196,9 @@
 
   <div class="min-h-6 flex-1"></div>
 
+  {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window && path !== '/decks'}
+    {@render navLink({href: '/decks?sync=1', label: $t('client.sync'), icon: RefreshCw, active: false})}
+  {/if}
   {#each footerItems as item (item.href)}
     {@render navLink(item)}
   {/each}

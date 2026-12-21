@@ -127,5 +127,8 @@ func cloneNoteType(ctx context.Context, tx *gorm.DB, deckID uint64, src *NoteTyp
 	if err := NewMediaNoteTypeStore(tx).Replace(ctx, nt.ID, noteTypeMediaNames(cfg)); err != nil {
 		return nil, fmt.Errorf("copy media references of note type %d: %w", src.ID, err)
 	}
+	if err := recordNoteTypeUpsertTx(ctx, tx, nt.ID); err != nil {
+		return nil, err
+	}
 	return nt, nil
 }

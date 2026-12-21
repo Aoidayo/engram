@@ -1,0 +1,21 @@
+[package]
+name = "engram-client"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "engram_client"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

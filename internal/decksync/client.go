@@ -10,10 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
-	"strings"
+	"strconv"
 	"time"
 
 	"git.nite07.com/nite/engram/internal/store"
@@ -23,11 +22,14 @@ import (
 type Request struct {
 	Address, Key, Deck string
 	AllowHTTP          bool
+	BoundOnly          bool   `json:"-"`
+	LocalUser          string `json:"-"`
 }
 type Deck struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Downloaded bool   `json:"downloaded"`
+	Native     bool   `json:"native"`
 }
 type Result struct {
 	Decks                     []Deck `json:"decks"`
@@ -40,6 +42,14 @@ type Client struct {
 	DB    *gorm.DB
 	Media string
 }
+type RemoteError struct{ Status, RetryAfter int }
+
+func (e *RemoteError) Error() string { return fmt.Sprintf("remote status %d", e.Status) }
+func stopBatch(err error) bool {
+	var remote *RemoteError
+	return !errors.As(err, &remote) || remote.Status == 401 || remote.Status == 403 || remote.Status == 429 || remote.Status >= 500
+}
+
 type remote struct {
 	base, key string
 	ctx       context.Context
@@ -50,9 +60,15 @@ var transport = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*htt
 
 func (r remote) call(path string, body any, rev string) (*http.Response, error) {
 	method := "GET"
-	var b bytes.Buffer
 	if body != nil {
 		method = "PUT"
+	}
+	return r.callMethod(method, path, body, rev)
+}
+
+func (r remote) callMethod(method, path string, body any, rev string) (*http.Response, error) {
+	var b bytes.Buffer
+	if body != nil {
 		if err := json.NewEncoder(&b).Encode(body); err != nil {
 			return nil, err
 		}
@@ -74,7 +90,11 @@ func (r remote) call(path string, body any, rev string) (*http.Response, error) 
 	}
 	if res.StatusCode != 200 {
 		res.Body.Close()
-		return nil, fmt.Errorf("remote status %d", res.StatusCode)
+		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+		if seconds < 1 {
+			seconds = 60
+		}
+		return nil, &RemoteError{res.StatusCode, min(seconds, 86400)}
 	}
 	return res, nil
 }
@@ -86,6 +106,18 @@ func (r remote) get(path string, out any) (string, error) {
 	defer res.Body.Close()
 	return res.Header.Get("Engram-Sync-User"), json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(out)
 }
+func (r remote) getWithProtocol(path string, out any) (string, int, error) {
+	res, err := r.call(path, nil, "")
+	if err != nil {
+		return "", 0, err
+	}
+	defer res.Body.Close()
+	protocol := 0
+	if res.Header.Get("Engram-Sync-Protocol") == "2" {
+		protocol = 2
+	}
+	return res.Header.Get("Engram-Sync-User"), protocol, json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(out)
+}
 
 // Only the private client database contains bindings. No server migration is required.
 type binding struct {
@@ -93,16 +125,17 @@ type binding struct {
 	Key      string `gorm:"primaryKey"`
 	LocalID  string
 	Baseline string
+	Protocol int
 }
 
 func (binding) TableName() string { return "client_deck_bindings" }
 func digest(v any) string         { b, _ := json.Marshal(v); return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
-	u, e := url.Parse(q.Address)
-	if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !(u.Scheme == "https" || u.Scheme == "http" && q.AllowHTTP) || q.Key == "" {
+	base, e := serverBase(q.Address, q.AllowHTTP)
+	if e != nil || q.Key == "" {
 		return out, errors.New("invalid connection")
 	}
-	r := remote{strings.TrimRight(u.String(), "/") + "/api/v1", q.Key, ctx}
+	r := remote{base, q.Key, ctx}
 	db := c.DB.WithContext(ctx)
 	var users []store.User
 	if e = db.Where("status = ?", "active").Limit(2).Find(&users).Error; e != nil || len(users) != 1 {
@@ -110,11 +143,14 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 		return out, errors.New("one active local account required")
 	}
 	user := users[0]
-	if err = db.AutoMigrate(&binding{}); err != nil {
+	if q.LocalUser != "" && q.LocalUser != user.PublicID {
+		return out, errors.New("local account changed")
+	}
+	if err = db.AutoMigrate(&binding{}, &syncCursor{}, &syncTypeMap{}, &syncConflict{}); err != nil {
 		return
 	}
 	var list struct{ Decks []Deck }
-	account, e := r.get("/decks", &list)
+	account, protocol, e := r.getWithProtocol("/decks", &list)
 	if e != nil {
 		return out, e
 	}
@@ -148,6 +184,7 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 			}
 		}
 		d.Downloaded = e == nil
+		d.Native = d.Downloaded && row.Native && !out.Legacy
 		out.Decks = append(out.Decks, d)
 		if d.ID == q.Deck {
 			found = true
@@ -165,17 +202,56 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 	if !found {
 		return out, errors.New("deck unavailable")
 	}
+	if q.BoundOnly && (link.LocalID == "" || out.Legacy || !link.Native) {
+		return out, errors.New("automatic sync requires a native replica")
+	}
 	path := "/decks/" + q.Deck
 	if out.Legacy && link.LocalID != "" {
 		out.Status = "legacy"
 		return
 	}
+	if link.LocalID != "" && link.Native && !out.Legacy {
+		if link.Protocol >= 2 {
+			if protocol < 2 {
+				return out, errors.New("server no longer supports incremental sync")
+			}
+			out.Status = "synced"
+			if e = c.runIncremental(ctx, r, user.ID, q.Deck, &link, &out); e != nil {
+				return out, e
+			}
+			return out, nil
+		}
+		if protocol >= 2 {
+			out.Status = "synced"
+			if e = c.upgradeLegacyReplica(ctx, r, db, user.ID, q.Deck, &link, &out); e != nil {
+				return out, e
+			}
+			if e = c.runIncremental(ctx, r, user.ID, q.Deck, &link, &out); e != nil {
+				return out, e
+			}
+			return out, nil
+		}
+	}
 	notes, types, err := r.snapshot(path, out.Legacy)
 	if err != nil {
 		return
 	}
+	initialCursor := ""
+	if protocol >= 2 && link.LocalID == "" && !out.Legacy {
+		// Capture the high-water mark after the first snapshot. The second
+		// snapshot below must match before a protocol-2 baseline is accepted,
+		// so the stored cursor and the snapshot describe the same state.
+		page, e := r.pullChanges(path, "", 1)
+		if e != nil {
+			return out, e
+		}
+		initialCursor = page.Highwater
+	}
 	if link.LocalID == "" {
 		link.Native = !out.Legacy
+		if protocol >= 2 && !out.Legacy {
+			link.Protocol = 2
+		}
 	}
 	var states []Progress
 	if link.Native {
@@ -226,10 +302,19 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 			for i := range out.Decks {
 				if out.Decks[i].ID == q.Deck {
 					out.Decks[i].Downloaded = true
+					out.Decks[i].Native = link.Native
 				}
 			}
 			if e = bind(ctx, tx, report.DeckID, notes, types, &link, user.ID); e != nil {
 				return e
+			}
+			if link.Protocol >= 2 {
+				if e = bindIncrementalBaseline(ctx, tx, &link, report.DeckID, notes, types); e != nil {
+					return e
+				}
+				if e = tx.Create(&syncCursor{BindingKey: link.Key, Stream: store.SyncStreamContent, Cursor: initialCursor}).Error; e != nil {
+					return e
+				}
 			}
 			if link.Native {
 				if e = progress(r, tx, user.ID, report.DeckID, &link, states, &out, true); e != nil {

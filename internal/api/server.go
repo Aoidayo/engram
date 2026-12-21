@@ -40,6 +40,9 @@ type Deps struct {
 	// BaseURL is the instance's public root address (config item base_url), used to build absolute upload ticket URLs;
 	// when empty, tickets return only a site-relative path.
 	BaseURL string
+	// SyncCursorSecret encrypts opaque incremental-sync cursors. Production
+	// supplies the instance encryption key; tests may leave it empty.
+	SyncCursorSecret []byte
 	// ReadLimit / WriteLimit / RateWindow are passed straight through to the auth middleware's per-key rate limiting.
 	ReadLimit  int
 	WriteLimit int
@@ -48,16 +51,18 @@ type Deps struct {
 
 // API holds every handler and middleware of /api/v1.
 type API struct {
-	db        *gorm.DB
-	logger    *slog.Logger
-	keys      *store.APIKeyStore
-	users     *store.UserStore
-	decks     *store.DeckStore
-	notes     *store.NoteStore
-	noteTypes *store.NoteTypeStore
-	presets   *store.PresetStore
-	cards     *store.CardStore
-	grants    *store.GrantStore
+	db            *gorm.DB
+	logger        *slog.Logger
+	keys          *store.APIKeyStore
+	users         *store.UserStore
+	decks         *store.DeckStore
+	notes         *store.NoteStore
+	noteTypes     *store.NoteTypeStore
+	presets       *store.PresetStore
+	cards         *store.CardStore
+	grants        *store.GrantStore
+	syncStore     *store.SyncStore
+	syncCursorKey [32]byte
 	// access is the permission check shared by Web and REST/MCP (the single implementation lives in auth.DeckAccess).
 	access  *auth.DeckAccess
 	auditor *auth.Auditor
@@ -139,23 +144,25 @@ func New(deps Deps) (*API, error) {
 		fetcher = urlfetch.New(urlfetch.DefaultLimits())
 	}
 	return &API{
-		db:        deps.DB,
-		logger:    logger,
-		keys:      deps.Keys,
-		users:     deps.Users,
-		decks:     deps.Decks,
-		notes:     deps.Notes,
-		noteTypes: store.NewNoteTypeStore(deps.DB),
-		presets:   deps.Presets,
-		cards:     deps.Cards,
-		grants:    grants,
-		access:    auth.NewDeckAccess(deps.Decks, grants),
-		auditor:   deps.Auditor,
-		now:       now,
-		authn:     authn,
-		mediaRoot: deps.MediaRoot,
-		fetcher:   fetcher,
-		importURL: NewRateLimiter(importURLRateLimit, importURLRateWindow, now),
+		db:            deps.DB,
+		logger:        logger,
+		keys:          deps.Keys,
+		users:         deps.Users,
+		decks:         deps.Decks,
+		notes:         deps.Notes,
+		noteTypes:     store.NewNoteTypeStore(deps.DB),
+		presets:       deps.Presets,
+		cards:         deps.Cards,
+		grants:        grants,
+		syncStore:     store.NewSyncStore(deps.DB),
+		syncCursorKey: deriveSyncCursorKey(deps.SyncCursorSecret),
+		access:        auth.NewDeckAccess(deps.Decks, grants),
+		auditor:       deps.Auditor,
+		now:           now,
+		authn:         authn,
+		mediaRoot:     deps.MediaRoot,
+		fetcher:       fetcher,
+		importURL:     NewRateLimiter(importURLRateLimit, importURLRateWindow, now),
 		// One gate per server process: every import entry of this process shares the same slots.
 		importSlots: &importSlotGate{},
 		tokens:      store.NewActionTokenStore(deps.DB),
@@ -204,6 +211,9 @@ func (a *API) Register(r gin.IRouter) {
 	v1.POST("/decks/:id/notes", a.authn.RequireScope(store.ScopeWrite), a.importNotes)
 	v1.POST("/decks/:id/notes/reorder", a.authn.RequireScope(store.ScopeWrite), a.moveNote)
 	v1.GET("/sync/decks/:id/progress", a.authn.RequireScope(store.ScopeRead), a.syncProgress)
+	v1.GET("/sync/decks/:id/changes", a.authn.RequireScope(store.ScopeRead), a.syncPullChanges)
+	v1.POST("/sync/decks/:id/changes", a.authn.RequireScope(store.ScopeWrite), a.syncPushChanges)
+	v1.PUT("/sync/decks/:id/ack", a.authn.RequireScope(store.ScopeWrite), a.syncAcknowledge)
 	v1.PUT("/sync/reviews", a.authn.RequireScope(store.ScopeReview), a.syncReview)
 	v1.PUT("/sync/notes/:id", a.authn.RequireScope(store.ScopeWrite), a.syncNote)
 	v1.PATCH("/notes/:id", a.authn.RequireScope(store.ScopeWrite), a.updateNote)

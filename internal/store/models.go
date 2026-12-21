@@ -489,6 +489,8 @@ func AllModels() []any {
 		&DeckDailyExtra{},
 		// Decks a user paused for themselves: model defined in deck_pause.go.
 		&DeckPause{},
+		// Incremental sync: change streams, per-device acknowledgement and preserved conflicts.
+		&SyncStream{}, &SyncChange{}, &SyncState{}, &SyncConflict{},
 	}
 }
 

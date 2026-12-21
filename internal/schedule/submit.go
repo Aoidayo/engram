@@ -154,6 +154,9 @@ func Submit(ctx context.Context, tx *gorm.DB, in SubmitInput) (SubmitResult, err
 	if err := tx.WithContext(ctx).Create(&review).Error; err != nil {
 		return SubmitResult{}, fmt.Errorf("schedule: submit review: insert review for card %d: %w", in.CardID, err)
 	}
+	if err := store.RecordReviewChange(ctx, tx, &review); err != nil {
+		return SubmitResult{}, err
+	}
 
 	return SubmitResult{State: newState, ReviewID: review.ID}, nil
 }

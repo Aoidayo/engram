@@ -1,0 +1,111 @@
+# Engram native preview
+
+The macOS preview embeds the existing Go HTTP application (including its
+compiled Svelte assets) in Tauri 2 over a C ABI. The Go runtime and the
+WebKit view live in the same application process; there is no Go sidecar
+and no required browser/runtime installation. This avoids maintaining a
+second implementation of note types, rendering and review scheduling.
+
+## Build and run
+
+Apple Silicon macOS, Xcode command-line tools, Go, Rust/cargo, Node and the
+frontend dependencies are required.
+
+```sh
+npm --prefix frontend ci
+./tools/client/build-macos.sh
+open "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/Engram Preview.app"
+```
+
+The app and DMG are written directly to the main checkout root, including
+when building from a linked worktree. Set `ENGRAM_PREVIEW_OUT` to override
+this location. Source archives without Git metadata use the source root.
+
+The output DMG is an ad-hoc signed local preview, not a notarized release.
+The application creates its own SQLite database and media directory in
+the platform app-data directory. It never reads the server's environment
+file, data directory or database. Use the existing first-run account setup
+screen to create a local account. A single active local account owns the downloaded replicas.
+
+## Platform contract
+
+The native shell passes an absolute private data directory into the Go
+core and receives a loopback port only after the database and server are
+ready. The port is persisted for a stable WebView origin; an occupied
+port fails startup rather than opening someone else's server. The server
+binds to IPv4 loopback and validates Host. Existing authentication, CSRF
+checks, and sandboxed card/editor rendering are preserved. No privileged
+Tauri commands are exposed to the loopback page. Local users/processes
+with access to the loopback service remain in the local trust boundary;
+a production version needs a hardened, device-specific bootstrap scheme.
+
+| Platform | Shell | Planned core binding |
+| --- | --- | --- |
+| macOS | Tauri/WKWebView | Go C archive (implemented) |
+| Windows | Tauri/WebView2 | Go C ABI, platform library and toolchain |
+| Android | Tauri/Android WebView | Go mobile binding via Kotlin plugin |
+| iOS | Tauri/WKWebView | Go mobile binding via Swift plugin |
+
+Only macOS ARM64 has been built and tested. Before implementing mobile,
+extract the shared server assembly into an importable Go package and
+validate platform network policies, suspend/resume, native clipboard,
+iframe isolation and file pickers. The public HTTP service stays separate.
+The loopback transport is a compatibility layer, not a required long-term
+mobile transport.
+
+Not included: automatic FSRS parameter optimizer
+binary, native notifications, OS-specific mobile layout, update signing,
+notarization or other target builds. Ordinary scheduling uses the same
+existing Go core. The preview intentionally does not bundle another copy
+of the frontend or a browser engine. Further size reductions require
+measuring the embedded fonts, rendering assets and server-only modules.
+
+## Offline deck replicas
+
+The app opens the local deck list directly. Open Sync in the deck header or sidebar,
+enter the server address and sign in or provide a server API key, then select a deck.
+Signing in issues a new device key. A successful connection or download saves its
+address and key locally; reopening the preview restores that connection without
+enabling automatic sync or asking for the key again. Choose decks explicitly to
+enable automatic sync. Reuse Manage decks to change a saved selection.
+Read scope allows downloads. Write and review scopes enable the corresponding
+uploads. The web page stores only the address in browser storage. HTTP requires explicit
+confirmation and exposes credentials and content to network observers.
+
+First download imports an APKG with media into a new local deck. The client checks
+note identities and field names against the server listing. A private SQLite table
+links each replica to the server, account, local user and deck. Existing decks are
+never selected by name. Automatic sync is opt-in for selected downloaded replicas.
+Enabling it stores the connection and device key unencrypted in a per-user
+`sync-profile-*.json` file inside the private application data directory, not an OS
+keychain. The directory is restricted to the current OS user and the file is mode 0600.
+Any process or backup with access to that OS user's files can read the device key.
+Disconnecting removes the local profile and keeps downloaded decks. Revoke remote keys separately.
+While the app runs, local changes, startup, focus, reconnect and a five-minute timer
+trigger checks. Closing the app allows only a best-effort final attempt. See the
+[sync plan](../../docs/client/sync/plan.md) for acceptance criteria.
+
+Isolated acceptance uses temporary SQLite directories and local profiles:
+
+```sh
+proof=$(mktemp -d)
+CGO_ENABLED=1 go test -c -tags engramclient -o "$proof/core.test" ./cmd/engram
+node frontend/e2e/client-sync-macos.mjs "$proof/core.test"
+```
+
+Requires Playwright Chromium. It does not launch the packaged Tauri window, access
+an OS keychain or access production data.
+
+The updated server advertises its account ID on the deck list. Manual sync compares
+existing fields and tags against a saved digest. A conditional write checks the
+note and type revision under the store lock. Concurrent edits stay on both devices.
+Review history must have a common prefix. The server regrades offline submissions
+at their recorded time and checks the expected state version. Concurrent histories
+are left separate. A content conflict pauses review transfer for that deck.
+
+Older servers support download only. Use the same key after upgrading to reconnect
+a legacy copy for content sync. Legacy APKG review IDs cannot be safely matched,
+so review sync requires a fresh download from an updated server. New notes,
+deletions, changed schemas, new media, undo and conflict resolution UI are pending.
+The preview reads complete note and review snapshots and limits JSON responses to
+64 MiB each. Sync is per record and can make partial progress before an interruption.

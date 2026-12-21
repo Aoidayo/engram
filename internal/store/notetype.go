@@ -167,6 +167,9 @@ func (s *NoteTypeStore) Create(ctx context.Context, nt *NoteType, cfg notetype.C
 		if err := NewMediaNoteTypeStore(tx).Replace(ctx, nt.ID, noteTypeMediaNames(cfg)); err != nil {
 			return fmt.Errorf("create note type media: %w", err)
 		}
+		if err := recordNoteTypeUpsertTx(ctx, tx, nt.ID); err != nil {
+			return err
+		}
 		return nil
 	})
 }
@@ -329,6 +332,9 @@ func (s *NoteTypeStore) Update(ctx context.Context, nt *NoteType, cfg notetype.C
 			return err
 		}
 		impact = regenerated
+		if err := recordNoteTypeUpsertTx(ctx, tx, nt.ID); err != nil {
+			return err
+		}
 		if opts.DryRun {
 			return rollbackUpdate
 		}
@@ -387,6 +393,10 @@ func (s *NoteTypeStore) Delete(ctx context.Context, id uint64, opts NoteTypeDele
 		if err := lockNoteTypeRow(ctx, tx, id, "UPDATE"); err != nil {
 			return err
 		}
+		var original NoteType
+		if err := tx.WithContext(ctx).First(&original, "id = ?", id).Error; err != nil {
+			return err
+		}
 		var live int64
 		if err := tx.Model(&Note{}).Where("note_type_id = ?", id).Count(&live).Error; err != nil {
 			return fmt.Errorf("check note type %d usage: %w", id, err)
@@ -430,6 +440,9 @@ func (s *NoteTypeStore) Delete(ctx context.Context, id uint64, opts NoteTypeDele
 		// The media reference rows die with the type; otherwise garbage collection could never reclaim the assets.
 		if err := tx.Where("note_type_id = ?", id).Delete(&MediaNoteType{}).Error; err != nil {
 			return fmt.Errorf("delete media of note type %d: %w", id, err)
+		}
+		if err := recordNoteTypeDeleteTx(ctx, tx, &original); err != nil {
+			return err
 		}
 		return nil
 	})

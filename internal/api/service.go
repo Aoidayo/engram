@@ -590,6 +590,7 @@ type importPlan struct {
 func (a *API) ImportNotes(ctx context.Context, userID, deckID uint64, apiKeyID *uint64, req ImportRequest) (ImportResponse, error) {
 	// The per-note pre-write check uses it to decide "whether references newly introduced by this request are readable by the caller".
 	ctx = store.WithActor(ctx, userID)
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	d, err := a.RequireDeckRole(ctx, userID, deckID, store.RoleEditor)
 	if err != nil {
 		return ImportResponse{}, err
@@ -861,6 +862,7 @@ type UpdateNoteInput struct {
 func (a *API) UpdateNote(ctx context.Context, userID, noteID uint64, apiKeyID *uint64, in UpdateNoteInput) (*store.Note, error) {
 	// The pre-write check uses it to decide "whether references newly introduced by this request are readable by the caller".
 	ctx = store.WithActor(ctx, userID)
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	existing, _, err := a.RequireNoteRole(ctx, userID, noteID, store.RoleEditor)
 	if err != nil {
 		return nil, err
@@ -926,6 +928,7 @@ func (a *API) UpdateNote(ctx context.Context, userID, noteID uint64, apiKeyID *u
 
 // DeleteNote soft-deletes a card (progress is kept, an accidental delete can be undone); returns the deleted note's id.
 func (a *API) DeleteNote(ctx context.Context, userID, noteID uint64, apiKeyID *uint64) (uint64, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	existing, _, err := a.RequireNoteRole(ctx, userID, noteID, store.RoleEditor)
 	if err != nil {
 		return 0, err
@@ -988,6 +991,7 @@ type BulkNotesResponse struct {
 // an id without permission or with an insufficient role as insufficient_role, and the remaining rows are processed normally - one rejected row does not roll back the batch.
 // Auditing writes one row for the whole batch, and only when not dry_run; dry_run only counts and writes neither rows nor audits.
 func (a *API) BulkNotes(ctx context.Context, userID uint64, apiKeyID *uint64, in BulkNotesInput) (BulkNotesResponse, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	action := strings.TrimSpace(in.Action)
 	switch action {
 	case bulkActionDelete, bulkActionAddTags, bulkActionRemoveTags, bulkActionSetTags:
@@ -1540,6 +1544,7 @@ type GradeResult struct {
 // answer card types do not accept self-grades (that would hand grading back to the client), grade_source is written by the server,
 // and the client cannot forge a "machine grading" source.
 func (a *API) SubmitReview(ctx context.Context, u *store.User, apiKeyID *uint64, in SubmitReviewInput) (SubmitReviewResult, error) {
+	ctx = a.withSyncWrite(ctx, apiKeyID)
 	if strings.TrimSpace(in.CardID) == "" {
 		return SubmitReviewResult{}, newServiceError(http.StatusBadRequest, CodeInvalidRequest, "card_id is required")
 	}
