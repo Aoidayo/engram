@@ -560,6 +560,9 @@ func (s *NoteStore) updateInTx(ctx context.Context, tx *gorm.DB, n *Note, fields
 	if err != nil {
 		return nil, err
 	}
+	if rev, ok := ctx.Value(revisionKey{}).(string); ok && (!sameType || NoteRevision(existing, nt) != rev) {
+		return nil, ErrVersionConflict
+	}
 	var sourceNote *Note
 	if sameType {
 		sourceNote = existing

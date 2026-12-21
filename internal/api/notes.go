@@ -42,6 +42,15 @@ func (a *API) listNotes(c *gin.Context) {
 	}
 	out := a.NotesJSON(ctx, u.ID, notes)
 	// The effective values echoed back are exactly the result of NormalizeNoteListOptions, not clamped a second time here.
+	if c.Query("sync") == "1" {
+		typesForSync := newNoteTypeCache(a.db)
+		for i, n := range notes {
+			if view := typesForSync.load(ctx, &n); view.noteType != nil {
+				out[i]["revision"] = store.NoteRevision(&n, view.noteType)
+				out[i]["markdown_fields"] = store.MarkdownFieldSources(n.MarkdownFieldsJSON)
+			}
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"notes": out, "total": total, "page": opts.Page, "per_page": opts.PerPage})
 }
 
@@ -300,4 +309,15 @@ func (a *API) bulkNotes(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// A dedicated route prevents legacy servers from ignoring the precondition.
+func (a *API) syncNote(c *gin.Context) {
+	rev := c.GetHeader("If-Match")
+	if len(rev) != 66 || rev[0] != '"' || rev[65] != '"' {
+		abortError(c, http.StatusPreconditionRequired, CodeInvalidRequest, "")
+		return
+	}
+	c.Request = c.Request.WithContext(store.WithNoteRevision(c.Request.Context(), rev[1:65]))
+	a.updateNote(c)
 }

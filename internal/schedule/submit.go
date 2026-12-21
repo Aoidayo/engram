@@ -33,8 +33,9 @@ const (
 // is not guaranteed). Submit only reads and writes card_states / reviews through it, and never Begins/Commits itself. This lets a grade submission share a
 // transaction with a broader outer operation (AGENTS.md §2.4).
 type SubmitInput struct {
-	CardID uint64
-	UserID uint64
+	ReviewPublicID string
+	CardID         uint64
+	UserID         uint64
 	// Rating is the self-grade, 1–4; out of range is reported as an English error.
 	Rating Rating
 	// ExpectedVersion is the card_states.version the caller read; a mismatch returns ErrVersionConflict.
@@ -145,7 +146,11 @@ func Submit(ctx context.Context, tx *gorm.DB, in SubmitInput) (SubmitResult, err
 	}
 
 	// 5. Write reviews. Every column listed in the schema is populated; it is the only fuel for parameter optimisation.
+	if in.ReviewPublicID != "" && cur != nil && cur.LastReviewAt != nil && now.Before(*cur.LastReviewAt) {
+		return SubmitResult{}, ErrVersionConflict
+	}
 	review := reviewFromOutcome(in, base, outcome, stateBefore, now)
+	review.PublicID = in.ReviewPublicID
 	if err := tx.WithContext(ctx).Create(&review).Error; err != nil {
 		return SubmitResult{}, fmt.Errorf("schedule: submit review: insert review for card %d: %w", in.CardID, err)
 	}

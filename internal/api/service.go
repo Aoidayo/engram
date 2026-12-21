@@ -14,6 +14,7 @@ import (
 
 	"git.nite07.com/nite/engram/internal/answer"
 	"git.nite07.com/nite/engram/internal/auth"
+	"git.nite07.com/nite/engram/internal/decksync"
 	"git.nite07.com/nite/engram/internal/reviewday"
 	"git.nite07.com/nite/engram/internal/schedule"
 	"git.nite07.com/nite/engram/internal/store"
@@ -891,6 +892,10 @@ func (a *API) UpdateNote(ctx context.Context, userID, noteID uint64, apiKeyID *u
 		n.TagsJSON = existing.TagsJSON
 	}
 	if _, err := a.notes.Update(ctx, &n, in.Fields); err != nil {
+		if errors.Is(err, store.ErrVersionConflict) {
+			return nil, newServiceError(http.StatusConflict, CodeVersionConflict, "note changed")
+		}
+
 		var mwe *store.MediaWriteError
 		if errors.As(err, &mwe) {
 			// Rejected by the pre-write check: referenced media the caller cannot read, an item-level stable code.
@@ -1495,7 +1500,8 @@ func dedupeDeckIDs(ids []uint64) []uint64 {
 // answer (recorded as Again). The self-assessed short answer control accepts an Answer alongside Rating and records it,
 // without letting it affect the grade.
 type SubmitReviewInput struct {
-	CardID string
+	offline *decksync.Event
+	CardID  string
 	// Rating is the self-grade (1-4), used only for a template without machine grading; for a graded template it must be 0.
 	Rating int
 	// Answer is the raw answer of a graded template (JSON), decoded by its answer control. A self-assessed template that
@@ -1564,6 +1570,15 @@ func (a *API) SubmitReview(ctx context.Context, u *store.User, apiKeyID *uint64,
 		return SubmitReviewResult{}, err
 	}
 
+	at := a.now()
+	eventID := ""
+	if in.offline != nil {
+		at = in.offline.At
+		eventID = in.offline.ID
+		if rating != in.offline.Grade {
+			return SubmitReviewResult{}, newServiceError(http.StatusConflict, CodeVersionConflict, "grade changed")
+		}
+	}
 	var result schedule.SubmitResult
 	err = a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var inner error
@@ -1576,11 +1591,15 @@ func (a *API) SubmitReview(ctx context.Context, u *store.User, apiKeyID *uint64,
 			GradeSource:     source,
 			GradeDetailJSON: detailJSON,
 			Scheduler:       sched,
-			Now:             a.now(),
+			Now:             at,
+			ReviewPublicID:  eventID,
 			Location:        reviewday.Location(u.Timezone),
 			Timezone:        u.Timezone,
 			DayCutoffHour:   u.DayCutoffHour,
 		})
+		if inner == nil && ctx.Value(offlineKey{}) == true {
+			return saveOfflineAnswer(tx, result.ReviewID, in)
+		}
 		return inner
 	})
 	if err != nil {

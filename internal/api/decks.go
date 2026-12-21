@@ -87,6 +87,7 @@ func (a *API) listDecks(c *gin.Context) {
 	for _, d := range decks {
 		out = append(out, a.toDeckResponse(ctx, u.ID, d.Deck, d.Role))
 	}
+	c.Header("Engram-Sync-User", u.PublicID)
 	c.JSON(http.StatusOK, gin.H{"decks": out})
 }
 
