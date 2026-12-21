@@ -431,9 +431,9 @@ the parent verifies that report before acting on it.
 
 ## 8. Codex planning documents
 
-- Store every Codex plan under `docs/codex/<branch>/`, where `<branch>` is the branch name
-  without its `codex/` prefix. For example, branch `codex/card-table-links` uses
-  `docs/codex/card-table-links/`.
+- Store every Codex plan under `docs/codex/<topic>/`, where `<topic>` is the short task or
+  feature name rather than the Git branch name. For example, the synchronization work uses
+  `docs/codex/sync/`.
 - Each plan directory contains `plan.md` for the implementation plan and `todo.md` for the
   checklist and acceptance records. Design and protocol documents for the same task stay in
   that directory beside them.

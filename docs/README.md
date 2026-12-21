@@ -1,7 +1,7 @@
 # 方案文档
 
-Codex 任务方案统一放在 `docs/codex/<分支名>/`。分支名去掉 `codex/` 前缀，例如
-`codex/card-table-links` 对应 `docs/codex/card-table-links/`。
+Codex 任务方案统一放在 `docs/codex/<主题>/`，目录使用简短的任务或功能名，不要求与 Git
+分支名相同。例如同步功能使用 `docs/codex/sync/`。
 
 每个方案目录至少包含：
 
@@ -12,7 +12,7 @@ Codex 任务方案统一放在 `docs/codex/<分支名>/`。分支名去掉 `code
 
 ## 当前方案
 
-- 客户端与中心服务器同步：[计划](codex/card-table-links/plan.md) ·
-  [任务清单](codex/card-table-links/todo.md) ·
-  [设计文档](codex/card-table-links/设计文档.md) ·
-  [增量协议](codex/card-table-links/增量协议.md)
+- 客户端与中心服务器同步：[计划](codex/sync/plan.md) ·
+  [任务清单](codex/sync/todo.md) ·
+  [设计文档](codex/sync/设计文档.md) ·
+  [增量协议](codex/sync/增量协议.md)
