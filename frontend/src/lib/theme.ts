@@ -88,6 +88,15 @@ export function applyTheme(dark: boolean): void {
   if (meta) {
     meta.setAttribute('content', dark ? DARK_THEME_COLOR : LIGHT_THEME_COLOR);
   }
+  // Desktop shell only: keep the native window / WKWebView backdrop in sync so a live
+  // resize or rubber-band overscroll never exposes a white underlay.
+  const syncNative = (window as unknown as { __ENGRAM_SET_NATIVE_BACKGROUND__?: (dark: boolean) => void })
+    .__ENGRAM_SET_NATIVE_BACKGROUND__;
+  try {
+    syncNative?.(dark);
+  } catch {
+    // The web build has no native layer; the page theme has already been applied above.
+  }
 }
 
 /**

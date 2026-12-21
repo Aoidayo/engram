@@ -126,4 +126,28 @@ describe('AppSidebar', () => {
     expect(html).toContain('title="设置"');
     expect(html).toContain('展开侧边栏');
   });
+
+  it('keeps the expanded brand row and the drawer brand row clear of the macOS traffic lights', () => {
+    signIn('user');
+    for (const props of [{ overlayTitlebar: true }, { overlayTitlebar: true, inDrawer: true }]) {
+      const { html } = render(AppSidebar, { props });
+      expect(html).toMatch(/padding-left:\s*5\.875rem/);
+      expect(html).toContain('data-tauri-drag-region="deep"');
+    }
+  });
+
+  it('leaves room above the collapsed rail toggle for the traffic lights and keeps a drag strip', () => {
+    signIn('user');
+    const { html } = render(AppSidebar, { props: { collapsed: true, overlayTitlebar: true, onToggleCollapse: () => {} } });
+    expect(html).toContain('pt-[3.25rem]');
+    expect(html).toContain('h-[3.25rem] w-16 border-b border-border bg-background');
+    expect(html).not.toContain('5.875rem');
+  });
+
+  it('adds no macOS titlebar offsets in the plain web build', () => {
+    signIn('user');
+    const { html } = render(AppSidebar);
+    expect(html).not.toContain('5.875rem');
+    expect(html).not.toContain('data-tauri-drag-region');
+  });
 });

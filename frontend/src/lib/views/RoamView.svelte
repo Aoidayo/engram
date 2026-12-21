@@ -1067,7 +1067,7 @@
 <!-- The action bar owns the bottom padding so its resting edge and its sticky edge coincide. -->
 <Page class="flex min-h-[calc(100dvh-var(--app-header-h,0px))] flex-col pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
   {#if focusMode}
-    <header class="sticky top-0 z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-background px-4 py-2.5 sm:-mx-8 sm:px-8"
+    <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-background px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <Layers class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

@@ -66,6 +66,7 @@ beforeEach(() => {
   document.documentElement.className = '';
   document.documentElement.removeAttribute('style');
   document.head.innerHTML = '<meta name="theme-color" content="#ffffff">';
+  delete (window as unknown as { __ENGRAM_SET_NATIVE_BACKGROUND__?: unknown }).__ENGRAM_SET_NATIVE_BACKGROUND__;
   stubMatchMedia(false);
 });
 
@@ -73,6 +74,7 @@ afterEach(() => {
   storage.clear();
   document.documentElement.className = '';
   document.documentElement.removeAttribute('style');
+  delete (window as unknown as { __ENGRAM_SET_NATIVE_BACKGROUND__?: unknown }).__ENGRAM_SET_NATIVE_BACKGROUND__;
 });
 
 describe('theme module', () => {
@@ -130,6 +132,19 @@ describe('theme module', () => {
     expect(toggleTheme()).toBe(false);
     expect(storage.getItem(THEME_STORAGE_KEY)).toBe('light');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+  });
+
+  it('forwards the theme to the desktop native background hook on every change', () => {
+    const calls: boolean[] = [];
+    (window as unknown as { __ENGRAM_SET_NATIVE_BACKGROUND__?: (dark: boolean) => void }).__ENGRAM_SET_NATIVE_BACKGROUND__ =
+      (dark: boolean) => {
+        calls.push(dark);
+      };
+
+    applyTheme(true);
+    applyTheme(false);
+    expect(toggleTheme()).toBe(true);
+    expect(calls).toEqual([true, false, true]);
   });
 
   it('still switches for this session when storage is unavailable', () => {

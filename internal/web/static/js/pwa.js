@@ -30,6 +30,11 @@
     if (meta) {
       meta.setAttribute("content", isDark ? "#09090b" : "#ffffff");
     }
+    // Desktop shell: keep the native window / WebView backdrop on the same canvas color,
+    // so a live resize never exposes the default white backdrop.
+    if (typeof window.__ENGRAM_SET_NATIVE_BACKGROUND__ === "function") {
+      window.__ENGRAM_SET_NATIVE_BACKGROUND__(isDark);
+    }
   }
 
   // apply right away from the preference, to avoid a flash

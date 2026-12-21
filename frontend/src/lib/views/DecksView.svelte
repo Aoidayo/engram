@@ -523,7 +523,7 @@
         <span class="flex-1">{$t('list.col.name')}</span>
         <span class="hidden w-36 sm:block">{$t('list.col.today')}</span>
         <span class="hidden w-40 lg:block" title={$t('decks.progress_hint')}>{$t('list.col.progress')}</span>
-        <span class="hidden w-24 md:block" title={$t('home.deck_limits')}>{$t('list.col.limits')}</span>
+        <span class="hidden w-24 lg:block" title={$t('home.deck_limits')}>{$t('list.col.limits')}</span>
         <span class="w-24 text-right" title={$t('decks.download_size.hint')}>{$t('decks.download_size.label')}</span>
         <span class="w-24" aria-hidden="true"></span>
       </div>
@@ -562,7 +562,7 @@
               class="w-28"
             />
           </div>
-          <span class="hidden w-24 text-[13px] tabular-nums text-muted-foreground md:block {deck.paused ? 'opacity-50' : ''}" title={$t('home.deck_limits')}>
+          <span class="hidden w-24 text-[13px] tabular-nums text-muted-foreground lg:block {deck.paused ? 'opacity-50' : ''}" title={$t('home.deck_limits')}>
             {deck.new_per_day} / {deck.reviews_per_day}
           </span>
           <span data-testid={`deck-download-size-${deck.id}`} title={$t('decks.download_size.hint')}

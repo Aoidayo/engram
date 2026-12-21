@@ -27,7 +27,7 @@
     role="toolbar"
     aria-label={$t('selection.toolbar')}
     data-testid={testId}
-    class="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 rounded-xl bg-primary p-1.5 text-primary-foreground shadow-2xl shadow-black/25 duration-200 animate-in fade-in-0 slide-in-from-bottom-4 md:left-[calc(50%+var(--app-sidebar-w,0px)/2)]"
+    class="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 rounded-xl bg-primary p-1.5 text-primary-foreground shadow-2xl shadow-black/25 duration-200 animate-in fade-in-0 slide-in-from-bottom-4 lg:left-[calc(50%+var(--app-sidebar-w,0px)/2)]"
   >
     <span class="whitespace-nowrap px-2.5 text-[13px] tabular-nums">{$t('selection.count', { count })}</span>
     <span class="h-5 w-px bg-primary-foreground/20" aria-hidden="true"></span>

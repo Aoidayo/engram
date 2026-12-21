@@ -6,7 +6,7 @@ package web
 // themeBootstrapJS is the script body (without the <script> tag); it is a separate constant so that its SHA-256 can go into the CSP
 // allowlist (cspScriptHash in security_headers.go). The content does not vary with the request, so a hash is used instead of a
 // per-request nonce: there is no need to thread a nonce through every render call.
-const themeBootstrapJS = `(function(){var s;try{s=localStorage.getItem("engram-theme")}catch(e){}var d=s==="dark"||(s!=="light"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=document.documentElement;r.classList.toggle("dark",d);r.style.colorScheme=d?"dark":"light";r.style.backgroundColor=d?"#09090b":"#f8fafc";var m=document.querySelector('meta[name="theme-color"]');if(m){m.setAttribute("content",d?"#09090b":"#ffffff")}})();`
+const themeBootstrapJS = `(function(){var s;try{s=localStorage.getItem("engram-theme")}catch(e){}var d=s==="dark"||(s!=="light"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=document.documentElement;r.classList.toggle("dark",d);r.style.colorScheme=d?"dark":"light";r.style.backgroundColor=d?"#09090b":"#f8fafc";var m=document.querySelector('meta[name="theme-color"]');if(m){m.setAttribute("content",d?"#09090b":"#ffffff")}var n=window.__ENGRAM_SET_NATIVE_BACKGROUND__;if(n){try{n(d)}catch(e){}}})();`
 
 // themeBootstrap is the complete fragment including the <script> tag, injected by the server into the SPA entry's <head> at wiring time
 // (Shell.SetShell), before any stylesheet runs. It covers only the minimal set that must hold before the first frame — the dark class,

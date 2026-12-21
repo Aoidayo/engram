@@ -35,6 +35,7 @@ func TestThemeBootstrapRunsBeforeStylesheet(t *testing.T) {
 		`#f8fafc`,
 		`(prefers-color-scheme: dark)`,
 		`classList.toggle("dark"`,
+		`__ENGRAM_SET_NATIVE_BACKGROUND__`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("theme bootstrap is missing %q: %s", want, snippet(body))

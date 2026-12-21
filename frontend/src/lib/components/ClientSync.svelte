@@ -5,6 +5,7 @@
   import Button from './ui/Button.svelte';
   import Dialog from './ui/Dialog.svelte';
   import { refreshSidebarDecks } from './shell/sidebar';
+  import { replaceAddress, routeStore } from '../router';
 
   let { refresh }: { refresh: () => Promise<void> } = $props();
   import { autoState, configureSync, requestSync, syncRequest, type RemoteDeck } from '../client-sync';
@@ -19,6 +20,11 @@
   let editing = $state(false);
   let running = $derived(busy || $autoState.status === 'busy');
   let open = $state(new URLSearchParams(location.search).get('sync') === '1');
+  // The sidebar sync entry is the only way to open this dialog. Following it while already on
+  // /decks only updates the query string (the view is not rebuilt), so mirror that query here.
+  $effect(() => {
+    if ($routeStore.query.sync === '1') open = true;
+  });
   let address = $state(localStorage.getItem('engram.sync.address') ?? '');
   let key = $state('');
   let allowHTTP = $state(false);
@@ -48,6 +54,14 @@
     editing = true;
     reset();
     key = password = code = '';
+  }
+
+  function clearSyncParam() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('sync') !== '1') return;
+    params.delete('sync');
+    const query = params.toString();
+    replaceAddress(location.pathname + (query ? `?${query}` : ''));
   }
 
   async function sync(deck = '', action = '') {
@@ -107,10 +121,7 @@
     {$t(`client.${$autoState.status}`, { c: $autoState.conflicts })}
   </Button>
 {/if}
-<Button variant="outline" size="lg" onclick={() => open = true}>
-  <RefreshCw class={running ? 'size-4 animate-spin' : 'size-4'} aria-hidden="true" />{$t('client.sync')}
-</Button>
-<Dialog bind:open title={$t('client.sync_title')} description={$t('client.remote-help')} size="lg">
+<Dialog bind:open onOpenChange={(next) => { if (!next) clearSyncParam(); }} title={$t('client.sync_title')} description={$t('client.remote-help')} size="lg">
   {#if $autoState.selected.length}
     <div class="mt-3 rounded-lg bg-muted p-3 text-sm">
       <p class="break-all">{$autoState.address} · {$t('client.active', { count: $autoState.selected.length })}</p>
