@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { warmEditor } from '../warmEditor';
   import { onMount, onDestroy, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { flip } from 'svelte/animate';
@@ -949,6 +950,10 @@
       // Keep the map order.
     }
   }
+
+  $effect(() => {
+    if (deck && canEditContent) return warmEditor(true);
+  });
 
   onMount(() => {
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

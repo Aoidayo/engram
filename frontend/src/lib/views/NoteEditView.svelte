@@ -1,5 +1,6 @@
 <script lang="ts">
   import Skeleton from '../components/ui/Skeleton.svelte';
+  import { warmEditor } from '../warmEditor';
   import { onMount, tick, untrack } from 'svelte';
   import TagInput from '../components/TagInput.svelte';
   import { routeStore, navigate, matchRoute } from '../router';
@@ -881,6 +882,7 @@
 
   onMount(() => {
     void load();
+    warmEditor(false);
     return () => {
       // Unmount/route change: stop the pending debounce and make every in-flight callback exit before writing state.
       disposed = true;

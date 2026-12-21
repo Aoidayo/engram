@@ -11,6 +11,26 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     svelte(),
+    {
+      name: 'editor-asset-hints',
+      transformIndexHtml(_html, { bundle, path }) {
+        if (!bundle || path !== '/index.html') return;
+        const files = new Set<string>();
+        function collect(file: string) {
+          const chunk = bundle?.[file];
+          if (!chunk || chunk.type !== 'chunk' || files.has(file)) return;
+          files.add(file);
+          chunk.viteMetadata?.importedCss.forEach(css => files.add(css));
+          chunk.imports.forEach(collect);
+        }
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type === 'chunk' && (chunk.name === 'editFrame' || chunk.facadeModuleId?.endsWith('/editframe/blocks.ts'))) {
+            collect(chunk.fileName);
+          }
+        }
+        return [{ tag: 'meta', attrs: { name: 'editor-assets', content: [...files].join(' ') } }];
+      },
+    },
   ],
   server: {
     port: 5173,
