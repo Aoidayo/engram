@@ -237,4 +237,13 @@
   <div class={cn('mt-2 border-t border-sidebar-border pt-2', collapsed ? 'w-10' : 'w-full')}>
     <UserMenu {collapsed} {version} />
   </div>
+
+  {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window && version}
+  <div
+    class="w-full shrink-0 pt-1 text-center text-[11px] text-muted-foreground"
+    title={$t('client.version', { version })}
+    >
+    {collapsed ? version : $t('client.version', { version })}
+  </div>
+  {/if}
 </nav>

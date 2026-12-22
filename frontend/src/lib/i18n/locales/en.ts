@@ -56,6 +56,7 @@ export const en: LocaleCatalog = {
   'client.synced': 'Pulled {p}, pushed {s}, conflicting or skipped {c}.',
   'client.failed': 'Check the address, API key permissions, connection and deck compatibility.',
   'client.sync': 'Sync',
+  'client.version': 'Client version: {version}',
   'client.download': 'Download',
   'client.saved': 'Downloaded',
   'blocks.mode': 'Blocks',

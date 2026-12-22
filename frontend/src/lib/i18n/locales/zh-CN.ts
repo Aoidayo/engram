@@ -55,6 +55,7 @@ export const zhCN: LocaleCatalog = {
   'client.downloaded': '已下载到本地卡组。',
   'client.synced': '拉取 {p} 条，上传 {s} 条，冲突或未同步 {c} 条。',
   'client.failed': '操作失败，请检查地址、密钥权限、网络和卡组兼容性。',
+  'client.version': '客户端版本: {version}', 
   'client.sync': '同步',
   'client.download': '下载',
   'client.saved': '已下载',

@@ -115,9 +115,9 @@
           <LogOut aria-hidden="true" />
           {$t('nav.logout')}
         </DropdownMenu.Item>
-        {#if version}
+        <!-- {#if version}
           <div class="px-2 pb-1 pt-2 text-[11px] text-muted-foreground">{$t('sidebar.version', { version })}</div>
-        {/if}
+        {/if} -->
       </DropdownMenu.Content>
     </DropdownMenu.Portal>
   </DropdownMenu.Root>
