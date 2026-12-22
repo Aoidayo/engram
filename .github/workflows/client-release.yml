@@ -108,5 +108,5 @@ jobs:
           ((${#files[@]} > 0)) || exit 1
           gh release view "$APP_VERSION" --repo "$GITHUB_REPOSITORY" || gh release create "$APP_VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Engram $APP_VERSION" --notes 'Native client builds. macOS is ad-hoc signed; iOS installation requires the corresponding provisioning profile.'
           for file in "${files[@]}"; do
-            gh release upload "$APP_VERSION" "$file" --repo "$GITHUB_REPOSITORY" || gh release view "$APP_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx "$(basename "$file")"
+            gh release upload "$APP_VERSION" "$file" --repo "$GITHUB_REPOSITORY" --clobber
           done
