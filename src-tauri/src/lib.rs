@@ -35,18 +35,35 @@ const DESKTOP_INIT_SCRIPT: &str = r##"
 
   function setNativeBackground(dark) {
     var internals = window.__TAURI_INTERNALS__;
-    if (!internals || typeof internals.invoke !== "function") return false;
+    if (!internals || typeof internals.invoke !== "function") return Promise.resolve();
     var value = dark ? DARK_CANVAS : LIGHT_CANVAS;
     try {
-      Promise.resolve(internals.invoke("plugin:window|set_background_color", { label: LABEL, value: value })).catch(function () {});
-      Promise.resolve(internals.invoke("plugin:webview|set_webview_background_color", { label: LABEL, value: value })).catch(function () {});
+      return Promise.allSettled([
+        internals.invoke("plugin:window|set_background_color", { label: LABEL, value: value }),
+        internals.invoke("plugin:webview|set_webview_background_color", { label: LABEL, value: value })
+      ]);
     } catch (error) {
-      return false;
+      return Promise.resolve();
     }
-    return true;
   }
 
   window.__ENGRAM_SET_NATIVE_BACKGROUND__ = setNativeBackground;
+
+  // The native window is hidden until the page has loaded and its backdrop is ready.
+  // A hidden WKWebView can throttle animation frames, so use a bounded timer as well.
+  window.__ENGRAM_SHOW_READY__ = function () {
+    var dark = document.documentElement.classList.contains("dark");
+    setNativeBackground(dark).then(function () {
+      var revealed = false;
+      function reveal() {
+        if (revealed) return;
+        revealed = true;
+        window.__TAURI_INTERNALS__.invoke("plugin:window|show", { label: LABEL }).catch(function () {});
+      }
+      window.requestAnimationFrame(function () { window.requestAnimationFrame(reveal); });
+      window.setTimeout(reveal, 120);
+    });
+  };
 
   try {
     var stored = localStorage.getItem("engram-theme");
@@ -243,8 +260,11 @@ pub fn run() {
             let port = core::start(&dir)?;
             let url: tauri::Url = format!("http://127.0.0.1:{port}/decks").parse()?;
             let allowed = url.origin();
+            let startup_origin = allowed.clone();
+            let initial_load = std::sync::atomic::AtomicBool::new(true);
             let window = WebviewWindowBuilder::new(app, "session", WebviewUrl::External(url))
                 .title("Engram")
+                .visible(false)
                 .inner_size(1200.0, 850.0)
                 .min_inner_size(420.0, 700.0)
                 // The web app draws its own top bar; let it extend under the transparent title bar so
@@ -253,11 +273,22 @@ pub fn run() {
                 .hidden_title(true)
                 // Default overlay buttons hug the window's top edge; drop them to the center of our 52px header.
                 .traffic_light_position(LogicalPosition::new(16.0, 30.0))
-                // Light canvas is the neutral starting point; the init script and theme
-                // bootstrap switch it to #09090b before the first frame when dark is active.
+                // The initial canvas is hidden while WebKit restores the user's theme.
                 .background_color(Color(248, 250, 252, 255))
                 .disable_drag_drop_handler()
                 .initialization_script(DESKTOP_INIT_SCRIPT)
+                .on_page_load(move |window, payload| {
+                    use std::sync::atomic::Ordering;
+                    use tauri::webview::PageLoadEvent;
+                    if payload.event() == PageLoadEvent::Finished
+                        && payload.url().origin() == startup_origin
+                        && initial_load.swap(false, Ordering::Relaxed)
+                    {
+                        if window.eval("window.__ENGRAM_SHOW_READY__()").is_err() {
+                            let _ = window.show();
+                        }
+                    }
+                })
                 .on_navigation(move |target| {
                     target.origin() == allowed || target.as_str() == "about:blank"
                 })

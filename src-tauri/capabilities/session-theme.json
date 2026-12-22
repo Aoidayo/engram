@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "session-theme-background",
-  "description": "Allows the local Engram session to synchronize the native backdrop, query fullscreen state, and handle title bar dragging and double-clicks.",
+  "description": "Allows the local Engram session to synchronize the native backdrop, show the themed startup window, query fullscreen state, and handle title bar dragging and double-clicks.",
   "windows": ["session"],
   "webviews": ["session"],
   "local": false,
@@ -10,6 +10,7 @@
   },
   "permissions": [
     "core:window:allow-set-background-color",
+    "core:window:allow-show",
     "core:webview:allow-set-webview-background-color",
     "core:window:allow-start-dragging",
     "core:window:allow-is-fullscreen",
