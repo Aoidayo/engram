@@ -4,12 +4,21 @@ on:
   push:
     tags:
       - '[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing numeric release tag to rebuild
+        required: true
+        type: string
+
+env:
+  APP_VERSION: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
 
 concurrency:
-  group: native-client-${{ github.ref }}
+  group: native-client-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -20,13 +29,14 @@ jobs:
       matrix:
         platform: [macos, ios]
     env:
-      APP_VERSION: ${{ github.ref_name }}
       IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
       IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
       IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
       APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.APP_VERSION }}
       - name: Validate version
         run: |
           [[ "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -41,7 +51,12 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
-      - run: npm install -g npm@12.2.1 && npm --prefix frontend ci
+      - name: Install frontend dependencies
+        run: |
+          npm install -g npm@12.2.1
+          # Older lockfiles contain registry mirror URLs rejected by npm 12.
+          sed -i '' 's#https://registry.npmmirror.com/#https://registry.npmjs.org/#g' frontend/package-lock.json
+          npm --prefix frontend ci --registry=https://registry.npmjs.org
       - name: Build macOS DMG
         if: matrix.platform == 'macos'
         env:
@@ -72,7 +87,7 @@ jobs:
         if: matrix.platform == 'macos' || (matrix.platform == 'ios' && env.IOS_CERTIFICATE != '' && env.IOS_CERTIFICATE_PASSWORD != '' && env.IOS_MOBILE_PROVISION != '' && env.APPLE_DEVELOPMENT_TEAM != '')
         with:
           name: client-${{ matrix.platform }}
-          path: engram-preview/Engram-${{ github.ref_name }}-*
+          path: engram-preview/Engram-${{ env.APP_VERSION }}-*
           if-no-files-found: error
   release:
     needs: build
@@ -91,7 +106,7 @@ jobs:
           shopt -s nullglob
           files=(packages/Engram-*)
           ((${#files[@]} > 0)) || exit 1
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Engram $GITHUB_REF_NAME" --notes 'Native client builds. macOS is ad-hoc signed; iOS installation requires the corresponding provisioning profile.'
+          gh release view "$APP_VERSION" --repo "$GITHUB_REPOSITORY" || gh release create "$APP_VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Engram $APP_VERSION" --notes 'Native client builds. macOS is ad-hoc signed; iOS installation requires the corresponding provisioning profile.'
           for file in "${files[@]}"; do
-            gh release upload "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY" || gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx "$(basename "$file")"
+            gh release upload "$APP_VERSION" "$file" --repo "$GITHUB_REPOSITORY" || gh release view "$APP_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fx "$(basename "$file")"
           done
