@@ -1,4 +1,7 @@
-use tauri::{window::Color, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{window::Color, Manager, WebviewUrl, WebviewWindowBuilder};
+
+#[cfg(target_os = "macos")]
+use tauri::LogicalPosition;
 
 /// Keeps the native window / WKWebView backdrop in step with the page theme. Without this the
 /// newly exposed area during a live resize is painted with the default white WebView backdrop
@@ -6,6 +9,7 @@ use tauri::{window::Color, LogicalPosition, Manager, WebviewUrl, WebviewWindowBu
 ///
 /// The page side calls `window.__ENGRAM_SET_NATIVE_BACKGROUND__(dark)` from all three theme
 /// entry points (theme bootstrap, pwa.js and the Svelte theme module).
+#[cfg(target_os = "macos")]
 const DESKTOP_INIT_SCRIPT: &str = r##"
 (function () {
   if (window !== window.top) return;

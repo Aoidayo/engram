@@ -16,6 +16,7 @@ $npmCache = Join-Path $work 'npm-cache'
 $env:CGO_ENABLED = '1'
 $env:GOOS = 'windows'
 $env:GOARCH = $Architecture
+Remove-Item Env:GOROOT -ErrorAction SilentlyContinue
 $env:GOMODCACHE = Join-Path $work 'go-mod-cache'
 $env:GOCACHE = Join-Path $work 'go-build-cache'
 
