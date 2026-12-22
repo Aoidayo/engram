@@ -173,6 +173,8 @@ type SaveOptions struct {
 	// Name is the uploaded file's original name. When the bytes are unrecognised it decides the text classes
 	// (.js/.mjs/.cjs and .css); it never overrides recognised bytes.
 	Name string
+	// ExpectedSHA256 rejects corrupt sync transfers before publishing any bytes.
+	ExpectedSHA256 string
 	// CreatedBy is the uploading user id (nullable).
 	CreatedBy *uint64
 }
@@ -208,6 +210,10 @@ func (s *Store) Save(ctx context.Context, r io.Reader, opts SaveOptions) (*store
 	if written > limit {
 		return nil, ErrTooLarge
 	}
+	sha := hex.EncodeToString(hasher.Sum(nil))
+	if opts.ExpectedSHA256 != "" && sha != opts.ExpectedSHA256 {
+		return nil, errors.New("media: checksum mismatch")
+	}
 	if err := tmp.Sync(); err != nil {
 		return nil, fmt.Errorf("media: sync temp file: %w", err)
 	}
@@ -227,7 +233,7 @@ func (s *Store) Save(ctx context.Context, r io.Reader, opts SaveOptions) (*store
 	}
 
 	row, _, err := store.NewMediaStore(s.db).Put(ctx, s.root, store.MediaPut{
-		Sha256:    hex.EncodeToString(hasher.Sum(nil)),
+		Sha256:    sha,
 		Mime:      mime,
 		Bytes:     written,
 		TempPath:  tmpName,

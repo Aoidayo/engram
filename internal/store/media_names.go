@@ -2,9 +2,14 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
@@ -70,13 +75,84 @@ func (s *MediaNameStore) Upsert(ctx context.Context, deckID uint64, name, sha256
 		return errors.New("register media name: sha256 is required")
 	}
 	row := MediaName{DeckID: deckID, Name: name, Sha256: sha256}
-	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "deck_id"}, {Name: "name"}},
-		DoUpdates: clause.AssignmentColumns([]string{"sha256"}),
-	}).Create(&row).Error; err != nil {
-		return fmt.Errorf("register media name %q for deck %d: %w", name, deckID, err)
+	write := func(tx *gorm.DB) error {
+		res := tx.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "deck_id"}, {Name: "name"}},
+			DoUpdates: clause.AssignmentColumns([]string{"sha256"}),
+			Where:     clause.Where{Exprs: []clause.Expression{clause.Neq{Column: clause.Column{Table: "media_names", Name: "sha256"}, Value: clause.Column{Table: "excluded", Name: "sha256"}}}},
+		}).Create(&row)
+		if res.Error != nil {
+			return fmt.Errorf("register media name %q for deck %d: %w", name, deckID, res.Error)
+		}
+		if res.RowsAffected > 0 {
+			return recordMediaAliasTx(ctx, tx, row)
+		}
+		return nil
 	}
-	return nil
+	if _, enabled := syncDeviceFromContext(ctx); enabled {
+		return s.db.WithContext(ctx).Transaction(write)
+	}
+	return write(s.db)
+}
+
+// ErrMediaNameConflict protects an existing alias from sync writes carrying different bytes.
+var ErrMediaNameConflict = errors.New("media name already refers to different content")
+
+func ValidSyncMediaName(name string) bool {
+	return name != "" && name != "." && name != ".." && len(name) <= 1024 && utf8.ValidString(name) && !strings.ContainsAny(name, "/\\\x00")
+}
+
+func ValidSyncMediaAlias(name, sha string) bool {
+	if !ValidSyncMediaName(name) {
+		return false
+	}
+	match := mediaShaNameRE.FindStringSubmatch(name)
+	return match == nil || match[1] == sha
+}
+
+// RegisterSyncAlias preserves an existing name and records a new mapping in the same transaction.
+func (s *MediaNameStore) RegisterSyncAlias(ctx context.Context, deckID uint64, name, sha string) error {
+	name = normaliseMediaName(name)
+	if !ValidSyncMediaAlias(name, sha) {
+		return errors.New("invalid sync media name")
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row := MediaName{DeckID: deckID, Name: name, Sha256: sha}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			existing, err := NewMediaNameStore(tx).ByName(ctx, deckID, name)
+			if err != nil {
+				return err
+			}
+			if existing.Sha256 != sha {
+				return ErrMediaNameConflict
+			}
+			return nil
+		}
+		return recordMediaAliasTx(ctx, tx, row)
+	})
+}
+
+func recordMediaAliasTx(ctx context.Context, tx *gorm.DB, row MediaName) error {
+	device, enabled := syncDeviceFromContext(ctx)
+	if !enabled {
+		return nil
+	}
+	// Media registration may be a dependency of a note operation. Give the
+	// alias its own operation identity instead of reusing the note operation ID.
+	ctx = WithSyncChanges(ctx, device)
+	payload, err := json.Marshal(struct {
+		Name   string `json:"name"`
+		SHA256 string `json:"sha256"`
+	}{row.Name, row.Sha256})
+	if err != nil {
+		return err
+	}
+	id := sha256.Sum256([]byte(row.Name))
+	return appendSyncChange(ctx, tx, SyncChangeInput{DeckID: row.DeckID, Stream: SyncStreamContent, Entity: SyncEntityMedia, EntityID: hex.EncodeToString(id[:]), Version: syncContentVersion(payload), Op: SyncOpUpsert, PayloadJSON: string(payload)})
 }
 
 // ByName resolves a file name within a deck; the lookup name is NFC-normalised exactly like a stored one.
@@ -186,6 +262,13 @@ func (s *MediaNameStore) DeckReferencedMediaBytes(ctx context.Context, deckID ui
 		return 0, fmt.Errorf("sum referenced media for deck %d: %w", deckID, err)
 	}
 	return size, nil
+}
+
+// DeckReferencesMedia checks the deck's live note and type indexes without enumerating the whole manifest.
+func (s *MediaNameStore) DeckReferencesMedia(ctx context.Context, deckID uint64, sha string) (bool, error) {
+	var count int64
+	err := s.db.WithContext(ctx).Raw(`SELECT COUNT(*) FROM (`+deckReferencedMediaHashes+`) AS blobs WHERE blobs.sha256 = ?`, deckID, deckID, sha).Scan(&count).Error
+	return count > 0, err
 }
 
 // DeckReferencedMediaVersions lists every referenced alias with its current content hash.

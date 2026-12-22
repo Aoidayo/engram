@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -307,6 +311,149 @@ func TestSyncAcknowledgeMonotonicAndSeparateStates(t *testing.T) {
 			}
 			if _, err := store.Acknowledge(ctx, nil, SyncAck{UserID: 0, DeviceID: " ", DeckID: deck, Stream: SyncStreamContent, Seq: 1, At: t1}); !errors.Is(err, ErrSyncInputInvalid) {
 				t.Fatalf("missing device ack error = %v", err)
+			}
+		})
+	}
+}
+
+func TestSyncConcurrentCommitAndRollback(t *testing.T) {
+	for driver, db := range testDatabases(t) {
+		t.Run(driver, func(t *testing.T) {
+			if driver == "sqlite" {
+				connection, err := db.DB()
+				if err != nil {
+					t.Fatal(err)
+				}
+				connection.SetMaxOpenConns(1)
+			}
+			ss := migrateSyncStore(t, db)
+			ctx := context.Background()
+			const deck = uint64(72)
+			const writers = 16
+			rollback := errors.New("rollback sample")
+			var wg sync.WaitGroup
+			errs := make(chan error, writers)
+			for i := 0; i < writers; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					err := db.Transaction(func(tx *gorm.DB) error {
+						_, _, err := ss.RecordChange(ctx, tx, contentInput(deck, fmt.Sprintf("note-%d", i), `{"fields":{}}`))
+						if err != nil {
+							return err
+						}
+						if i%4 == 0 {
+							return rollback
+						}
+						return nil
+					})
+					if err != nil && !errors.Is(err, rollback) {
+						errs <- err
+					}
+				}(i)
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+			page, err := ss.ChangesAfter(ctx, nil, deck, SyncStreamContent, 0, 0, 100)
+			if err != nil || len(page.Changes) != 12 || page.Highwater != 12 {
+				t.Fatalf("committed stream: %+v %v", page, err)
+			}
+			for i, change := range page.Changes {
+				if change.Seq != uint64(i+1) {
+					t.Fatalf("sequence gap at %d", i)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncLargeStreamThreeChanges(t *testing.T) {
+	for driver, db := range testDatabases(t) {
+		t.Run(driver, func(t *testing.T) {
+			ss := migrateSyncStore(t, db)
+			ctx := context.Background()
+			const deck = uint64(83)
+			const count = 100000
+			// Seed a committed historical stream without running an import of 100,000 cards.
+			// The measured operation uses the real writer, cursor query and JSON encoding.
+			rows := make([]SyncChange, count)
+			now := time.Now().UTC()
+			for i := range rows {
+				rows[i] = SyncChange{DeckID: deck, Stream: SyncStreamContent, Seq: uint64(i + 1), Entity: SyncEntityNote, EntityID: fmt.Sprintf("note-%d", i), Version: "v1", Op: SyncOpUpsert, PayloadJSON: `{"fields":{"front":"sample","back":"answer"}}`, DeviceID: "scale-test", OperationID: uuid.NewString(), CreatedAt: now}
+			}
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				if err := tx.CreateInBatches(rows, 50).Error; err != nil {
+					return err
+				}
+				return tx.Create(&SyncStream{DeckID: deck, Stream: SyncStreamContent, Seq: count, UpdatedAt: now}).Error
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 3; i++ {
+				if _, _, err := ss.RecordChange(ctx, nil, contentInput(deck, fmt.Sprintf("note-%d", i), `{"fields":{"front":"changed"}}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			started := time.Now()
+			page, err := ss.ChangesAfter(ctx, nil, deck, SyncStreamContent, 0, count, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Changes) != 3 || page.HasMore || page.NextSeq != count+3 {
+				t.Fatalf("incremental page: %+v", page)
+			}
+			t.Logf("historical changes=%d returned=%d encoded_bytes=%d elapsed=%s", count, len(page.Changes), len(raw), time.Since(started))
+		})
+	}
+}
+
+func TestSyncMediaAliasesCommitAndRollbackTogether(t *testing.T) {
+	for driver, db := range testDatabases(t) {
+		t.Run(driver, func(t *testing.T) {
+			ss := migrateSyncStore(t, db)
+			ctx := WithSyncChanges(context.Background(), SyncServerDeviceID)
+			const deck = uint64(94)
+			first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+			names := NewMediaNameStore(db)
+			if err := names.Upsert(ctx, deck, "alias.png", first); err != nil {
+				t.Fatal(err)
+			}
+			if err := names.Upsert(ctx, deck, "alias.png", first); err != nil {
+				t.Fatal(err)
+			}
+			sentinel := errors.New("rollback media alias")
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				if err := NewMediaNameStore(tx).Upsert(ctx, deck, "alias.png", second); err != nil {
+					return err
+				}
+				return sentinel
+			}); !errors.Is(err, sentinel) {
+				t.Fatal(err)
+			}
+			row, err := names.ByName(ctx, deck, "alias.png")
+			if err != nil || row.Sha256 != first {
+				t.Fatalf("rolled back name: %+v %v", row, err)
+			}
+			if err := names.RegisterSyncAlias(ctx, deck, "alias.png", second); !errors.Is(err, ErrMediaNameConflict) {
+				t.Fatalf("alias overwritten: %v", err)
+			}
+			page, err := ss.ChangesAfter(ctx, nil, deck, SyncStreamContent, 0, 0, 100)
+			if err != nil || len(page.Changes) != 1 || page.Changes[0].Entity != SyncEntityMedia {
+				t.Fatalf("media stream: %+v %v", page, err)
+			}
+			if err := names.Upsert(ctx, deck, "alias.png", second); err != nil {
+				t.Fatal(err)
+			}
+			page, err = ss.ChangesAfter(ctx, nil, deck, SyncStreamContent, 0, 1, 100)
+			if err != nil || len(page.Changes) != 1 || page.Changes[0].Seq != 2 {
+				t.Fatalf("updated alias stream: %+v %v", page, err)
 			}
 		})
 	}

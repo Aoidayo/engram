@@ -43,8 +43,23 @@ func (a *API) syncProgress(c *gin.Context) {
 		writeServiceError(c, e)
 		return
 	}
+	notes, cards := c.QueryArray("note"), c.QueryArray("card")
+	if len(notes)+len(cards) > 200 {
+		abortError(c, 400, CodeInvalidRequest, "")
+		return
+	}
+	for _, id := range append(append([]string{}, notes...), cards...) {
+		if uuid.Validate(id) != nil {
+			abortError(c, 400, CodeInvalidRequest, "")
+			return
+		}
+	}
 	var rows []decksync.Progress
-	e = a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { var err error; rows, err = decksync.ProgressFor(tx, d.ID, u.ID); return err })
+	e = a.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		rows, err = decksync.ProgressForSubset(tx, d.ID, u.ID, notes, cards)
+		return err
+	})
 	if e != nil {
 		abortError(c, 500, CodeInternal, "")
 		return

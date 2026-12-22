@@ -3,7 +3,7 @@ import { mount, unmount, flushSync } from 'svelte';
 import AppSidebar from '../lib/components/shell/AppSidebar.svelte';
 import DecksView from '../lib/views/DecksView.svelte';
 import { apiClient } from '../lib/api';
-import { autoState } from '../lib/client-sync';
+import { autoState, deckReports } from '../lib/client-sync';
 import { setLocale } from '../lib/i18n';
 import { matchRoute, navigate, routeStore } from '../lib/router';
 
@@ -38,6 +38,7 @@ describe('desktop sync entry', () => {
     document.body.innerHTML = '';
     delete (window as Window & { __ENGRAM_DESKTOP__?: boolean }).__ENGRAM_DESKTOP__;
     autoState.set({ selected: [], address: '', status: 'disabled', last: '', conflicts: 0 });
+    deckReports.set([]);
     vi.restoreAllMocks();
     window.history.replaceState({}, '', '/');
     routeStore.set(matchRoute('/'));
@@ -104,4 +105,31 @@ describe('desktop sync entry', () => {
     await flush();
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
   });
+  it('selects all downloaded replicas and reserves download actions for missing decks', async () => {
+    await mountDecks('/decks?sync=1');
+    const result = {
+      status: 'ready', Legacy: false, ContentOnly: false, Pulled: 0, Pushed: 0, Conflicts: 0,
+      decks: [
+        { id: 'd1', name: '新版', downloaded: true, native: true },
+        { id: 'legacy', name: '旧版', downloaded: true, native: false },
+        { id: 'missing', name: '未下载', downloaded: false, native: false },
+      ],
+    };
+    const request = vi.spyOn(apiClient, 'request').mockResolvedValue(result);
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    const manage = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '管理卡组');
+    manage?.click();
+    await flush();
+    const labels = Array.from(dialog.querySelectorAll('input[type="checkbox"]')).map(input => input.getAttribute('aria-label'));
+    expect(labels).toContain('自动同步 新版');
+    expect(labels).toContain('自动同步 旧版');
+    expect(labels).not.toContain('自动同步 未下载');
+    expect(Array.from(dialog.querySelectorAll('button')).filter(button => button.textContent?.trim() === '下载')).toHaveLength(1);
+    expect(Array.from(dialog.querySelectorAll('button')).some(button => button.textContent?.trim() === '同步')).toBe(false);
+    expect(request).toHaveBeenCalled();
+    deckReports.set([{id:'d1',status:'conflicts',reason:'media_conflict',pulled:0,pushed:0,conflicts:1,pending:0,skipped:0}]);
+    await flush();
+    expect(dialog.textContent).toContain('两端同名媒体的内容不同');
+  });
+
 });

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"git.nite07.com/nite/engram/internal/store"
 )
@@ -38,12 +39,25 @@ type Progress struct {
 }
 
 func ProgressFor(db *gorm.DB, deck, user uint64) ([]Progress, error) {
+	return ProgressForSubset(db, deck, user, nil, nil)
+}
+
+// ProgressForSubset reads a bounded set of cards identified by their stable remote card
+// or note IDs. An empty filter is the compatible full snapshot used on first download.
+func ProgressForSubset(db *gorm.DB, deck, user uint64, noteIDs, cardIDs []string) ([]Progress, error) {
+	query := func() *gorm.DB {
+		q := db.Model(&store.Card{}).Joins("JOIN notes ON notes.id=cards.note_id AND notes.deleted_at IS NULL").Where("notes.deck_id = ?", deck)
+		if len(noteIDs) > 0 || len(cardIDs) > 0 {
+			q = q.Where("notes.public_id IN (?) OR cards.public_id IN (?)", noteIDs, cardIDs)
+		}
+		return q
+	}
 	var cards []struct {
 		ID         uint64
 		Note, Card string
 		Ordinal    int
 	}
-	if e := db.Model(&store.Card{}).Select("cards.id, cards.public_id AS card, notes.public_id AS note, cards.ordinal").Joins("JOIN notes ON notes.id=cards.note_id AND notes.deleted_at IS NULL").Where("notes.deck_id = ?", deck).Order("cards.id").Scan(&cards).Error; e != nil {
+	if e := query().Select("cards.id, cards.public_id AS card, notes.public_id AS note, cards.ordinal").Order("cards.id").Scan(&cards).Error; e != nil {
 		return nil, e
 	}
 	rows := make([]Progress, len(cards))
@@ -53,7 +67,7 @@ func ProgressFor(db *gorm.DB, deck, user uint64) ([]Progress, error) {
 		rows[i] = Progress{Note: c.Note, Card: c.Card, Ordinal: c.Ordinal, localID: c.ID}
 	}
 	subset := func() *gorm.DB {
-		return db.Model(&store.Card{}).Select("cards.id").Joins("JOIN notes ON notes.id=cards.note_id AND notes.deleted_at IS NULL").Where("notes.deck_id = ?", deck)
+		return query().Select("cards.id")
 	}
 	var states []store.CardState
 	var reviews []store.Review
@@ -121,9 +135,49 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 	if e := json.Unmarshal([]byte(b.Baseline), &bases); e != nil {
 		return e
 	}
-	local, e := ProgressFor(db, deck, user)
+	var local []Progress
+	var e error
+	if initial {
+		local, e = ProgressFor(db, deck, user)
+	} else {
+		ids := make([]string, 0, len(source))
+		for _, p := range source {
+			if base, ok := bases[p.Note]; ok {
+				ids = append(ids, base.Local)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		// Each remote request is bounded; the full compatibility snapshot can exceed
+		// SQLite's bound parameter count, so read the matching local deck in that case.
+		if len(ids) > 200 {
+			local, e = ProgressFor(db, deck, user)
+		} else {
+			local, e = ProgressForSubset(db, deck, user, ids, nil)
+		}
+	}
 	if e != nil {
 		return e
+	}
+	blocked := map[string]bool{}
+	if b.Protocol >= 2 {
+		conflicts, err := loadSyncConflicts(db, b.Key)
+		if err != nil {
+			return err
+		}
+		for _, conflict := range conflicts {
+			if conflict.Entity == store.SyncEntityNote {
+				blocked[conflict.EntityID] = true
+			}
+			if conflict.Entity == store.SyncEntityNoteType {
+				for id, b := range bases {
+					if b.Type == conflict.EntityID {
+						blocked[id] = true
+					}
+				}
+			}
+		}
 	}
 	targets := map[string]Progress{}
 	for _, l := range local {
@@ -134,6 +188,10 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 		targets[k] = l
 	}
 	for _, p := range source {
+		if blocked[p.Note] {
+			out.Skipped++
+			continue
+		}
 		x, ok := bases[p.Note]
 		if !ok {
 			continue
@@ -151,6 +209,13 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 		common := 0
 		for common < len(p.Reviews) && common < len(l.Reviews) && p.Reviews[common].PublicID == l.Reviews[common].PublicID {
 			common++
+		}
+		if b.Protocol >= 2 {
+			for _, review := range l.Reviews[:common] {
+				if err := ackLocalReview(db, b.Key, review.PublicID); err != nil {
+					return err
+				}
+			}
 		}
 		if common < min(len(l.Reviews), len(p.Reviews)) {
 			out.Conflicts++
@@ -177,6 +242,11 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 					break
 				}
 				res.Body.Close()
+				if b.Protocol >= 2 {
+					if err := ackLocalReview(db, b.Key, v.PublicID); err != nil {
+						return err
+					}
+				}
 				out.Pushed++
 			}
 			continue
@@ -189,6 +259,11 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 			continue
 		}
 		if initial && p.State.State == "" && len(p.Reviews) == 0 {
+			continue
+		}
+		if !initial && p.State.State == "" && l.State.State == store.CardStateNew && l.State.Version == 0 && len(l.Reviews) == 0 && l.State.Reps == 0 && l.State.LastReviewAt == nil && l.State.SuspendedAt == nil {
+			// APKG materializes an unstudied card as an explicit new row, while
+			// the center may represent the same state by the absence of a row.
 			continue
 		}
 		if !initial && p.State.State == "" && l.State.State != "" {
@@ -206,4 +281,23 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 		return errors.New("card count mismatch")
 	}
 	return nil
+}
+
+// reviewAck is private client metadata. Raw answers remain available for later
+// review reconciliation; acknowledgements only prevent rescanning sent answers.
+type reviewAck struct {
+	BindingKey string `gorm:"primaryKey"`
+	Event      string `gorm:"primaryKey"`
+}
+
+func (reviewAck) TableName() string { return "client_sync_review_acks" }
+func ackLocalReview(db *gorm.DB, key, event string) error {
+	var count int64
+	if err := db.Model(&Answer{}).Where("event = ?", event).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return nil
+	}
+	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&reviewAck{BindingKey: key, Event: event}).Error
 }

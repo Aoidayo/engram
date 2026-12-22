@@ -30,10 +30,16 @@ type syncCursor struct {
 func (syncCursor) TableName() string { return "client_sync_cursors" }
 
 type syncTypeMap struct {
-	BindingKey string `gorm:"primaryKey"`
-	RemoteID   string `gorm:"primaryKey"`
-	LocalID    uint64
-	ConfigJSON string
+	BindingKey      string `gorm:"primaryKey"`
+	RemoteID        string `gorm:"primaryKey"`
+	LocalID         uint64
+	ConfigJSON      string
+	LocalConfigJSON string
+	LocalName       string
+	LocalVersion    int
+	RemoteVersion   string
+	Deleted         bool
+	LocalOnly       bool
 }
 
 func (syncTypeMap) TableName() string { return "client_sync_type_maps" }
@@ -116,8 +122,12 @@ type pendingSyncOperation struct {
 var errSyncSchemaMismatch = errors.New("note type schema does not map to the remote type")
 
 func (r remote) pullChanges(deckPath, cursor string, limit int) (syncChangePage, error) {
+	return r.pullStreamChanges(deckPath, cursor, limit, store.SyncStreamContent)
+}
+
+func (r remote) pullStreamChanges(deckPath, cursor string, limit int, stream string) (syncChangePage, error) {
 	query := url.Values{}
-	query.Set("stream", store.SyncStreamContent)
+	query.Set("stream", stream)
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
@@ -151,7 +161,10 @@ func (r remote) pushChanges(deckPath string, operations []syncPushOperation) ([]
 }
 
 func (r remote) ackChanges(deckPath, cursor string) error {
-	body := map[string]any{"stream": store.SyncStreamContent, "cursor": cursor}
+	return r.ackStreamChanges(deckPath, cursor, store.SyncStreamContent)
+}
+func (r remote) ackStreamChanges(deckPath, cursor, stream string) error {
+	body := map[string]any{"stream": stream, "cursor": cursor}
 	res, err := r.callMethod(http.MethodPut, "/sync"+deckPath+"/ack", body, "")
 	if err != nil {
 		return err
@@ -316,8 +329,12 @@ func bindIncrementalNoteTypeMaps(ctx context.Context, tx *gorm.DB, bindingKey st
 		if err != nil {
 			return err
 		}
+		localType, err := store.NewNoteTypeStore(tx).ByID(ctx, localID)
+		if err != nil {
+			return err
+		}
 		if err := tx.Create(&syncTypeMap{
-			BindingKey: bindingKey, RemoteID: remoteID, LocalID: localID, ConfigJSON: string(configRaw),
+			BindingKey: bindingKey, RemoteID: remoteID, LocalID: localID, ConfigJSON: string(configRaw), LocalConfigJSON: localType.ConfigJSON, LocalName: localType.Name, LocalVersion: localType.Version, RemoteVersion: strconv.Itoa(info.Version),
 		}).Error; err != nil {
 			return err
 		}
@@ -354,6 +371,16 @@ func localIncrementalPayload(ctx context.Context, tx *gorm.DB, note *store.Note,
 	localType, err := store.NewNoteTypeStore(tx).ByID(ctx, *note.NoteTypeID)
 	if err != nil {
 		return syncNotePayload{}, err
+	}
+	return incrementalPayloadForType(note, row, localType)
+}
+
+func incrementalPayloadForType(note *store.Note, row syncTypeMap, localType *store.NoteType) (syncNotePayload, error) {
+	if localType == nil {
+		return syncNotePayload{}, errSyncSchemaMismatch
+	}
+	if row.LocalConfigJSON != "" && localType.Version != row.LocalVersion {
+		return syncNotePayload{}, errSyncSchemaMismatch
 	}
 	localCfg, err := localType.Config()
 	if err != nil {
@@ -489,6 +516,14 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 	if err := json.Unmarshal([]byte(link.Baseline), &bases); err != nil {
 		return err
 	}
+	localTypes, err := store.NewNoteTypeStore(db).ListByDeck(ctx, deck.ID)
+	if err != nil {
+		return err
+	}
+	typesByID := make(map[uint64]*store.NoteType, len(localTypes))
+	for i := range localTypes {
+		typesByID[localTypes[i].ID] = &localTypes[i]
+	}
 	localNotes, err := c.loadLocalNotes(ctx, db, deck.ID)
 	if err != nil {
 		return err
@@ -511,18 +546,21 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 			continue
 		}
 		if n.NoteTypeID == nil {
-			out.Conflicts++
+			out.Skipped++
+			out.Pending++
 			continue
 		}
 		row, ok := byLocal[*n.NoteTypeID]
-		if !ok {
-			out.Conflicts++
+		if !ok || row.Deleted || row.LocalOnly || conflicts[conflictKey(store.SyncEntityNoteType, row.RemoteID)].EntityID != "" {
+			out.Skipped++
+			out.Pending++
 			continue
 		}
-		payload, err := localIncrementalPayload(ctx, db, n, row)
+		payload, err := incrementalPayloadForType(n, row, typesByID[*n.NoteTypeID])
 		if err != nil {
 			if errors.Is(err, errSyncSchemaMismatch) {
-				out.Conflicts++
+				out.Skipped++
+				out.Pending++
 				continue
 			}
 			return err
@@ -556,18 +594,21 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 			continue
 		}
 		if n.NoteTypeID == nil {
-			out.Conflicts++
+			out.Skipped++
+			out.Pending++
 			continue
 		}
 		row, ok := byLocal[*n.NoteTypeID]
-		if !ok {
-			out.Conflicts++
+		if !ok || row.Deleted || row.LocalOnly || conflicts[conflictKey(store.SyncEntityNoteType, row.RemoteID)].EntityID != "" {
+			out.Skipped++
+			out.Pending++
 			continue
 		}
-		payload, err := localIncrementalPayload(ctx, db, &n, row)
+		payload, err := incrementalPayloadForType(&n, row, typesByID[*n.NoteTypeID])
 		if err != nil {
 			if errors.Is(err, errSyncSchemaMismatch) {
-				out.Conflicts++
+				out.Skipped++
+				out.Pending++
 				continue
 			}
 			return err
@@ -592,6 +633,7 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 		}
 		return pending[i].entityID < pending[j].entityID
 	})
+	out.Pending += len(pending)
 	const batchSize = 200
 	for start := 0; start < len(pending); start += batchSize {
 		end := min(start+batchSize, len(pending))
@@ -633,10 +675,11 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 					bases[item.entityID] = b
 				}
 				out.Pushed++
+				out.Pending--
 				changed = true
 			case "conflict":
 				if result.Code == "sync_operation_conflict" || result.Code == "invalid_request" {
-					out.Conflicts++
+					out.Skipped++
 					continue
 				}
 				b := bases[item.entityID]
@@ -651,6 +694,7 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 					LocalPayload: string(item.operation.Payload), RemoteVersion: result.Version,
 					CreatedAt: now, UpdatedAt: now,
 				}
+				out.Pending--
 				newConflicts = append(newConflicts, conflict)
 				conflicts[conflictKey(store.SyncEntityNote, item.entityID)] = conflict
 			default:
@@ -659,6 +703,7 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 						// Both sides already agree that the entity is gone.
 						delete(bases, item.entityID)
 						out.Pushed++
+						out.Pending--
 						changed = true
 						continue
 					}
@@ -677,11 +722,12 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 						LocalPayload: string(item.operation.Payload), RemoteVersion: "deleted",
 						RemotePayload: `{"deleted":true}`, CreatedAt: now, UpdatedAt: now,
 					}
+					out.Pending--
 					newConflicts = append(newConflicts, conflict)
 					conflicts[conflictKey(store.SyncEntityNote, item.entityID)] = conflict
 					continue
 				}
-				out.Conflicts++
+				out.Skipped++
 			}
 		}
 		if changed || len(newConflicts) > 0 {
@@ -709,9 +755,39 @@ func (c Client) applyRemoteNoteTypeChange(ctx context.Context, tx *gorm.DB, deck
 	change syncChange, byRemote *map[string]syncTypeMap, byLocal *map[uint64]syncTypeMap) error {
 	if change.Operation == store.SyncOpDelete {
 		if row, ok := (*byRemote)[change.EntityID]; ok {
-			delete(*byRemote, change.EntityID)
-			delete(*byLocal, row.LocalID)
-			if err := tx.Where("binding_key = ? AND remote_id = ?", bindingKey, change.EntityID).Delete(&syncTypeMap{}).Error; err != nil {
+			if !row.Deleted {
+				localType, err := store.NewNoteTypeStore(tx).ByID(ctx, row.LocalID)
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				if err == nil {
+					unchanged := row.LocalConfigJSON != "" && row.LocalVersion == localType.Version && row.LocalName == localType.Name && row.LocalConfigJSON == localType.ConfigJSON
+					if row.LocalConfigJSON == "" && localType.Version == 0 {
+						unchanged = true
+					}
+					if unchanged {
+						_, err = store.NewNoteTypeStore(tx).Delete(ctx, localType.ID, store.NoteTypeDeleteOptions{ExpectedVersion: &localType.Version})
+					}
+					if !unchanged || errors.Is(err, store.ErrNoteTypeInUse) || errors.Is(err, store.ErrNoteTypePurgeUnconfirmed) || errors.Is(err, store.ErrVersionConflict) {
+						cfg, cfgErr := localType.Config()
+						if cfgErr != nil {
+							return cfgErr
+						}
+						raw, _ := json.Marshal(syncTypePayload{Name: localType.Name, Config: cfg})
+						if err := saveLocalConflict(tx, syncConflict{BindingKey: bindingKey, Entity: store.SyncEntityNoteType, EntityID: change.EntityID, LocalID: localType.PublicID, BaseVersion: row.RemoteVersion, LocalPayload: string(raw), RemoteVersion: change.Version, RemotePayload: `{"deleted":true}`}); err != nil {
+							return err
+						}
+					} else if err != nil {
+						return err
+					}
+				}
+			}
+			// Keep the mapping tombstone even when local history or dependent notes
+			// prevent deleting the local type. Never recreate a remote deletion.
+			row.Deleted = true
+			(*byRemote)[change.EntityID] = row
+			(*byLocal)[row.LocalID] = row
+			if err := tx.Model(&syncTypeMap{}).Where("binding_key = ? AND remote_id = ?", bindingKey, change.EntityID).Update("deleted", true).Error; err != nil {
 				return err
 			}
 		}
@@ -729,15 +805,51 @@ func (c Client) applyRemoteNoteTypeChange(ctx context.Context, tx *gorm.DB, deck
 		return err
 	}
 	if row, ok := (*byRemote)[change.EntityID]; ok {
-		row.ConfigJSON = string(configRaw)
-		if err := tx.Model(&syncTypeMap{}).
-			Where("binding_key = ? AND remote_id = ?", bindingKey, change.EntityID).
-			Update("config_json", row.ConfigJSON).Error; err != nil {
+		if row.RemoteVersion == change.Version {
+			return nil
+		}
+		localType, err := store.NewNoteTypeStore(tx).ByID(ctx, row.LocalID)
+		if err != nil {
 			return err
 		}
-		(*byRemote)[row.RemoteID] = row
-		(*byLocal)[row.LocalID] = row
-		return nil
+		localCfg, err := localType.Config()
+		if err != nil {
+			return err
+		}
+		oldRemote, err := decodeTypeMapConfig(row)
+		if err != nil {
+			return err
+		}
+		// A mapping made before version tracking cannot prove that a nonzero
+		// local version is unchanged. Keep that definition and record the conflict.
+		unchanged := row.LocalConfigJSON != "" && row.LocalVersion == localType.Version && row.LocalConfigJSON == localType.ConfigJSON && row.LocalName == localType.Name
+		if row.LocalConfigJSON == "" && localType.Version == 0 {
+			unchanged = true
+		}
+		if unchanged {
+			cfg := remapTypeConfig(payload.Config, oldRemote, localCfg)
+			localType.Name = payload.Name
+			_, err = store.NewNoteTypeStore(tx).Update(ctx, localType, cfg, store.NoteTypeUpdateOptions{ExpectedVersion: localType.Version})
+			if err == nil {
+				row.ConfigJSON = string(configRaw)
+				row.LocalConfigJSON = localType.ConfigJSON
+				row.LocalName = localType.Name
+				row.LocalVersion = localType.Version
+				row.RemoteVersion = change.Version
+				row.Deleted = false
+				if err = tx.Save(&row).Error; err != nil {
+					return err
+				}
+				(*byRemote)[row.RemoteID] = row
+				(*byLocal)[row.LocalID] = row
+				return nil
+			}
+			if !errors.Is(err, store.ErrCardRemovalUnconfirmed) {
+				return err
+			}
+		}
+		before, _ := json.Marshal(syncTypePayload{Name: row.LocalName, Config: localCfg})
+		return saveLocalConflict(tx, syncConflict{BindingKey: bindingKey, Entity: store.SyncEntityNoteType, EntityID: change.EntityID, LocalID: localType.PublicID, BaseVersion: row.RemoteVersion, LocalVersion: strconv.Itoa(localType.Version), LocalPayload: string(before), RemoteVersion: change.Version, RemotePayload: string(change.Payload)})
 	}
 	name := strings.TrimSpace(payload.Name)
 	if name == "" {
@@ -747,7 +859,7 @@ func (c Client) applyRemoteNoteTypeChange(ctx context.Context, tx *gorm.DB, deck
 	if err := store.NewNoteTypeStore(tx).Create(ctx, &nt, payload.Config); err != nil {
 		return fmt.Errorf("create local note type for %s: %w", change.EntityID, err)
 	}
-	row := syncTypeMap{BindingKey: bindingKey, RemoteID: change.EntityID, LocalID: nt.ID, ConfigJSON: string(configRaw)}
+	row := syncTypeMap{BindingKey: bindingKey, RemoteID: change.EntityID, LocalID: nt.ID, ConfigJSON: string(configRaw), LocalConfigJSON: nt.ConfigJSON, LocalName: nt.Name, LocalVersion: nt.Version, RemoteVersion: change.Version}
 	if err := tx.Create(&row).Error; err != nil {
 		return err
 	}
@@ -764,7 +876,7 @@ func (c Client) applyRemoteNoteUpsert(ctx context.Context, tx *gorm.DB, deck *st
 	}
 	payload = normalizeIncrementalPayload(payload)
 	typeRow, ok := byRemoteType[payload.NoteTypeID]
-	if !ok {
+	if !ok || typeRow.Deleted {
 		return fmt.Errorf("remote note type %s is not mapped locally", payload.NoteTypeID)
 	}
 	localType, err := store.NewNoteTypeStore(tx).ByID(ctx, typeRow.LocalID)
@@ -887,7 +999,25 @@ func (c Client) applyRemoteNoteChange(ctx context.Context, tx *gorm.DB, deck *st
 			}
 		}
 	}
-	localChanged := false
+	typeBlocked := false
+	if hasBase && conflicts[conflictKey(store.SyncEntityNoteType, b.Type)].EntityID != "" {
+		typeBlocked = true
+	}
+	if change.Operation == store.SyncOpUpsert {
+		var remotePayload syncNotePayload
+		if err := json.Unmarshal(change.Payload, &remotePayload); err != nil {
+			return false, err
+		}
+		if conflicts[conflictKey(store.SyncEntityNoteType, remotePayload.NoteTypeID)].EntityID != "" {
+			typeBlocked = true
+		}
+		if !typeBlocked && hasBase && incrementalPayloadHash(remotePayload) == b.Hash {
+			b.Revision = change.Version
+			bases[change.EntityID] = b
+			return false, nil
+		}
+	}
+	localChanged := typeBlocked
 	if hasBase {
 		if !liveExists {
 			localChanged = true
@@ -964,10 +1094,20 @@ func (c Client) pullIncremental(ctx context.Context, r remote, db *gorm.DB, remo
 		if err != nil {
 			return err
 		}
+		for _, change := range page.Changes {
+			if change.Entity == store.SyncEntityMedia {
+				if err := c.syncMedia(ctx, r, db, localDeck.OwnerUserID, remoteDeckID, link, false); err != nil {
+					return err
+				}
+				break
+			}
+		}
 		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var bases map[string]base
-			if err := json.Unmarshal([]byte(link.Baseline), &bases); err != nil {
-				return err
+			if len(page.Changes) > 0 {
+				if err := json.Unmarshal([]byte(link.Baseline), &bases); err != nil {
+					return err
+				}
 			}
 			for _, change := range page.Changes {
 				key := conflictKey(change.Entity, change.EntityID)
@@ -982,8 +1122,16 @@ func (c Client) pullIncremental(ctx context.Context, r remote, db *gorm.DB, remo
 					continue
 				}
 				switch change.Entity {
+				case store.SyncEntityMedia:
+					// The current deck manifest is reconciled before note operations.
+					// Historical aliases may already have been replaced or reclaimed.
+					continue
 				case store.SyncEntityNoteType:
 					if err := c.applyRemoteNoteTypeChange(ctx, tx, &localDeck, link.Key, change, &byRemoteType, &byLocalType); err != nil {
+						return err
+					}
+					conflicts, err = loadSyncConflicts(tx, link.Key)
+					if err != nil {
 						return err
 					}
 				case store.SyncEntityNote:
@@ -998,8 +1146,10 @@ func (c Client) pullIncremental(ctx context.Context, r remote, db *gorm.DB, remo
 					return fmt.Errorf("incremental entity %s is not supported by this client", change.Entity)
 				}
 			}
-			if err := saveBaseline(tx, link, bases); err != nil {
-				return err
+			if len(page.Changes) > 0 {
+				if err := saveBaseline(tx, link, bases); err != nil {
+					return err
+				}
 			}
 			row := syncCursor{BindingKey: link.Key, Stream: store.SyncStreamContent, Cursor: page.Cursor}
 			return tx.Clauses(clause.OnConflict{
@@ -1025,25 +1175,50 @@ func (c Client) pullIncremental(ctx context.Context, r remote, db *gorm.DB, remo
 
 func (c Client) runIncremental(ctx context.Context, r remote, userID uint64, remoteDeckID string, link *binding, out *Result) error {
 	db := c.DB.WithContext(ctx)
+	if err := c.syncMedia(ctx, r, db, userID, remoteDeckID, link, true); err != nil {
+		if errors.Is(err, store.ErrMediaNameConflict) {
+			out.MediaConflict = true
+			out.Conflicts++
+			return nil
+		}
+		return err
+	}
+	typePushBefore := out.Pushed
+	if err := c.pushNewNoteTypes(ctx, r, db, userID, remoteDeckID, link, out); err != nil {
+		return err
+	}
+	if out.Pushed > typePushBefore {
+		if err := c.pullIncremental(ctx, r, db, remoteDeckID, link, out); err != nil {
+			return err
+		}
+	}
 	if err := c.pushIncremental(ctx, r, db, userID, remoteDeckID, link, out); err != nil {
 		return err
 	}
+	if err := c.pushDeletedNoteTypes(ctx, r, db, remoteDeckID, link, out); err != nil {
+		return err
+	}
 	if err := c.pullIncremental(ctx, r, db, remoteDeckID, link, out); err != nil {
+		if errors.Is(err, store.ErrMediaNameConflict) {
+			out.MediaConflict = true
+			out.Conflicts++
+			return nil
+		}
 		return err
 	}
 	contentConflicts, err := countSyncConflicts(db, link.Key)
 	if err != nil {
 		return err
 	}
-	if out.Conflicts > 0 || contentConflicts > 0 {
-		out.Conflicts += int(contentConflicts)
-		return nil
-	}
+	out.Conflicts += int(contentConflicts)
 	// Reviews still use the existing public-prefix reconciliation. Keep it on
 	// protocol-2 replicas so offline reviews continue to sync.
 	var deck store.Deck
 	if err := db.Take(&deck, "public_id = ? AND owner_user_id = ?", link.LocalID, userID).Error; err != nil {
 		return err
+	}
+	if r.progressSync {
+		return c.syncIncrementalProgress(ctx, r, db, userID, deck.ID, remoteDeckID, link, out)
 	}
 	var states []Progress
 	if _, err := r.get("/sync/decks/"+remoteDeckID+"/progress", &states); err != nil {

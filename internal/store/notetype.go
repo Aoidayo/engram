@@ -335,6 +335,19 @@ func (s *NoteTypeStore) Update(ctx context.Context, nt *NoteType, cfg notetype.C
 		if err := recordNoteTypeUpsertTx(ctx, tx, nt.ID); err != nil {
 			return err
 		}
+		// A type version participates in every note revision even when no
+		// field changed. Publish those new versions in this same transaction.
+		if device, enabled := syncDeviceFromContext(ctx); enabled {
+			var ids []uint64
+			if err := tx.Model(&Note{}).Where("note_type_id = ?", nt.ID).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if err := recordNoteUpsertTx(WithSyncChanges(ctx, device), tx, id); err != nil {
+					return err
+				}
+			}
+		}
 		if opts.DryRun {
 			return rollbackUpdate
 		}
@@ -359,6 +372,7 @@ func (s *NoteTypeStore) Update(ctx context.Context, nt *NoteType, cfg notetype.C
 
 // NoteTypeDeleteOptions carries the safety switch of a note type delete.
 type NoteTypeDeleteOptions struct {
+	ExpectedVersion *int // Optional version guard for replicated deletions.
 	// ConfirmPurge allows hard-deleting the notes of the type when every note that references it is soft-deleted.
 	// Without it such a delete reports the impact with ErrNoteTypePurgeUnconfirmed and writes nothing.
 	ConfirmPurge bool
@@ -396,6 +410,9 @@ func (s *NoteTypeStore) Delete(ctx context.Context, id uint64, opts NoteTypeDele
 		var original NoteType
 		if err := tx.WithContext(ctx).First(&original, "id = ?", id).Error; err != nil {
 			return err
+		}
+		if opts.ExpectedVersion != nil && original.Version != *opts.ExpectedVersion {
+			return ErrVersionConflict
 		}
 		var live int64
 		if err := tx.Model(&Note{}).Where("note_type_id = ?", id).Count(&live).Error; err != nil {

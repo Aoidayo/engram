@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,15 +17,19 @@ import (
 	"gorm.io/gorm"
 
 	"git.nite07.com/nite/engram/internal/decksync"
+	"git.nite07.com/nite/engram/internal/media"
 	"git.nite07.com/nite/engram/internal/store"
 )
 
 type syncProxy struct {
-	mu          sync.Mutex
-	handler     http.Handler
-	dropPush    bool
-	failPullAt  int
-	pullCounter int
+	mu             sync.Mutex
+	handler        http.Handler
+	dropPush       bool
+	corruptMedia   bool
+	fullProgress   int
+	subsetProgress int
+	failPullAt     int
+	pullCounter    int
 }
 
 func newSyncProxy(handler http.Handler) *syncProxy {
@@ -31,6 +37,21 @@ func newSyncProxy(handler http.Handler) *syncProxy {
 }
 
 func (p *syncProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	corrupt := p.corruptMedia
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/progress") {
+		if r.URL.RawQuery == "" {
+			p.fullProgress++
+		} else {
+			p.subsetProgress++
+		}
+	}
+	p.mu.Unlock()
+	if corrupt && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/media/") {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("corrupt"))
+		return
+	}
 	if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/sync/decks/") && strings.HasSuffix(r.URL.Path, "/changes") {
 		p.mu.Lock()
 		drop := p.dropPush
@@ -365,6 +386,22 @@ func TestIncrementalClientConflictDoesNotBlockOtherNotes(t *testing.T) {
 	note1 := f.serverNoteByFront(t, "initial")
 	note2 := f.serverNoteByFront(t, "second")
 	note1Local := f.localNoteByFront(t, "initial")
+	if err := f.local.db.AutoMigrate(&decksync.Answer{}); err != nil {
+		t.Fatal(err)
+	}
+	var actor store.User
+	if err := f.local.db.First(&actor).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, noteID := range []string{note1Local, note2} {
+		var card store.Card
+		if err := f.local.db.Joins("JOIN notes ON notes.id = cards.note_id").Where("notes.public_id = ?", noteID).Take(&card).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.local.api.SubmitReview(WithOfflineReviews(context.Background()), &actor, nil, SubmitReviewInput{CardID: card.PublicID, Rating: 3, ExpectedVersion: 0}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	f.editLocalNote(t, note1Local, "mine")
 	status, raw := doJSON(t, f.server.router(), http.MethodPatch, "/api/v1/notes/"+note1, f.key,
@@ -378,7 +415,7 @@ func TestIncrementalClientConflictDoesNotBlockOtherNotes(t *testing.T) {
 		t.Fatalf("server edit note2 status=%d body=%s", status, raw)
 	}
 	v := f.mustSync(t)
-	if v.Conflicts != 1 || v.Pushed != 0 || v.Pulled != 1 {
+	if v.Conflicts != 1 || v.Pushed != 1 || v.Pulled != 1 {
 		t.Fatalf("conflicted sync = %+v", v)
 	}
 	if got := noteField(t, f.local.db, note1Local, "front"); got != "mine" {
@@ -389,6 +426,13 @@ func TestIncrementalClientConflictDoesNotBlockOtherNotes(t *testing.T) {
 	}
 	if got := noteField(t, f.local.db, note2, "front"); got != "theirs" {
 		t.Fatalf("unrelated remote note was blocked: %q", got)
+	}
+	var reviews int64
+	if err := f.server.db.Model(&store.Review{}).Joins("JOIN cards ON cards.id = reviews.card_id").Joins("JOIN notes ON notes.id = cards.note_id").Where("notes.public_id = ?", note2).Count(&reviews).Error; err != nil || reviews != 1 {
+		t.Fatalf("unrelated review not uploaded: %d %v", reviews, err)
+	}
+	if err := f.server.db.Model(&store.Review{}).Joins("JOIN cards ON cards.id = reviews.card_id").Joins("JOIN notes ON notes.id = cards.note_id").Where("notes.public_id = ?", note1).Count(&reviews).Error; err != nil || reviews != 0 {
+		t.Fatalf("conflicting review uploaded: %d %v", reviews, err)
 	}
 	if v = f.mustSync(t); v.Conflicts != 1 || v.Pushed != 0 || v.Pulled != 0 {
 		t.Fatalf("repeated conflicted sync = %+v", v)
@@ -535,5 +579,295 @@ func TestIncrementalClientDeleteConvergesWithoutConflict(t *testing.T) {
 	}
 	if v = f.mustSync(t); v.Pushed != 0 || v.Pulled != 0 || v.Conflicts != 0 {
 		t.Fatalf("sync after concurrent delete = %+v", v)
+	}
+}
+
+func TestIncrementalClientMediaVerifiedAndOrdered(t *testing.T) {
+	f := newIncrementalFixture(t)
+	ctx := context.Background()
+	var localDeck store.Deck
+	if err := f.local.db.Take(&localDeck).Error; err != nil {
+		t.Fatal(err)
+	}
+	var localUser store.User
+	if err := f.local.db.First(&localUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	localRaw := append([]byte("\x89PNG\r\n\x1a\n"), []byte("local media")...)
+	localBlob, err := store.NewMediaStore(f.local.db).SaveBytes(ctx, f.client.Media, "image/png", localRaw, &localUser.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := store.RegisterUploadedMediaName(ctx, f.local.db, localDeck.ID, localBlob.Sha256, localBlob.Mime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.editLocalNote(t, f.localNoteByFront(t, "initial"), `<img src="`+name+`">`)
+	if result, err := f.sync(t); err != nil || result.Pushed != 1 {
+		t.Fatalf("local media push: %+v %v", result, err)
+	}
+	remoteMedia, err := media.New(f.server.api.mediaRoot, f.server.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, file, err := remoteMedia.Open(ctx, localBlob.Sha256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, _ := io.ReadAll(file)
+	file.Close()
+	if !bytes.Equal(actual, localRaw) {
+		t.Fatal("uploaded media changed")
+	}
+	remoteRaw := append([]byte("\x89PNG\r\n\x1a\n"), []byte("remote media")...)
+	remoteBlob, err := store.NewMediaStore(f.server.db).SaveBytes(ctx, f.server.api.mediaRoot, "image/png", remoteRaw, &f.user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteName, err := store.RegisterUploadedMediaName(store.WithSyncChanges(ctx, store.SyncServerDeviceID), f.server.db, f.deck.ID, remoteBlob.Sha256, remoteBlob.Mime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var remoteNote store.Note
+	if err := f.server.db.First(&remoteNote).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.NewNoteStore(f.server.db).Update(store.WithSyncChanges(ctx, store.SyncServerDeviceID), &remoteNote, map[string]any{"front": `<img src="` + remoteName + `">`, "back": "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	f.proxy.mu.Lock()
+	f.proxy.corruptMedia = true
+	f.proxy.mu.Unlock()
+	if _, err := f.sync(t); err == nil {
+		t.Fatal("corrupt media accepted")
+	}
+	if row, err := store.NewMediaStore(f.local.db).BySha256(ctx, remoteBlob.Sha256); err != nil || row != nil {
+		t.Fatalf("corrupt media persisted: %+v %v", row, err)
+	}
+	f.proxy.mu.Lock()
+	f.proxy.corruptMedia = false
+	f.proxy.mu.Unlock()
+	if result, err := f.sync(t); err != nil || result.Pulled != 1 {
+		t.Fatalf("remote media retry: %+v %v", result, err)
+	}
+	localMedia, err := media.New(f.client.Media, f.local.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, file, err = localMedia.Open(ctx, remoteBlob.Sha256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, _ = io.ReadAll(file)
+	file.Close()
+	if !bytes.Equal(actual, remoteRaw) {
+		t.Fatal("downloaded media changed")
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed+result.Pulled+result.Conflicts != 0 {
+		t.Fatalf("repeat media sync: %+v %v", result, err)
+	}
+	// A same-name collision must retain both existing blobs and aliases.
+	if err := store.NewMediaNameStore(f.local.db).Upsert(ctx, localDeck.ID, remoteName, localBlob.Sha256); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.sync(t); err != nil || result.Conflicts != 1 {
+		t.Fatalf("alias conflict: %+v %v", result, err)
+	}
+	localAlias, err := store.NewMediaNameStore(f.local.db).ByName(ctx, localDeck.ID, remoteName)
+	if err != nil || localAlias.Sha256 != localBlob.Sha256 {
+		t.Fatal("local alias overwritten")
+	}
+	serverAlias, err := store.NewMediaNameStore(f.server.db).ByName(ctx, f.deck.ID, remoteName)
+	if err != nil || serverAlias.Sha256 != remoteBlob.Sha256 {
+		t.Fatal("server alias overwritten")
+	}
+}
+
+func TestIncrementalClientPushesNewNoteTypeBeforeNote(t *testing.T) {
+	f := newIncrementalFixture(t)
+	ctx := context.Background()
+	var deck store.Deck
+	if err := f.local.db.Take(&deck).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := f.noteType.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nt := store.NoteType{DeckID: deck.ID, Name: "New local type"}
+	if err := store.NewNoteTypeStore(f.local.db).Create(ctx, &nt, cfg); err != nil {
+		t.Fatal(err)
+	}
+	note := store.Note{DeckID: deck.ID, NoteTypeID: &nt.ID}
+	if _, err := store.NewNoteStore(f.local.db).Create(ctx, &note, map[string]any{"front": "new type note", "back": "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	f.proxy.mu.Lock()
+	f.proxy.dropPush = true
+	f.proxy.mu.Unlock()
+	if _, err := f.sync(t); err == nil {
+		t.Fatal("expected lost type response")
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 2 || result.Conflicts != 0 {
+		t.Fatalf("type retry: %+v %v", result, err)
+	}
+	var remoteType store.NoteType
+	if err := f.server.db.Where("public_id = ? AND deck_id = ?", nt.PublicID, f.deck.ID).Take(&remoteType).Error; err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := f.server.db.Model(&store.Note{}).Where("public_id = ? AND note_type_id = ?", note.PublicID, remoteType.ID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("dependent note missing: %d %v", count, err)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 0 || result.Conflicts != 0 {
+		t.Fatalf("repeat type sync: %+v %v", result, err)
+	}
+}
+
+func TestIncrementalClientTypeEditPreservesDependentNotes(t *testing.T) {
+	f := newIncrementalFixture(t)
+	ctx := context.Background()
+	var localType store.NoteType
+	if err := f.local.db.First(&localType).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := localType.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.CSS = ".card { color: red; }"
+	if _, err := store.NewNoteTypeStore(f.local.db).Update(ctx, &localType, cfg, store.NoteTypeUpdateOptions{ExpectedVersion: localType.Version}); err != nil {
+		t.Fatal(err)
+	}
+	localNote := f.localNoteByFront(t, "initial")
+	f.editLocalNote(t, localNote, "edited with type")
+	if result, err := f.sync(t); err != nil || result.Pushed != 2 || result.Conflicts != 0 {
+		t.Fatalf("type and note push: %+v %v", result, err)
+	}
+	remoteType, err := store.NewNoteTypeStore(f.server.db).ByID(ctx, f.noteType.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteCfg, err := remoteType.Config()
+	if err != nil || remoteCfg.CSS != cfg.CSS {
+		t.Fatalf("type update missing: %+v %v", remoteCfg, err)
+	}
+	remoteCfg.CSS = ".card { color: blue; }"
+	if _, err = store.NewNoteTypeStore(f.server.db).Update(store.WithSyncChanges(ctx, store.SyncServerDeviceID), remoteType, remoteCfg, store.NoteTypeUpdateOptions{ExpectedVersion: remoteType.Version}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.sync(t); err != nil || result.Conflicts != 0 {
+		t.Fatalf("remote type pull: %+v %v", result, err)
+	}
+	localTypeAfter, err := store.NewNoteTypeStore(f.local.db).ByID(ctx, localType.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterCfg, err := localTypeAfter.Config()
+	if err != nil || afterCfg.CSS != remoteCfg.CSS {
+		t.Fatalf("local type not updated: %+v %v", afterCfg, err)
+	}
+	if got := noteField(t, f.local.db, localNote, "front"); got != "edited with type" {
+		t.Fatal(got)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed+result.Pulled+result.Conflicts != 0 {
+		t.Fatalf("repeat type sync: %+v %v", result, err)
+	}
+}
+
+func TestIncrementalClientProgressUsesSubsetAfterBaseline(t *testing.T) {
+	f := newIncrementalFixture(t)
+	ctx := context.Background()
+	// Establish the one-time progress cursor, then verify an idle sync and a
+	// local answer never request a complete deck progress snapshot again.
+	f.mustSync(t)
+	f.proxy.mu.Lock()
+	baseline := f.proxy.fullProgress
+	f.proxy.mu.Unlock()
+	f.mustSync(t)
+	var actor store.User
+	var card store.Card
+	if err := f.local.db.First(&actor).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.local.db.First(&card).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.local.api.SubmitReview(WithOfflineReviews(ctx), &actor, nil, SubmitReviewInput{CardID: card.PublicID, Rating: 3, ExpectedVersion: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 1 {
+		t.Fatalf("incremental local answer: %+v %v", result, err)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 0 {
+		t.Fatalf("answer replay: %+v %v", result, err)
+	}
+	f.proxy.mu.Lock()
+	full, subset := f.proxy.fullProgress, f.proxy.subsetProgress
+	f.proxy.mu.Unlock()
+	if full != baseline || subset == 0 {
+		t.Fatalf("progress snapshots: baseline=%d full=%d subset=%d", baseline, full, subset)
+	}
+	var count int64
+	if err := f.server.db.Model(&store.Review{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("server review count %d %v", count, err)
+	}
+}
+
+func TestIncrementalClientUnusedTypeCreateAndDelete(t *testing.T) {
+	f := newIncrementalFixture(t)
+	ctx := context.Background()
+	var deck store.Deck
+	if err := f.local.db.Take(&deck).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := f.noteType.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nt := store.NoteType{DeckID: deck.ID, Name: "Unused custom type"}
+	if err := store.NewNoteTypeStore(f.local.db).Create(ctx, &nt, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 1 {
+		t.Fatalf("unused type push: %+v %v", result, err)
+	}
+	if _, err := store.NewNoteTypeStore(f.local.db).Delete(ctx, nt.ID, store.NoteTypeDeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 1 {
+		t.Fatalf("unused type deletion: %+v %v", result, err)
+	}
+	if _, err := store.NewNoteTypeStore(f.server.db).ByPublicID(ctx, nt.PublicID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("server type survived delete: %v", err)
+	}
+	if result, err := f.sync(t); err != nil || result.Pushed != 0 || result.Conflicts != 0 {
+		t.Fatalf("deleted type replay: %+v %v", result, err)
+	}
+}
+
+func TestSyncMediaUploadRejectsBadHashAndUnauthorizedDeck(t *testing.T) {
+	f := newIncrementalFixture(t)
+	ctx := context.Background()
+	hash := strings.Repeat("a", 64)
+	path := "/api/v1/sync/decks/" + f.deck.PublicID + "/media/" + hash + "?name=picture.png"
+	request := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader("wrong bytes"))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		f.server.router().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := request(f.key); rec.Code != http.StatusBadRequest {
+		t.Fatalf("corrupt upload status=%d", rec.Code)
+	}
+	outsider := seedUser(t, f.server.db, "outsider_media", store.RoleUser)
+	key := seedKey(t, f.server.keys, outsider.ID, []string{store.ScopeRead, store.ScopeWrite}, nil)
+	if rec := request(key.Plaintext); rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized upload status=%d", rec.Code)
+	}
+	if row, err := store.NewMediaStore(f.server.db).BySha256(ctx, hash); err != nil || row != nil {
+		t.Fatalf("bad media published: %+v %v", row, err)
 	}
 }

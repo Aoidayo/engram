@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"gorm.io/gorm"
@@ -52,12 +53,18 @@ func (r remote) snapshot(path string, legacy bool) ([]note, map[string]remoteNot
 	}
 	var notes []note
 	seen := map[string]bool{}
+	after := ""
 	for page := 1; ; page++ {
 		var p struct {
 			Notes []note
 			Total int
+			Next  string
 		}
-		if _, e := r.get(fmt.Sprintf("%s/notes?sync=1&per_page=100&page=%d", path, page), &p); e != nil {
+		endpoint := fmt.Sprintf("%s/notes?sync=1&per_page=%d&page=%d", path, store.MaxNotePageSize, page)
+		if r.snapshotSync {
+			endpoint = "/sync" + path + "/snapshot?after=" + url.QueryEscape(after)
+		}
+		if _, e := r.get(endpoint, &p); e != nil {
 			return nil, nil, e
 		}
 		for _, n := range p.Notes {
@@ -66,6 +73,16 @@ func (r remote) snapshot(path string, legacy bool) ([]note, map[string]remoteNot
 			}
 			seen[n.ID] = true
 			notes = append(notes, n)
+		}
+		if r.snapshotSync {
+			if p.Next == "" {
+				break
+			}
+			if len(p.Notes) == 0 || p.Next != p.Notes[len(p.Notes)-1].ID || p.Next <= after {
+				return nil, nil, errors.New("invalid snapshot cursor")
+			}
+			after = p.Next
+			continue
 		}
 		if len(notes) == p.Total {
 			break

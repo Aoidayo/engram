@@ -126,6 +126,7 @@ func (s *Server) EnableClientSync(client decksync.Client, profileDir string) err
 type savedProfile struct {
 	Connection decksync.Request
 	Selected   []string
+	Reports    []decksync.DeckReport
 }
 type syncReply struct {
 	decksync.Result
@@ -159,6 +160,7 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		}
 		reply.Selected = p.Selected
 		reply.Address = p.Connection.Address
+		reply.Reports = p.Reports
 		if action == "save_saved" {
 			return runClientSync(ctx, client, user, "save", p.Connection, selected, vault)
 		}
@@ -186,36 +188,69 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		q = p.Connection
 		q.LocalUser = user
 		q.BoundOnly = true
+		reply.Status = "synced"
+		reply.Reports = nil
 		for _, id := range p.Selected {
 			if id == "" {
 				return reply, errors.New("empty deck id")
 			}
 			q.Deck = id
 			result, e := client.Run(ctx, q)
-			if e != nil || result.Status != "synced" {
-				reply.Status = "failed"
+			report := decksync.DeckReport{ID: id, Status: "complete", Pulled: result.Pulled, Pushed: result.Pushed, Conflicts: result.Conflicts, Pending: result.Pending, Skipped: result.Skipped}
+			reply.Pushed += result.Pushed
+			reply.Pulled += result.Pulled
+			reply.Conflicts += result.Conflicts
+			reply.Pending += result.Pending
+			reply.Skipped += result.Skipped
+			switch {
+			case errors.Is(e, decksync.ErrDeckUnavailable), errors.Is(e, decksync.ErrReplicaUnavailable):
+				report.Status, report.Reason = "skipped", "unavailable"
+			case result.Status == "legacy":
+				report.Status, report.Reason = "skipped", "legacy"
+			case e != nil || result.Status != "synced":
+				report.Status, report.Reason = "failed", "failed"
 				var remote *decksync.RemoteError
 				if errors.As(e, &remote) {
 					switch remote.Status {
-					case 401, 403:
+					case 401:
 						reply.Status = "reauthorize"
+					case 403:
+						if len(result.Decks) == 0 {
+							reply.Status = "reauthorize"
+						} else {
+							report.Status, report.Reason = "skipped", "forbidden"
+						}
 					case 429:
 						reply.Status = "limited"
 						reply.RetryAfter = remote.RetryAfter
 					}
 				}
-				return reply, nil
+				if report.Status == "failed" && reply.Status == "synced" {
+					reply.Status = "failed"
+				}
+			case result.Conflicts > 0:
+				report.Status, report.Reason = "conflicts", "conflicts"
+				if result.MediaConflict {
+					report.Reason = "media_conflict"
+				}
+			case result.Skipped > 0 || result.Pending > 0:
+				report.Status, report.Reason = "pending", "pending"
 			}
-			reply.Pushed += result.Pushed
-			reply.Pulled += result.Pulled
-			reply.Conflicts += result.Conflicts
+			reply.Reports = append(reply.Reports, report)
+			if reply.Status == "reauthorize" || reply.Status == "limited" || ctx.Err() != nil {
+				break
+			}
 		}
-		reply.Status = "synced"
+		p.Reports = reply.Reports
+		data, e = json.Marshal(p)
+		if e != nil {
+			return reply, e
+		}
+		if _, e = vault(user, 1, data); e != nil {
+			reply.Status = "vault_error"
+		}
 		return reply, nil
 	case "save":
-		if len(selected) == 0 {
-			return reply, errors.New("empty selection")
-		}
 		q.Deck = ""
 	case "":
 	default:
@@ -247,7 +282,7 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 	}
 	allowed := map[string]bool{}
 	for _, d := range result.Decks {
-		allowed[d.ID] = d.Native
+		allowed[d.ID] = d.Downloaded
 	}
 	for _, id := range selected {
 		if !allowed[id] {
@@ -255,7 +290,7 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		}
 		delete(allowed, id)
 	}
-	data, e := json.Marshal(savedProfile{q, selected})
+	data, e := json.Marshal(savedProfile{Connection: q, Selected: selected})
 	if e != nil {
 		return reply, e
 	}
@@ -266,5 +301,8 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 	reply.Selected = selected
 	reply.Address = q.Address
 	reply.Status = "enabled"
+	if len(selected) == 0 {
+		reply.Status = "connected"
+	}
 	return reply, nil
 }

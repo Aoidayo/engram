@@ -453,3 +453,99 @@ func TestClientLoginHandlerCleansFailedListing(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoSyncContinuesAfterDeckFailure(t *testing.T) {
+	ctx := context.Background()
+	remote, db, owner, _, _ := newNotesServerWithRate(t, 5000, 5000)
+	_, ld, uid, _, _ := newNotesServer(t)
+	user := userPublicID(t, ld, uid)
+	first := seedDeck(t, db, owner, "first")
+	second := seedDeck(t, db, owner, "second")
+	third := seedDeck(t, db, owner, "unselected")
+	fourth := seedDeck(t, db, owner, "native")
+	fifth := seedDeck(t, db, owner, "not downloaded")
+	for _, deck := range []*store.Deck{first, second, third, fourth, fifth} {
+		seedBasic(t, db, deck.ID, deck.Name, "back")
+	}
+	var fail atomic.Bool
+	var legacyMode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() && strings.Contains(r.URL.Path, "/sync/decks/"+first.PublicID+"/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if legacyMode.Load() > 0 && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/decks") {
+			rec := httptest.NewRecorder()
+			remote.Handler().ServeHTTP(rec, r)
+			rec.Header().Del("Engram-Sync-Protocol")
+			if legacyMode.Load() == 1 {
+				rec.Header().Del("Engram-Sync-User")
+			}
+			for name, values := range rec.Header() {
+				w.Header()[name] = values
+			}
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(rec.Body.Bytes())
+			return
+		}
+		remote.Handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	key, err := decksync.DeviceKey(ctx, srv.URL, true, "owner", "Sup3rSecret!", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := decksync.Client{DB: ld, Media: t.TempDir()}
+	vault := localProfileStore(filepath.Join(t.TempDir(), "profile"))
+	q := decksync.Request{Address: srv.URL, Key: key, AllowHTTP: true}
+	for i, deck := range []*store.Deck{first, second, third, fourth} {
+		if i < 2 {
+			legacyMode.Store(int32(i + 1))
+		} else {
+			legacyMode.Store(0)
+		}
+		q.Deck = deck.PublicID
+		if result, err := runClientSync(ctx, client, user, "", q, nil, vault); err != nil || result.Pulled != 1 {
+			t.Fatalf("download: %+v %v", result, err)
+		}
+	}
+	if _, err := runClientSync(ctx, client, user, "save_saved", decksync.Request{}, []string{first.PublicID, second.PublicID, fourth.PublicID}, vault); err != nil {
+		t.Fatal(err)
+	}
+	var localDecks []store.Deck
+	if err := ld.Find(&localDecks).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, deck := range localDecks {
+		var note store.Note
+		if err := ld.Where("deck_id = ?", deck.ID).Take(&note).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.NewNoteStore(ld).Update(ctx, &note, map[string]any{"front": deck.Name + " edited", "back": "back"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail.Store(true)
+	result, err := runClientSync(ctx, client, user, "auto", decksync.Request{}, nil, vault)
+	if err != nil || result.Status != "failed" || len(result.Reports) != 3 || result.Reports[0].Status != "failed" || result.Reports[1].Status != "complete" || result.Reports[1].Pushed != 1 || result.Reports[2].Status != "complete" || result.Reports[2].Pushed != 1 {
+		t.Fatalf("mixed batch: %+v %v", result, err)
+	}
+	var untouched store.Note
+	if err := db.Where("deck_id = ?", third.ID).Take(&untouched).Error; err != nil || strings.Contains(untouched.FieldsJSON, "edited") {
+		t.Fatalf("unselected deck changed: %v", err)
+	}
+	fail.Store(false)
+	result, err = runClientSync(ctx, client, user, "auto", decksync.Request{}, nil, vault)
+	if err != nil || result.Status != "synced" || result.Reports[0].Pushed != 1 || result.Reports[1].Pushed != 0 || result.Reports[2].Pushed != 0 {
+		t.Fatalf("retry: %+v %v", result, err)
+	}
+	if status, err := runClientSync(ctx, client, user, "status", decksync.Request{}, nil, vault); err != nil || len(status.Reports) != 3 || len(status.Selected) != 3 {
+		t.Fatalf("persisted reports: %+v %v", status, err)
+	}
+	if _, err := runClientSync(ctx, client, user, "save_saved", decksync.Request{}, []string{fifth.PublicID}, vault); err == nil {
+		t.Fatal("unbound deck selected")
+	}
+	if result, err := runClientSync(ctx, client, user, "save_saved", decksync.Request{}, nil, vault); err != nil || result.Status != "connected" || len(result.Selected) != 0 {
+		t.Fatalf("clear scope: %+v %v", result, err)
+	}
+}

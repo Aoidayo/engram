@@ -699,6 +699,20 @@ func (s *NoteStore) List(ctx context.Context, opts NoteListOptions) ([]Note, int
 	return notes, total, nil
 }
 
+// SyncSnapshotPage walks a deck in stable public-id order without counting or
+// offset-scanning its preceding pages. The caller bounds the response bytes.
+func (s *NoteStore) SyncSnapshotPage(ctx context.Context, deckID uint64, after string, limit int) ([]Note, error) {
+	var notes []Note
+	query := s.db.WithContext(ctx).Where("deck_id = ?", deckID)
+	if after != "" {
+		query = query.Where("public_id > ?", after)
+	}
+	if err := query.Order("public_id ASC").Limit(limit).Find(&notes).Error; err != nil {
+		return nil, fmt.Errorf("read deck sync snapshot: %w", err)
+	}
+	return notes, nil
+}
+
 // DeleteMany soft-deletes a set of notes (writes notes.deleted_at only, touches no cards row).
 // Already-deleted or absent ids are not counted in the returned number; an empty ids slice returns (0, nil) right away.
 // dryRun only counts "the rows that would be deleted" and performs no write at all.

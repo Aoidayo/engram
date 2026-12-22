@@ -61,6 +61,7 @@ There is no top-level `test/` directory. Integration tests live beside the code 
 | `internal/api` | `/api/v1` REST handlers, their authentication and rate-limit middleware, and the service layer (`service.go` and the methods on `API`) that REST and MCP share. |
 | `internal/mcp` | The built-in MCP server at `/mcp` (streamable HTTP). It accepts API keys only, and every tool calls an `internal/api` service method. |
 | `internal/web` | The gin router: security headers, session and locale middleware, the session-and-CSRF JSON endpoints the SPA uses, the admin API, media proxying, the SPA shell, and the not-found fallback. It mounts `internal/api` and `internal/mcp`. |
+| `internal/decksync` | Private replica bindings, content and progress cursors, deterministic note and note-type operations, verified deck-media transfer, and conditional review reconciliation. The server exposes deck-scoped snapshot pages, sync changes, media aliases and selected card progress under the API; only the loopback client keeps local binding and review acknowledgement tables. |
 | `internal/media` | Local media storage around `store.MediaStore.Put`: streaming and validating uploads, serving files, and reclaiming orphans. |
 | `internal/mediatype` | Leaf package with the media classification (image, audio, video, font, script, style, other) and the mime-to-extension table shared by `internal/media` and `internal/store`. |
 | `internal/texmath` | The single rule for locating TeX math, shared by `internal/mailstyle` and the store's migration Markdown step. |
@@ -83,7 +84,7 @@ Imports between internal packages, as reported by `go list`:
 cmd/engram → web, api, mcp, auth, config, digest, i18n, jobs, mail, media, reminder, retention, store, worker
 web        → answer, api, mcp, auth, config, i18n, jobs, mail, media, mediatype, notetype, reminder, reviewday, schedule, store, worker
 mcp        → api, store
-api        → answer, auth, media, notetype, retention, reviewday, schedule, store, urlfetch
+api        → answer, auth, decksync, media, notetype, retention, reviewday, schedule, store, urlfetch
 digest     → i18n, mail, reminder, reviewday, schedule, store, worker
 reminder   → i18n, mail, reviewday, schedule, store, worker
 jobs       → schedule, store, worker
@@ -91,6 +92,7 @@ mail       → config, mailstyle, notetype, store, worker
 mailstyle  → texmath
 schedule   → reviewday, store
 auth       → store
+decksync   → media, notetype, store
 media      → mediatype, store
 store      → anki, answer, mailstyle, mediatype, notetype, reviewday, texmath
 answer     → notetype

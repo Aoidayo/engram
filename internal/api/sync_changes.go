@@ -106,6 +106,9 @@ func (a *API) syncPullChanges(c *gin.Context) {
 	}
 	changes := make([]syncChangeJSON, 0, len(page.Changes))
 	for _, row := range page.Changes {
+		if row.Entity == store.SyncEntityMedia && c.GetHeader("Engram-Sync-Media") != "1" {
+			continue
+		}
 		changes = append(changes, syncChangeJSON{
 			Entity: row.Entity, EntityID: row.EntityID, Version: row.Version,
 			BaseVersion: row.BaseVersion, Operation: row.Op,
@@ -462,20 +465,33 @@ func (a *API) syncPushChanges(c *gin.Context) {
 	results := make([]syncPushResult, 0, len(request.Operations))
 	for _, operation := range request.Operations {
 		result := syncPushResult{OperationID: operation.OperationID, Status: "rejected", Code: CodeInvalidRequest}
-		if operation.Entity != store.SyncEntityNote ||
+		if (operation.Entity != store.SyncEntityNote && operation.Entity != store.SyncEntityNoteType) ||
 			(operation.Operation != store.SyncOpUpsert && operation.Operation != store.SyncOpDelete) ||
 			uuid.Validate(operation.EntityID) != nil || uuid.Validate(operation.OperationID) != nil {
 			results = append(results, result)
 			continue
 		}
+		// A rejected operation must roll back even when its error was translated
+		// into a response code after a business row was written.
+		rejected := errors.New("sync operation rejected")
 		err := a.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 			var applyErr error
-			result, applyErr = a.applySyncNoteOperation(
-				c.Request.Context(), tx, u, d, operation, deviceID, string(operation.Payload),
-			)
-			return applyErr
+			if operation.Entity == store.SyncEntityNoteType {
+				result, applyErr = a.applySyncNoteTypeOperation(c.Request.Context(), tx, u, d, operation, deviceID)
+			} else {
+				result, applyErr = a.applySyncNoteOperation(
+					c.Request.Context(), tx, u, d, operation, deviceID, string(operation.Payload),
+				)
+			}
+			if applyErr != nil {
+				return applyErr
+			}
+			if result.Status == "rejected" {
+				return rejected
+			}
+			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, rejected) {
 			a.logger.Error("apply sync operation failed", "deck_id", d.ID, "operation_id", operation.OperationID, "error", err)
 			result = syncPushResult{OperationID: operation.OperationID, Status: "rejected", Code: CodeInternal}
 		}

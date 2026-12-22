@@ -23,6 +23,7 @@ type legacySyncProxy struct {
 	mu           sync.Mutex
 	failChanges  bool
 	hideProtocol bool
+	hideAccount  bool
 }
 
 func (p *legacySyncProxy) setFailChanges(v bool) {
@@ -41,15 +42,21 @@ func (p *legacySyncProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	fail := p.failChanges
 	hideProtocol := p.hideProtocol
+	hideAccount := p.hideAccount
 	p.mu.Unlock()
 	if fail && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/sync/decks/") && strings.HasSuffix(r.URL.Path, "/changes") {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	if hideProtocol && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/decks") {
+	if (hideProtocol || hideAccount) && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/decks") {
 		rec := httptest.NewRecorder()
 		p.handler.ServeHTTP(rec, r)
-		rec.Header().Del("Engram-Sync-Protocol")
+		if hideProtocol || hideAccount {
+			rec.Header().Del("Engram-Sync-Protocol")
+		}
+		if hideAccount {
+			rec.Header().Del("Engram-Sync-User")
+		}
 		for key, values := range rec.Header() {
 			w.Header()[key] = values
 		}
@@ -202,7 +209,7 @@ func TestLegacyReplicaUpgradePreservesLocalChangesAndPushesThem(t *testing.T) {
 	}
 	local.db.Table("client_sync_type_maps").Count(&typeMaps)
 	local.db.Table("client_sync_cursors").Count(&cursors)
-	if typeMaps == 0 || cursors != 1 {
+	if typeMaps == 0 || cursors != 2 {
 		t.Fatalf("upgrade did not create mapping/cursor: maps=%d cursors=%d", typeMaps, cursors)
 	}
 	if got := noteField(t, server.db, noteByFront(t, server.db, "local edited").PublicID, "front"); got != "local edited" {
@@ -332,5 +339,132 @@ func TestLegacyReplicaUpgradePreservesConflictWhenBothSidesEdit(t *testing.T) {
 	}
 	if v, err = client.Run(context.Background(), request); err != nil || v.Conflicts != 1 || v.Pushed != 0 {
 		t.Fatalf("repeated upgrade sync=%+v err=%v", v, err)
+	}
+}
+
+func TestAccountlessAPKGReplicaUpgrade(t *testing.T) {
+	ctx := context.Background()
+	server := newTestEnv(t, 5000, 5000)
+	local := newTestEnv(t, 5000, 5000)
+	user := seedUser(t, server.db, "old_remote", store.RoleUser)
+	seedUser(t, local.db, "old_local", store.RoleUser)
+	deck := seedDeck(t, server.db, user.ID)
+	nt := createStockNoteType(t, server.db, deck.ID, "basic")
+	key := seedKey(t, server.keys, user.ID, []string{store.ScopeRead, store.ScopeWrite, store.ScopeReview}, nil)
+	otherUser := seedUser(t, server.db, "other_remote", store.RoleUser)
+	if err := store.NewGrantStore(server.db).Grant(ctx, deck.ID, otherUser.ID, store.RoleEditor, &user.ID); err != nil {
+		t.Fatal(err)
+	}
+	otherKey := seedKey(t, server.keys, otherUser.ID, []string{store.ScopeRead, store.ScopeWrite, store.ScopeReview}, nil)
+	server.api.mediaRoot = t.TempDir()
+	createNotesREST(t, server.router(), deck.PublicID, nt.PublicID, key.Plaintext, []map[string]string{{"front": "old", "back": "answer"}})
+	var card store.Card
+	if err := server.db.First(&card).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.api.SubmitReview(ctx, user, nil, SubmitReviewInput{CardID: card.PublicID, Rating: 3, ExpectedVersion: 0}); err != nil {
+		t.Fatal(err)
+	}
+	proxy := &legacySyncProxy{handler: server.router(), hideAccount: true}
+	srv := httptest.NewServer(proxy)
+	defer srv.Close()
+	client := decksync.Client{DB: local.db, Media: t.TempDir()}
+	q := decksync.Request{Address: srv.URL, AllowHTTP: true, Key: key.Plaintext, Deck: deck.PublicID}
+	if result, err := client.Run(ctx, q); err != nil || !result.Legacy || result.Pulled != 1 {
+		t.Fatalf("old APKG download: %+v %v", result, err)
+	}
+	var before struct {
+		Key, LocalID, Baseline string
+		Protocol               int
+	}
+	if err := local.db.Table("client_deck_bindings").Take(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	var localNote store.Note
+	if err := local.db.First(&localNote).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.NewNoteStore(local.db).Update(ctx, &localNote, map[string]any{"front": "offline", "back": "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	proxy.mu.Lock()
+	proxy.hideAccount = false
+	proxy.mu.Unlock()
+	q.BoundOnly = true
+	wrong := q
+	wrong.Key = otherKey.Plaintext
+	if _, err := client.Run(ctx, wrong); !errors.Is(err, decksync.ErrReplicaUnavailable) {
+		t.Fatalf("unverified key reused old replica: %v", err)
+	}
+	proxy.setFailChanges(true)
+	if _, err := client.Run(ctx, q); err == nil {
+		t.Fatal("interrupted upgrade succeeded")
+	}
+	var unchanged struct {
+		Key, LocalID, Baseline string
+		Protocol               int
+	}
+	if err := local.db.Table("client_deck_bindings").Take(&unchanged).Error; err != nil || unchanged.Key != before.Key || unchanged.Baseline != before.Baseline || unchanged.Protocol != before.Protocol {
+		t.Fatalf("partial binding changed: %+v %v", unchanged, err)
+	}
+	proxy.setFailChanges(false)
+	result, err := client.Run(ctx, q)
+	if err != nil || result.Pushed != 1 {
+		t.Fatalf("upgrade: %+v %v", result, err)
+	}
+	var after struct {
+		Key, LocalID string
+		Protocol     int
+	}
+	if err := local.db.Table("client_deck_bindings").Take(&after).Error; err != nil || after.Key == before.Key || after.LocalID != before.LocalID || after.Protocol != 2 {
+		t.Fatalf("upgrade binding: %+v %v", after, err)
+	}
+	var remoteReviewCount, localReviewCount int64
+	server.db.Model(&store.Review{}).Count(&remoteReviewCount)
+	local.db.Model(&store.Review{}).Count(&localReviewCount)
+	if remoteReviewCount != 1 || localReviewCount != 1 {
+		t.Fatalf("history changed: %d %d", remoteReviewCount, localReviewCount)
+	}
+	var remoteHistory, localHistory store.Review
+	if err := server.db.First(&remoteHistory).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := local.db.First(&localHistory).Error; err != nil {
+		t.Fatal(err)
+	}
+	if remoteHistory.PublicID != localHistory.PublicID && result.Conflicts == 0 {
+		t.Fatal("unverifiable review history was not reported")
+	}
+
+	if result, err := client.Run(ctx, q); err != nil || result.Pushed != 0 {
+		t.Fatalf("retry duplicated a write: %+v %v", result, err)
+	}
+}
+
+func TestIncrementalReplicaRefusesProtocolDowngrade(t *testing.T) {
+	server, local, deck, _, _, proxy, _, client, request, _ := legacyUpgradeFixture(t)
+	ctx := context.Background()
+	proxy.setHideProtocol(false)
+	if _, err := client.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	var note store.Note
+	if err := local.db.First(&note).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.NewNoteStore(local.db).Update(ctx, &note, map[string]any{"front": "offline during downgrade", "back": "answer"}); err != nil {
+		t.Fatal(err)
+	}
+	proxy.setHideProtocol(true)
+	if _, err := client.Run(ctx, request); err == nil {
+		t.Fatal("unsafe legacy fallback accepted")
+	}
+	var remoteNote store.Note
+	if err := server.db.Where("deck_id = ?", deck.ID).Take(&remoteNote).Error; err != nil || strings.Contains(remoteNote.FieldsJSON, "offline during downgrade") {
+		t.Fatalf("downgrade wrote remote content: %v", err)
+	}
+	proxy.setHideProtocol(false)
+	if result, err := client.Run(ctx, request); err != nil || result.Pushed != 1 {
+		t.Fatalf("retry after restoring protocol: %+v %v", result, err)
 	}
 }

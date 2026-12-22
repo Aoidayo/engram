@@ -19,8 +19,11 @@ import (
 // Existing local edits and deletions are compared against the last legacy
 // baseline; remote additions made while the replica was offline are imported.
 func (c Client) upgradeLegacyReplica(ctx context.Context, r remote, db *gorm.DB, userID uint64,
-	remoteDeckID string, link *binding, out *Result) error {
+	remoteDeckID, targetKey string, link *binding, out *Result) error {
 	path := "/decks/" + remoteDeckID
+	if err := c.syncMedia(ctx, r, db, userID, remoteDeckID, link, false); err != nil {
+		return err
+	}
 	notes, types, err := r.snapshot(path, false)
 	if err != nil {
 		return err
@@ -241,13 +244,27 @@ func (c Client) upgradeLegacyReplica(ctx context.Context, r remote, db *gorm.DB,
 			Updates(map[string]any{"protocol": 2, "native": true}).Error; err != nil {
 			return err
 		}
-		return tx.Create(&syncCursor{
+		if err := tx.Create(&syncCursor{
 			BindingKey: link.Key, Stream: store.SyncStreamContent, Cursor: initialCursor,
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		// A pre-account-header replica is found only with the same saved API key.
+		// Move its binding and dependent rows together, after a successful reconciliation.
+		if link.Key != targetKey {
+			for _, model := range []any{&syncCursor{}, &syncTypeMap{}, &syncConflict{}} {
+				if err := tx.Model(model).Where("binding_key = ?", link.Key).Update("binding_key", targetKey).Error; err != nil {
+					return err
+				}
+			}
+			return tx.Model(&binding{}).Where("key = ?", link.Key).Update("key", targetKey).Error
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
+	link.Key = targetKey
 	link.Protocol = 2
 	link.Native = true
 	return nil

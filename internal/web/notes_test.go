@@ -20,6 +20,11 @@ import (
 // The returned csrf is the session-bound server token, for write-operation forms.
 func newNotesServer(t *testing.T) (srv *Server, db *gorm.DB, ownerID uint64, cookies []*http.Cookie, csrf string) {
 	t.Helper()
+	return newNotesServerWithRate(t, 0, 0)
+}
+
+func newNotesServerWithRate(t *testing.T, readLimit, writeLimit int) (srv *Server, db *gorm.DB, ownerID uint64, cookies []*http.Cookie, csrf string) {
+	t.Helper()
 	db, err := store.Open("sqlite", filepath.Join(t.TempDir(), "notes.db"))
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -60,6 +65,7 @@ func newNotesServer(t *testing.T) (srv *Server, db *gorm.DB, ownerID uint64, coo
 		Cards:     store.NewCardStore(db),
 		Auditor:   auditor,
 		MediaRoot: mediaStore.Root(),
+		ReadLimit: readLimit, WriteLimit: writeLimit,
 	})
 	if err != nil {
 		t.Fatalf("api.New() error = %v", err)

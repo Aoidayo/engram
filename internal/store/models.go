@@ -150,9 +150,9 @@ func (d Deck) AutoplayEnabled() bool { return d.Autoplay == nil || *d.Autoplay }
 type Note struct {
 	// CustomPosition is a deck-wide browse rank. Nil leaves a note in the unpositioned tail.
 	CustomPosition *int64 `gorm:"column:custom_position" json:"-"`
-	ID             uint64 `gorm:"primaryKey" json:"-"`
-	PublicID       string `gorm:"column:public_id;uniqueIndex" json:"id"`
-	DeckID         uint64 `gorm:"not null;uniqueIndex:idx_notes_deck_external_ref" json:"deck_id"`
+	ID             uint64 `gorm:"primaryKey;index:idx_notes_deck_created,priority:4,sort:desc" json:"-"`
+	PublicID       string `gorm:"column:public_id;uniqueIndex;index:idx_notes_deck_snapshot,priority:3" json:"id"`
+	DeckID         uint64 `gorm:"not null;uniqueIndex:idx_notes_deck_external_ref;index:idx_notes_deck_created,priority:1;index:idx_notes_deck_snapshot,priority:1" json:"deck_id"`
 	// NoteTypeID names the note type that defines this note's fields and templates, and its field ids are the keys of FieldsJSON.
 	// It stays a pointer because a note may be built before its type is resolved, but the column is NOT NULL: migration 0013
 	// gives every existing note a type and tightens it, and the write path rejects a note that names no type. The first
@@ -178,9 +178,9 @@ type Note struct {
 	// ExtraJSON is the remaining optional content that has no column of its own, stored as TEXT like every JSON column.
 	ExtraJSON *string        `gorm:"column:extra_json" json:"extra_json,omitempty"`
 	CreatedBy *uint64        `json:"created_by,omitempty"`
-	CreatedAt time.Time      `gorm:"not null" json:"created_at"`
+	CreatedAt time.Time      `gorm:"not null;index:idx_notes_deck_created,priority:3,sort:desc" json:"created_at"`
 	UpdatedAt time.Time      `gorm:"not null" json:"updated_at"`
-	DeletedAt gorm.DeletedAt `gorm:"index" json:"deleted_at,omitempty"`
+	DeletedAt gorm.DeletedAt `gorm:"index;index:idx_notes_deck_created,priority:2;index:idx_notes_deck_snapshot,priority:2" json:"deleted_at,omitempty"`
 }
 
 func (Note) TableName() string { return "notes" }

@@ -117,6 +117,9 @@ func (s *Server) deckMediaNameRegister(c *gin.Context) {
 		writeMediaError(c, http.StatusForbidden, store.CodeMediaNotReadable, api.ErrorMessage(ctx, store.CodeMediaNotReadable))
 		return
 	}
+	if s.syncChanges {
+		ctx = store.WithSyncChanges(ctx, store.SyncServerDeviceID)
+	}
 	name, err := store.RegisterUploadedMediaName(ctx, s.db, deckID, req.Sha256, m.Mime)
 	if err != nil {
 		s.logger.Error("media name registration failed", "user_id", user.ID, "deck_id", deckID, "media_sha", req.Sha256, "error", err)
@@ -239,6 +242,9 @@ func (s *Server) storeUpload(c *gin.Context, user *store.User, deckID uint64) {
 		"url":    "/media/" + saved.Sha256,
 	}
 	if deckID != 0 {
+		if s.syncChanges {
+			ctx = store.WithSyncChanges(ctx, store.SyncServerDeviceID)
+		}
 		name, err := store.RegisterUploadedMediaName(ctx, s.db, deckID, saved.Sha256, saved.Mime)
 		if err != nil {
 			s.logger.Error("media upload name registration failed", "user_id", user.ID, "deck_id", deckID, "error", err)

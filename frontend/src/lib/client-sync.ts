@@ -3,12 +3,14 @@ import { apiClient } from './api';
 import { refreshSidebarDecks } from './components/shell/sidebar';
 
 export type RemoteDeck = { id: string; name: string; downloaded: boolean; native: boolean };
+export type DeckSyncReport = { id: string; status: string; reason?: string; pulled: number; pushed: number; conflicts: number; pending: number; skipped: number };
 export type SyncResult = {
   decks: RemoteDeck[] | null; status: string; Legacy: boolean; ContentOnly: boolean;
-  Pulled: number; Pushed: number; Conflicts: number; retryAfter?: number; selected?: string[]; address?: string;
+  Pulled: number; Pushed: number; Conflicts: number; Pending?: number; Skipped?: number; reports?: DeckSyncReport[]; retryAfter?: number; selected?: string[]; address?: string;
 };
 const initial = { selected: [] as string[], address: '', status: 'disabled', last: '', conflicts: 0 };
 export const autoState = writable(initial);
+export const deckReports = writable<DeckSyncReport[]>([]);
 export const desktop = typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window;
 export function syncRequest(payload: object, signal?: AbortSignal) {
   return apiClient.request<SyncResult>('/api/v1/client/sync', { method: 'POST', body: JSON.stringify(payload), signal });
@@ -38,7 +40,7 @@ let queue: ReturnType<typeof createQueue> | undefined;
 let blocked = false;
 let retryAt = 0;
 let failures = 0;
-const paused = () => ['reauthorize', 'conflicts', 'vault_error'].includes(get(autoState).status);
+const paused = () => ['reauthorize', 'vault_error'].includes(get(autoState).status);
 export function deferSync(value: boolean) { blocked = value; if (!value) queue?.resume(); }
 export function requestSync(delay = 0, preserveTimer = false) {
   if (!get(autoState).selected.length || (delay > 0 && paused()) || Date.now() < retryAt) return;
@@ -47,6 +49,7 @@ export function requestSync(delay = 0, preserveTimer = false) {
 }
 export function configureSync(r: SyncResult) {
   retryAt = failures = 0;
+  deckReports.set(r.reports ?? []);
   autoState.set({...initial, selected: r.selected ?? [], address: r.address ?? '', status: r.status});
   if (r.status === 'enabled') requestSync();
 }
@@ -65,7 +68,8 @@ export function startSync() {
       const r = await syncRequest({action: 'auto'}, signal);
       if (signal.aborted) return;
       if (r.status === 'disabled') { configureSync(r); return; }
-      const status = r.status !== 'synced' ? r.status : r.Conflicts ? 'conflicts' : 'complete';
+      const status = r.status !== 'synced' ? r.status : r.Conflicts ? 'conflicts' : r.reports?.some(d => d.status !== 'complete') ? 'pending' : 'complete';
+      deckReports.set(r.reports ?? []);
       if (status === 'limited' || status === 'failed') {
         retry(status === 'limited' ? (r.retryAfter ?? 60) * 1000 : undefined);
       } else { retryAt = failures = 0; }
@@ -98,6 +102,6 @@ export function startSync() {
     if (!signal.aborted) configureSync(r);
   }).catch(() => { if (!signal.aborted) autoState.set({...initial, status: 'failed'}); });
   return () => {
-    controller.abort(); clearInterval(interval); queue?.stop(); queue = undefined; autoState.set(initial);
+    controller.abort(); clearInterval(interval); queue?.stop(); queue = undefined; autoState.set(initial); deckReports.set([]);
   };
 }

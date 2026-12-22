@@ -89,6 +89,10 @@ func (a *API) listDecks(c *gin.Context) {
 	}
 	c.Header("Engram-Sync-User", u.PublicID)
 	c.Header("Engram-Sync-Protocol", "2")
+	c.Header("Engram-Sync-Media", "1")
+	c.Header("Engram-Sync-Types", "1")
+	c.Header("Engram-Sync-Progress", "1")
+	c.Header("Engram-Sync-Snapshot", "1")
 	c.JSON(http.StatusOK, gin.H{"decks": out})
 }
 

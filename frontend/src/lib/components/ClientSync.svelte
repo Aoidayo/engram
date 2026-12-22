@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CloudDownload, RefreshCw } from '@lucide/svelte';
+  import { CloudDownload } from '@lucide/svelte';
   import { apiClient } from '../api';
   import { t } from '../i18n';
   import Button from './ui/Button.svelte';
@@ -8,7 +8,7 @@
   import { replaceAddress, routeStore } from '../router';
 
   let { refresh }: { refresh: () => Promise<void> } = $props();
-  import { autoState, configureSync, requestSync, syncRequest, type RemoteDeck } from '../client-sync';
+  import { autoState, configureSync, deckReports, requestSync, syncRequest, type RemoteDeck } from '../client-sync';
   let selected = $state<string[]>([]);
   let busy = $state(false);
   let useKey = $state(false);
@@ -30,7 +30,7 @@
   let allowHTTP = $state(false);
   let insecure = $derived(/^http:/i.test(address.trim()));
   let decks = $state<RemoteDeck[]>([]);
-  let legacy = $state(false);
+  let downloading = $state('');
   let hasSaved = $derived(!editing && Boolean($autoState.address));
   $effect(() => {
     const stored = $autoState.address;
@@ -68,6 +68,7 @@
     const reuse = saved || action === 'saved';
     if (running || (!reuse && action !== 'forget' && ((useKey && !key.trim()) || (insecure && !allowHTTP)))) return;
     busy = true;
+    downloading = deck;
     failed = false;
     status = $t('client.busy');
     try {
@@ -84,7 +85,7 @@
         device = true; password = '';
       }
       if (action === 'forget' || action === 'save') {
-        if (result.status === 'enabled' || result.status === 'disabled') {
+        if (['enabled', 'disabled', 'connected'].includes(result.status)) {
           configureSync(result);
           if (action === 'forget') { reset(); editing = false; key = password = code = ''; }
         }
@@ -101,8 +102,7 @@
       }
       if (result.status !== 'account') localStorage.setItem('engram.sync.address', address.trim());
       decks = result.decks ?? [];
-      legacy = result.Legacy;
-      if (!deck) selected = decks.filter(d => d.native && $autoState.address === address.trim() && $autoState.selected.includes(d.id)).map(d => d.id);
+      if (!deck) selected = decks.filter(d => d.downloaded && $autoState.address === address.trim() && $autoState.selected.includes(d.id)).map(d => d.id);
       failed = result.Conflicts > 0 || result.status === 'account';
       status = result.status === 'synced'
         ? $t('client.synced', { p: result.Pulled, s: result.Pushed, c: result.Conflicts })
@@ -112,7 +112,7 @@
     } catch {
       failed = true;
       status = $t('client.failed');
-    } finally { busy = false; }
+    } finally { busy = false; downloading = ''; }
   }
 </script>
 
@@ -179,19 +179,30 @@
   {/if}
   <p role="status" class="mt-3 text-sm {failed ? 'text-destructive' : 'text-muted-foreground'}">{status}</p>
   {#each decks as deck (deck.id)}
+    {@const report = $deckReports.find(item => item.id === deck.id)}
     <div class="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3 text-sm">
       <label class="flex min-w-0 items-center gap-2">
-        {#if deck.native}<input type="checkbox" bind:group={selected} value={deck.id} disabled={running} aria-label={$t('client.select', { name: deck.name })} />{/if}
+        {#if deck.downloaded}<input type="checkbox" bind:group={selected} value={deck.id} disabled={running} aria-label={$t('client.select', { name: deck.name })} />{/if}
         <span class="truncate" title={deck.name}>{deck.name}</span>
       </label>
-      <Button variant="outline" disabled={running || (legacy && deck.downloaded)} onclick={() => sync(deck.id)}>
-        {#if deck.downloaded}<RefreshCw class="size-4" />{legacy ? $t('client.saved') : $t('client.sync')}
-        {:else}<CloudDownload class="size-4" />{$t('client.download')}{/if}
-      </Button>
+      {#if deck.downloaded}
+        <div class="min-w-0 text-right text-xs text-muted-foreground" role="status">
+          {#if report}
+            <div class={report.status === 'conflicts' || report.status === 'failed' ? 'text-destructive' : ''}>{$t(`client.deck_${report.status}`, { c: report.conflicts, p: report.pending, s: report.skipped })}</div>
+            {#if report.reason}<div>{$t(`client.reason_${report.reason}`)}</div>{/if}
+          {:else if !deck.native}<span>{$t('client.reason_legacy')}</span>
+          {:else if $autoState.selected.includes(deck.id)}<span>{$t('client.pending')}</span>
+          {:else}<span>{$t('client.saved')}</span>{/if}
+        </div>
+      {:else}
+        <Button variant="outline" disabled={running} onclick={() => sync(deck.id)}>
+          <CloudDownload class="size-4" />{downloading === deck.id ? $t('client.busy') : $t('client.download')}
+        </Button>
+      {/if}
     </div>
   {/each}
-  {#if decks.some(d => d.native)}
+  {#if decks.some(d => d.downloaded)}
     <p class="my-3 text-xs text-muted-foreground">{$t('client.auto_help')}</p>
-    <Button disabled={running || !selected.length} onclick={() => sync('', 'save')}>{$t('client.enable')}</Button>
+    <Button disabled={running} onclick={() => sync('', 'save')}>{$t(selected.length ? 'client.enable' : 'client.save_scope')}</Button>
   {/if}
 </Dialog>
