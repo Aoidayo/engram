@@ -6,7 +6,7 @@
   import { apiClient, ApiClientError } from '../api';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
   import ClientSync from '../components/ClientSync.svelte';
-  import { autoState, deckReports, localSyncChanges, manualSyncTargets, replicaDecks, runManualSync } from '../client-sync';
+  import { autoState, deckReports, isDesktopClient, localSyncChanges, manualSyncTargets, replicaDecks, runManualSync } from '../client-sync';
   import Dialog from '../components/ui/Dialog.svelte';
   import Button from '../components/ui/Button.svelte';
   import { toast } from '../components/ui/toast';
@@ -458,7 +458,7 @@
           <RefreshCw class="size-4" aria-hidden="true" />
         </Button>
       {/if}
-      {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window}
+      {#if isDesktopClient()}
         <ClientSync refresh={fetchDecks} {localDeckIDs} />
       {/if}
       <!-- Deck package import entry; "import" in the sidebar is the same page, this is the nearby entry point. -->

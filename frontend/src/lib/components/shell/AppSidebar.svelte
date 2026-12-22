@@ -22,6 +22,7 @@
   import AppLogo from './AppLogo.svelte';
   import UserMenu from './UserMenu.svelte';
   import { sidebarDecks } from './sidebar';
+  import { isDesktopClient } from '../../client-sync';
 
   /**
    * App main navigation (sidebar). On desktop it is persistent on the left and can collapse into an icon-only rail; on mobile it goes into a drawer,
@@ -226,7 +227,7 @@
 
     <div class="min-h-6 flex-1"></div>
 
-    {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window}
+    {#if isDesktopClient()}
       {@render navLink({href: '/decks?sync=1', label: $t('client.sync'), icon: RefreshCw, active: false})}
     {/if}
     {#each footerItems as item (item.href)}
@@ -238,7 +239,7 @@
     <UserMenu {collapsed} {version} />
   </div>
 
-  {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window && version}
+  {#if isDesktopClient() && version}
   <div
     class="w-full shrink-0 pt-1 text-center text-[11px] text-muted-foreground"
     title={$t('client.version', { version })}

@@ -3,7 +3,7 @@ import { mount, unmount, flushSync } from 'svelte';
 import AppSidebar from '../lib/components/shell/AppSidebar.svelte';
 import DecksView from '../lib/views/DecksView.svelte';
 import { apiClient } from '../lib/api';
-import { autoState, deckReports, localSyncChanges, replicaDecks } from '../lib/client-sync';
+import { autoState, deckReports, isDesktopClient, localSyncChanges, replicaDecks } from '../lib/client-sync';
 import { setLocale } from '../lib/i18n';
 import { matchRoute, navigate, routeStore } from '../lib/router';
 
@@ -37,6 +37,7 @@ describe('desktop sync entry', () => {
     instance = null;
     document.body.innerHTML = '';
     delete (window as Window & { __ENGRAM_DESKTOP__?: boolean }).__ENGRAM_DESKTOP__;
+    delete (window as Window & { wails?: object }).wails;
     autoState.set({ selected: [], address: '', status: 'disabled', last: '', conflicts: 0 });
     deckReports.set([]);
     localSyncChanges.set({});
@@ -76,6 +77,20 @@ describe('desktop sync entry', () => {
     const link = target.querySelector('a[href="/decks?sync=1"]');
     expect(link).not.toBeNull();
     expect(link?.textContent).toContain('同步');
+  });
+
+  it('shows the sync entry in the Wails desktop shell', async () => {
+    delete (window as Window & { __ENGRAM_DESKTOP__?: boolean }).__ENGRAM_DESKTOP__;
+    (window as Window & { wails?: object }).wails = {};
+
+    routeStore.set(matchRoute('/decks'));
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    instance = mount(AppSidebar, { target });
+    await flush();
+
+    expect(isDesktopClient()).toBe(true);
+    expect(target.querySelector('a[href="/decks?sync=1"]')?.textContent).toContain('同步');
   });
 
   it('opens settings from the Sync button next to the overall status', async () => {

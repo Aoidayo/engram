@@ -15,7 +15,10 @@ export const localSyncChanges = writable<Record<string, boolean>>({});
 export const deckReports = writable<DeckSyncReport[]>([]);
 export const replicaDecks = writable<RemoteDeck[]>([]);
 export const manualSyncTargets = writable<string[]>([]);
-export const desktop = typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window;
+export function isDesktopClient() {
+  return typeof window !== 'undefined' && ('__ENGRAM_DESKTOP__' in window || 'wails' in window);
+}
+export const desktop = isDesktopClient();
 export function syncRequest(payload: object, signal?: AbortSignal) {
   return apiClient.request<SyncResult>('/api/v1/client/sync', { method: 'POST', body: JSON.stringify(payload), signal });
 }
