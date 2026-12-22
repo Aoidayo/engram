@@ -1,17 +1,20 @@
 <script lang="ts">
-  import { getContext, onMount } from 'svelte';
+  import { getContext, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { READING_FOCUS, type SetReadingFocus } from '../components/shell/reading-focus';
   import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags } from '@lucide/svelte';
   import { apiClient } from '../api';
+  import { desktop } from '../client-sync';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
-  import { faceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
+  import { readingFaceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
   import { formatNumber, formatRelativeChange, htmlToText } from '../format';
   import { localeStore, t } from '../i18n';
   import { newRoamSeed, readRoamBookmark, seededRoamDraw, shuffledPositions, type RoamBookmark } from '../roam-order';
   import { preloadRoamMedia, roamMediaURL } from '../roam-preload';
   import { roamShortcut, roamShortcutForEvent, type RoamShortcut } from '../roam-shortcuts';
+  import { trackRoamDrag, type RoamDrag } from '../roam-drag';
+  import { storedRoamSwipePercent, storedRoamTilt } from '../roam-preferences';
   import { withParam, withReturn } from '../return-to';
   import { navigate, replaceAddress, routeStore } from '../router';
   import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
@@ -92,10 +95,25 @@
   // Keep the previous card and footer in place while the next deck is fetched.
   let retainedProgress = $state<string | null>(null);
   let pendingCard = $state<DeckPreviewCard | null>(null);
+  let pendingReady = $state(false);
   let warmCard = $state<DeckPreviewCard | null>(null);
-  let warmReady = false;
+  let warmReady = $state(false);
+  let previousCard = $state<DeckPreviewCard | null>(null);
+  let previousReady = $state(false);
+  let neighbors = $state<Partial<Record<number, DeckPreviewCard>>>({});
+  let swipe = $state<{ direction: number; armed: boolean; committed: boolean } | null>(null);
+  let swipeOffset = 0;
+  let dragThreshold = 0;
+  let dragTilt = 0;
+  let outgoingTilt = 0;
+  let incomingTilt = 0;
+  let swipeArrival = $state(false);
+  const swipeGap = 12;
   let recent = $state<RememberedFace | null>(null);
   let displayedIndex = 0;
+  let cardSurface = $state<HTMLDivElement>();
+  let cardSlide: Animation | undefined;
+  let dragSource: HTMLElement | undefined;
   let pendingIndex = 0;
   let pendingKeepPrevious = false;
   let bootstrapOpen = $state(Boolean(get(routeStore).query.deck));
@@ -117,7 +135,8 @@
   let answerFrameVersion = $state(0);
   let answerTimeout: ReturnType<typeof setTimeout> | undefined;
   let skipPreparedAnswer: string | undefined;
-  let focusMode = $state(get(routeStore).query.focus === '1');
+  const initialScope = get(routeStore).query;
+  let focusMode = $state(Boolean(initialScope.deck) && initialScope.focus !== '0');
   const setShellFocus = getContext<SetReadingFocus | undefined>(READING_FOCUS);
   $effect(() => {
     setShellFocus?.('roam', focusMode);
@@ -127,7 +146,7 @@
   const frameSlots = $derived.by(() => {
     const key = `bootstrap-${bootstrapEpoch}-${frameRevision}`;
     if (!card) return bootstrapOpen ? [{ key, card: null, answer: false }] : [];
-    const cards = [card, pendingCard ?? warmCard, recent?.card];
+    const cards = [card, pendingCard ?? warmCard, previousCard, recent?.card];
     const unique = new Map<string, DeckPreviewCard>();
     for (const item of cards) {
       if (item) {
@@ -140,6 +159,12 @@
     if (preparedAnswer?.card === card) slots.push({ key: `answer-${card.card_id}-${answerFrameVersion}`, card, answer: true });
     return slots.sort((a, b) => a.key.localeCompare(b.key));
   });
+  const neighbor = $derived(swipe ? neighbors[cursor + swipe.direction] : undefined);
+  const neighborFrame = $derived(neighbor && (
+    (pendingCard?.card_id === neighbor.card_id && pendingReady) ? pendingCard :
+    (warmCard?.card_id === neighbor.card_id && warmReady) ? warmCard :
+    (previousCard?.card_id === neighbor.card_id && previousReady) ? previousCard :
+    (recent?.card.card_id === neighbor.card_id && recent.ready) ? recent.card : null));
   const selectedDeck = $derived(decks.find((deck) => deck.id === deckId));
   const deckRole = $derived(selectedDeck?.role);
   const progressLabel = $derived(total === null ? '' : $t('deck.preview.position', {
@@ -168,7 +193,7 @@
     for (const tag of selectedTags) params.append('tag', tag);
     if (order !== DEFAULT_ORDER) params.set('order', order);
     if (deckId && cursor > 0) params.set('at', String(cursor + 1));
-    if (focusMode) params.set('focus', '1');
+    if (deckId && !focusMode) params.set('focus', '0');
     if (deckId && returnCard) params.set('card', returnCard);
     if (deckId && order === 'random') {
       params.set('seed', String(randomSeed));
@@ -179,10 +204,17 @@
 
   function setFocusMode(enabled: boolean): void {
     focusMode = enabled;
-    writeAddress();
+    if (deckId) {
+      writeAddress();
+    } else {
+      const route = get(routeStore);
+      if (route.query.deck) replaceAddress(withParam(route.path + route.search, 'focus', enabled ? '1' : '0'));
+    }
   }
 
   function resetSession(bookmark: RoamBookmark = { index: 0 }, retainCard = false): void {
+    clearDrag();
+    cardSlide?.cancel();
     requestToken++;
     resetDownload();
     cancelRequestedAnswer();
@@ -241,14 +273,17 @@
       const current = scopeFromAddress(currentAddress);
       order = current.order;
       if (current.deck && decks.some((deck) => deck.id === current.deck)) {
+        focusMode = currentAddress.query.focus !== '0';
         selectDeck(current.deck, current.bookmark, current.tags, currentAddress.search === address.search ? prefetched : undefined);
       } else {
         bootstrapOpen = false;
+        focusMode = false;
       }
     } catch {
       if (!disposed) {
         decksFailed = true;
         bootstrapOpen = false;
+        focusMode = false;
       }
     } finally {
       if (!disposed) decksLoading = false;
@@ -369,6 +404,8 @@
     const currentID = card?.card_id;
     downloadedPages = cache;
     // In-flight navigation and old preloaded frames must not bring back a deleted or edited card.
+    clearDrag();
+    cardSlide?.cancel();
     requestToken++;
     clearTimeout(frameFallback);
     pages = new Map();
@@ -549,6 +586,9 @@
   function clearWarmCard(): void {
     warmCard = null;
     warmReady = false;
+    previousCard = null;
+    previousReady = false;
+    neighbors = {};
   }
 
   function canStage(face: DeckPreviewCard['front']): boolean {
@@ -595,22 +635,30 @@
 
   function prepareNearbyFrames(): void {
     if (cardShown) prepareAnswer();
-    void prepareNext();
+    void prepareNeighbor(1);
+    void prepareNeighbor(-1);
   }
 
-  async function prepareNext(): Promise<void> {
-    if (disposed || cardLoading || !cardShown || warmCard || total === null || cursor + 1 >= total) return;
-    if (recent?.index === cursor + 1) return;
+  async function prepareNeighbor(direction: number): Promise<void> {
+    const index = cursor + direction;
+    if (disposed || cardLoading || !cardShown || total === null || index < 0 || index >= total || neighbors[index]) return;
     const token = requestToken;
-    const offset = position(cursor + 1, total, order);
+    const offset = position(index, total, order);
     if (offset === undefined) return;
     try {
       const page = await readPage(deckId, order, selectedTags, Math.floor(offset / perPage) + 1, pages);
-      if (disposed || token !== requestToken || page.total !== total || warmCard) return;
+      if (disposed || token !== requestToken || page.total !== total || neighbors[index]) return;
       const next = page.cards[offset % perPage];
-      if (!next || next.card_id === card?.card_id || !canStage(next.front)) return;
-      warmCard = next;
-      warmReady = false;
+      if (!next || next.card_id === card?.card_id) return;
+      neighbors[index] = next;
+      if (!canStage(next.front) || recent?.card.card_id === next.card_id) return;
+      if (direction === 1) {
+        warmCard = next;
+        warmReady = false;
+      } else {
+        previousCard = next;
+        previousReady = false;
+      }
     } catch {
       // Prefetch is best effort; navigation still retries the normal request.
     }
@@ -690,6 +738,9 @@
   }
 
   async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>, previewCard?: DeckPreviewCard): Promise<void> {
+    // Keep a committed swipe at its release position until the target sandbox is ready.
+    if (!swipe?.committed) clearDrag();
+    cardSlide?.cancel();
     const token = ++requestToken;
     checkingAnswer = false;
     checkFailed = false;
@@ -776,13 +827,15 @@
       if (!selected) throw new Error('Missing roam card');
       returnCard = undefined;
       const remembered = recent?.card.card_id === selected.card_id ? recent : null;
-      const warmed = warmCard?.card_id === selected.card_id ? warmCard : null;
+      const warmed = warmCard?.card_id === selected.card_id ? warmCard : previousCard?.card_id === selected.card_id ? previousCard : null;
       const nextFace = remembered?.card ?? warmed ?? selected;
-      const preRendered = remembered?.ready ?? (warmed !== null && warmReady);
+      if (swipe?.committed) neighbors[index] = nextFace;
+      const preRendered = remembered?.ready ?? (warmed !== null && (warmed === warmCard ? warmReady : previousReady));
       if (retainCard && card?.card_id !== selected.card_id && !preRendered) {
         // A separate frame prevents scripts on one card from surviving into the next.
         pendingKeepPrevious = rememberOutgoing;
         pendingIndex = index;
+        pendingReady = false;
         pendingCard = nextFace;
         const next = pendingCard;
         frameFallback = setTimeout(() => failPendingCard(next), frameRenderTimeoutMs);
@@ -791,13 +844,15 @@
           bootstrapCardId = selected.card_id;
           bootstrapOpen = false;
         }
+        if (swipe?.committed && !(await completeSwipe(token))) return;
         activateCard(nextFace, index, preRendered, rememberOutgoing);
         cursor = index;
         writeAddress();
       }
-      clearWarmCard();
+      if (!pendingCard) clearWarmCard();
     } catch {
       if (token === requestToken) {
+        clearDrag();
         bootstrapOpen = false;
         clearPreparedAnswer();
         recent = null;
@@ -815,8 +870,120 @@
     }
   }
 
+  function canDrag() {
+    return !!card && cardShown && !cardLoading && !questionsOpen && !tagsOpen && !imagePreview && !checkingAnswer && !preparedAnswer?.requested;
+  }
+
+  function clearDrag() {
+    dragSource = undefined;
+    swipe = null;
+    swipeOffset = 0;
+    cardSurface?.style.removeProperty('transform');
+    cardSurface?.style.removeProperty('--roam-active-tilt');
+    cardSurface?.style.removeProperty('--roam-neighbor-tilt');
+    outgoingTilt = 0;
+    incomingTilt = 0;
+    if (cardSurface) delete cardSurface.dataset.roamDragging;
+  }
+
+  function handleDrag(message: RoamDrag, source: HTMLElement) {
+    const surface = cardSurface;
+    if (!surface) return;
+    if (message.phase === 'start') {
+      if (!canDrag() || dragSource || (source instanceof HTMLIFrameElement && document.activeElement !== source)) return;
+      cardSlide?.cancel();
+      clearDrag();
+      dragSource = source;
+      surface.dataset.roamDragging = 'true';
+      dragThreshold = surface.clientWidth * storedRoamSwipePercent() / 100;
+      dragTilt = surface.clientHeight > window.innerHeight || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : storedRoamTilt();
+    }
+    if (dragSource !== source) return;
+    const direction = message.delta < 0 ? 1 : -1;
+    const available = total !== null && cursor + direction >= 0 && cursor + direction < total;
+    const armed = available && Math.abs(message.delta) >= dragThreshold;
+    if (message.phase !== 'cancel') {
+      const limit = surface.clientWidth * 0.78;
+      const distance = Math.max(-limit, Math.min(limit, message.delta));
+      swipeOffset = available ? distance : distance * 0.18;
+      if (!swipe || swipe.direction !== direction || swipe.armed !== armed) {
+        swipe = available ? { direction, armed, committed: false } : null;
+      }
+      surface.style.transform = `translateX(${swipeOffset}px)`;
+      const progress = Math.min(1, Math.abs(swipeOffset) / surface.clientWidth);
+      outgoingTilt = Math.sign(swipeOffset) * dragTilt * Math.min(1, Math.abs(swipeOffset) / dragThreshold);
+      incomingTilt = -Math.sign(swipeOffset) * dragTilt * (1 - progress);
+      surface.style.setProperty('--roam-active-tilt', `${outgoingTilt}deg`);
+      surface.style.setProperty('--roam-neighbor-tilt', `${incomingTilt}deg`);
+    }
+    if (message.phase === 'start' || message.phase === 'move') return;
+    dragSource = undefined;
+    delete surface.dataset.roamDragging;
+    if (message.phase === 'end' && canDrag() && armed && swipe) {
+      swipe.committed = true;
+      move(direction);
+      return;
+    }
+    const dragged = surface.style.transform;
+    if (dragged && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const animation = surface.animate([
+        { transform: dragged, '--roam-active-tilt': `${outgoingTilt}deg`, '--roam-neighbor-tilt': `${incomingTilt}deg` },
+        { transform: 'none', '--roam-active-tilt': '0deg', '--roam-neighbor-tilt': '0deg' },
+      ], {
+        duration: 180,
+        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+      });
+      cardSlide = animation;
+      surface.style.removeProperty('transform');
+      surface.style.removeProperty('--roam-active-tilt');
+      surface.style.removeProperty('--roam-neighbor-tilt');
+      void animation.finished.then(() => { if (cardSlide === animation) clearDrag(); }).catch(() => {});
+    } else {
+      clearDrag();
+    }
+  }
+
+  async function completeSwipe(token: number): Promise<boolean> {
+    const surface = cardSurface;
+    if (swipe?.committed && surface && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      // The neighboring paper travels with the outgoing paper. Keep both visible until the ready face takes over.
+      const target = -(surface.offsetWidth + swipeGap) * swipe.direction;
+      const animation = surface.animate([
+        { transform: `translateX(${swipeOffset}px)`, '--roam-active-tilt': `${outgoingTilt}deg`, '--roam-neighbor-tilt': `${incomingTilt}deg` },
+        { transform: `translateX(${target}px)`, '--roam-active-tilt': `${-swipe.direction * dragTilt}deg`, '--roam-neighbor-tilt': '0deg' },
+      ], { duration: 200, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
+      cardSlide = animation;
+      await animation.finished.catch(() => {});
+      if (token !== requestToken || disposed) return false;
+      animation.cancel();
+    }
+    return token === requestToken && !disposed;
+  }
+
+  $effect(() => {
+    const surface = cardSurface;
+    if (!surface) return;
+    const gesture = trackRoamDrag(surface, canDrag, message => handleDrag(message, surface));
+    return gesture.destroy;
+  });
+
+  async function slideIntoPlace(direction: number, token: number): Promise<void> {
+    // The already-rendered face is visible after the DOM update. Motion never delays activation.
+    await tick();
+    const surface = cardSurface;
+    if (disposed || token !== requestToken || !surface || typeof surface.animate !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    cardSlide?.cancel();
+    const distance = Math.min(120, surface.clientWidth * 0.2) * direction;
+    const rotation = surface.clientHeight > window.innerHeight ? 0 : storedRoamTilt() * direction;
+    cardSlide = surface.animate([
+      { transform: `translateX(${distance}px) rotate(${rotation}deg) scale(0.985)`, opacity: 0.78 },
+      { transform: 'none', opacity: 1 },
+    ], { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+  }
+
   function activateCard(next: DeckPreviewCard, index: number, shown: boolean, rememberOutgoing: boolean): void {
     const previous = card;
+    const direction = previous && previous.card_id !== next.card_id && rememberOutgoing ? Math.sign(index - displayedIndex) : 0;
     if (previous && previous.card_id !== next.card_id) {
       const frontStillRendered = !back || preparedAnswer?.card === previous;
       recent = rememberOutgoing && cardShown && !previous.machine_graded && !previous.type_in && canStage(previous.front) && (!back || canStage(previous.back))
@@ -829,13 +996,22 @@
     cardShown = shown;
     back = false;
     if (rememberOutgoing) window.scrollTo({ top: 0 });
+    swipeArrival = swipe?.committed ?? false;
+    clearDrag();
+    if (direction && !swipeArrival) void slideIntoPlace(direction, requestToken);
   }
 
   function frameShown(rendered: DeckPreviewCard): void {
     if (rendered === pendingCard) {
-      revealPendingCard(rendered);
+      if (pendingReady) return;
+      pendingReady = true;
+      if (rendered === warmCard) warmReady = true;
+      if (rendered === previousCard) previousReady = true;
+      void revealPendingCard(rendered);
     } else if (rendered === warmCard) {
       warmReady = true;
+    } else if (rendered === previousCard) {
+      previousReady = true;
     } else if (rendered === card) {
       cardShown = true;
       revealPreparedAnswer();
@@ -845,10 +1021,12 @@
     }
   }
 
-  function revealPendingCard(rendered: DeckPreviewCard): void {
+  async function revealPendingCard(rendered: DeckPreviewCard): Promise<void> {
     if (disposed || pendingCard !== rendered) return;
     clearTimeout(frameFallback);
+    if (swipe?.committed && (!(await completeSwipe(requestToken)) || pendingCard !== rendered)) return;
     activateCard(rendered, pendingIndex, true, pendingKeepPrevious);
+    clearWarmCard();
     cursor = pendingIndex;
     pendingCard = null;
     retainedProgress = null;
@@ -863,6 +1041,8 @@
     // Keep the requested position for the existing retry action.
     cursor = pendingIndex;
     pendingCard = null;
+    clearDrag();
+    clearWarmCard();
     clearPreparedAnswer();
     recent = null;
     card = null;
@@ -905,6 +1085,7 @@
 
   async function flipCard(): Promise<void> {
     if (!card || !cardShown || cardLoading || checkingAnswer) return;
+    clearDrag();
     if (preparedAnswer?.requested) {
       cancelRequestedAnswer();
       return;
@@ -945,6 +1126,7 @@
 
   function flipFace(): void {
     if (!card) return;
+    swipeArrival = false;
     if (!back) prepareAnswer();
     if (preparedAnswer?.card === card) {
       if (back) {
@@ -1038,6 +1220,8 @@
       document.removeEventListener('visibilitychange', checkDownloadedRevision);
       revisionRequest?.abort();
       disposed = true;
+      clearDrag();
+      cardSlide?.cancel();
       downloadRequest?.abort();
       requestToken++;
       clearTimeout(frameFallback);
@@ -1045,6 +1229,46 @@
     };
   });
 </script>
+
+{#snippet cardHeading(faceCard: DeckPreviewCard | undefined, active: boolean, showingBack: boolean)}
+  <div class="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
+    <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+      <h2 class="shrink-0 text-xs font-medium text-muted-foreground" data-testid={active ? 'roam-side' : undefined}>
+        {#if !active && swipe}
+          {formatNumber(cursor + swipe.direction + 1, $localeStore)} · {$t(swipe.direction === 1 ? 'roam.next' : 'roam.previous')}
+        {:else}
+          {$t(showingBack ? 'deck.preview.side.back' : 'deck.preview.side.front')}
+        {/if}
+      </h2>
+      {#if active && showingBack && faceCard?.tags?.length}
+        <ul aria-label={$t('roam.tags.label')} class="flex min-w-0 flex-wrap gap-1.5" data-testid="roam-card-tags">
+          {#each faceCard.tags as tag (tag)}
+            <li class="max-w-full break-all rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{tag}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+    {#if canEdit && faceCard?.edit_href}
+      <Button variant="outline" size="xs" disabled={!active || cardLoading} class={active ? stableLoadingControl : 'disabled:opacity-100'} testId={active ? 'roam-edit' : undefined} onclick={active ? editCard : undefined}>
+        <Pencil class="size-3.5" aria-hidden="true" />
+        {$t('review.edit')}
+      </Button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet answerAction(active: boolean)}
+  <div class="mt-4 flex shrink-0 flex-wrap items-center gap-3 border-t border-border pt-4">
+    <Button type="button" variant="primary" disabled={!active || !cardShown || cardLoading || !!preparedAnswer?.requested}
+      class={active ? undefined : 'disabled:opacity-100'} loading={active && checkingAnswer} testId={active ? 'roam-submit-answer' : undefined} onclick={active ? submitAnswer : undefined}>
+      <Check class="size-4" aria-hidden="true" />
+      {$t('review.graded.submit')}
+    </Button>
+    {#if active && needAnswer && !cardLoading}
+      <p role="status" class="text-sm text-destructive-foreground" data-testid="roam-need-answer">{$t('review.graded.need_answer')}</p>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet downloadButton()}
   <Button type="button" variant="outline" size="sm" disabled={!deckId || total === null || (!downloading && cardLoading)}
@@ -1065,9 +1289,9 @@
 <svelte:window onkeydown={onWindowKey} />
 
 <!-- The action bar owns the bottom padding so its resting edge and its sticky edge coincide. -->
-<Page class="flex min-h-[calc(100dvh-var(--app-header-h,0px))] flex-col pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
+<Page class="flex min-h-[calc(100dvh-var(--app-header-h,0px))] flex-col overflow-x-clip pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
   {#if focusMode}
-    <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-background px-4 py-2.5 sm:-mx-8 sm:px-8"
+    <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-reading-stage px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
       <div class="flex min-w-0 flex-1 items-center gap-2">
         <Layers class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1077,7 +1301,7 @@
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
-      {#if total !== null}{@render downloadButton()}{/if}
+      {#if !desktop && total !== null}{@render downloadButton()}{/if}
       <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions"
         label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
         <List class="size-4" aria-hidden="true" />
@@ -1101,7 +1325,10 @@
             ariaLabel={$t('roam.select_deck')}
             class="w-44"
             allowDeselect={false}
-            onValueChange={(value) => selectDeck(value)}
+            onValueChange={(value) => {
+              if (!deckId) focusMode = true;
+              selectDeck(value);
+            }}
           />
           <Button variant="outline" size="lg" disabled={!deckId} testId="roam-tags" onclick={() => void openTags()}>
             <Tags class="size-4" aria-hidden="true" />
@@ -1119,7 +1346,7 @@
             allowDeselect={false}
             onValueChange={selectOrder}
           />
-          {#if total !== null}{@render downloadButton()}{/if}
+          {#if !desktop && total !== null}{@render downloadButton()}{/if}
           {#if card}
             <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions" onclick={openQuestions}>
               <List class="size-4" aria-hidden="true" />
@@ -1152,7 +1379,7 @@
     </p>
   {/if}
 
-  <div class="min-w-0 flex-1">
+  <div class="min-w-0 flex-1 {focusMode && card ? 'flex flex-col justify-center' : ''}">
     {#if decksLoading || (cardLoading && !card)}
       <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
     {:else if decksFailed || cardFailed}
@@ -1168,52 +1395,49 @@
       <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
     {/if}
     {#if frameSlots.length}
-      <div class:hidden={!card || decksLoading} class="relative rounded-lg border border-border bg-background p-4 sm:p-6" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
-        {#if card}
-          <div class="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
-            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
-              <h2 class="shrink-0 text-xs font-medium text-muted-foreground" data-testid="roam-side">
-                {$t(back ? 'deck.preview.side.back' : 'deck.preview.side.front')}
-              </h2>
-              {#if back && card.tags?.length}
-                <ul aria-label={$t('roam.tags.label')} class="flex min-w-0 flex-wrap gap-1.5" data-testid="roam-card-tags">
-                  {#each card.tags as tag (tag)}
-                    <li class="max-w-full break-all rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{tag}</li>
-                  {/each}
-                </ul>
-              {/if}
+      <div bind:this={cardSurface} class:hidden={!card || decksLoading} class="relative mx-auto w-full max-w-5xl cursor-grab" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
+        {#if swipe && card && !neighborFrame}
+          <div class="reading-card pointer-events-none absolute inset-y-0 my-auto flex h-fit max-h-full w-full flex-col overflow-hidden p-5 sm:p-8 {swipe.armed ? 'ring-2 ring-primary/50' : ''}"
+            style:left={swipe.direction === 1 ? `calc(100% + ${swipeGap}px)` : `calc(-100% - ${swipeGap}px)`}
+            style:rotate="var(--roam-neighbor-tilt, 0deg)"
+            data-testid="roam-neighbor" inert aria-hidden="true">
+            {@render cardHeading(neighbor, false, false)}
+            <div class="flex min-h-0 flex-1 flex-col justify-center-safe overflow-hidden text-sm text-muted-foreground">
+              <p class="break-words line-clamp-6">{neighbor ? htmlToText(neighbor.front.html) || $t('roam.questions.no_text') : $t('common.loading')}</p>
             </div>
-            {#if canEdit && card.edit_href}
-              <Button variant="outline" size="xs" disabled={cardLoading} class={stableLoadingControl} testId="roam-edit" onclick={editCard}>
-                <Pencil class="size-3.5" aria-hidden="true" />
-                {$t('review.edit')}
-              </Button>
+            {#if neighbor?.machine_graded || neighbor?.type_in}{@render answerAction(false)}{/if}
+          </div>
+        {/if}
+        {#each frameSlots as slot (slot.key)}
+          {@const framedCard = slot.card}
+          {@const paired = !!framedCard && framedCard === preparedAnswer?.card}
+          {@const waiting = !framedCard || framedCard !== card || (paired && slot.answer !== back)}
+          {@const showingBack = slot.answer || (!waiting && back)}
+          {@const framedFace = showingBack ? (framedCard === card ? checkedBack?.back ?? framedCard?.back : framedCard?.back) : framedCard?.front}
+          {@const previewing = !!swipe && waiting && !slot.answer && framedCard === neighborFrame}
+          <!-- Keep the keyed iframe in its own paper. Previews use the same header, centered body and answer controls as the active card. Hidden slots keep the live content width without contributing to scroll height. -->
+          <div class={previewing ? `reading-card pointer-events-none absolute inset-y-0 my-auto flex h-fit max-h-full w-full flex-col overflow-hidden p-5 sm:p-8 ${swipe?.armed ? 'ring-2 ring-primary/50' : ''}` : waiting ? 'invisible absolute inset-x-0 top-0 flex h-0 flex-col overflow-clip border border-transparent px-5 sm:px-8' : 'reading-card relative flex w-full flex-col p-5 sm:p-8'}
+            style:left={previewing ? (swipe?.direction === 1 ? `calc(100% + ${swipeGap}px)` : `calc(-100% - ${swipeGap}px)`) : undefined}
+            style:rotate={previewing ? 'var(--roam-neighbor-tilt, 0deg)' : waiting ? undefined : 'var(--roam-active-tilt, 0deg)'}
+            inert={waiting} aria-hidden={waiting ? 'true' : undefined}
+            data-testid={previewing ? 'roam-swipe-frame' : !waiting ? 'roam-active-frame' : framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
+            {#if !waiting || previewing}
+              {@render cardHeading(framedCard ?? undefined, !waiting, showingBack)}
             {/if}
-          </div>
-        {/if}
-        {#if back && checkedBack?.score !== undefined}
-          {@const score = checkedBack.score}
-          <div class="mb-3 flex flex-wrap items-center gap-2" role="status" data-testid="roam-answer-feedback">
-            <Badge variant={score >= 1 ? 'success' : score > 0 ? 'warning' : 'danger'}>
-              {$t(score >= 1 ? 'review.graded.correct' : score > 0 ? 'review.graded.partial' : 'review.graded.incorrect')}
-            </Badge>
-            <span class="text-xs text-muted-foreground">{$t('review.graded.score')} · {Math.round(score * 100)}%</span>
-          </div>
-        {/if}
-        <div class="relative" inert={cardLoading}>
-          {#each frameSlots as slot (slot.key)}
-            {@const framedCard = slot.card}
-            {@const paired = !!framedCard && framedCard === preparedAnswer?.card}
-            {@const waiting = !framedCard || framedCard !== card || (paired && slot.answer !== back)}
-            {@const showingBack = slot.answer || (!waiting && back)}
-            {@const framedFace = showingBack ? (framedCard === card ? checkedBack?.back ?? framedCard?.back : framedCard?.back) : framedCard?.front}
-            <!-- Hidden frames need the live width to measure their faces, but their height must never extend the page's scroll range. -->
-            <div class={waiting ? 'invisible absolute inset-x-0 top-0 h-0 overflow-clip' : ''} inert={waiting}
-              data-testid={framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
+            {#if !waiting && back && checkedBack?.score !== undefined}
+              {@const score = checkedBack.score}
+              <div class="mb-3 flex flex-wrap items-center gap-2" role="status" data-testid="roam-answer-feedback">
+                <Badge variant={score >= 1 ? 'success' : score > 0 ? 'warning' : 'danger'}>
+                  {$t(score >= 1 ? 'review.graded.correct' : score > 0 ? 'review.graded.partial' : 'review.graded.incorrect')}
+                </Badge>
+                <span class="text-xs text-muted-foreground">{$t('review.graded.score')} · {Math.round(score * 100)}%</span>
+              </div>
+            {/if}
+            <div class="flex flex-1 flex-col justify-center-safe [&>iframe]:shrink-0 {waiting ? 'min-h-0 overflow-hidden' : swipeArrival ? '' : 'motion-safe:reading-face-arrival'}" inert={cardLoading || waiting}>
               <CardFrame
                 html={framedFace?.html ?? ''}
                 preloadOnly={!framedFace}
-                css={faceStyle(showingBack ? (framedCard === card && checkedBack ? CHECKED_BACK_CSS : REVIEW_BACK_CSS) : REVIEW_FRONT_CSS, framedFace?.css ?? '')}
+                css={readingFaceStyle(showingBack ? (framedCard === card && checkedBack ? CHECKED_BACK_CSS : REVIEW_BACK_CSS) : REVIEW_FRONT_CSS, framedFace?.css ?? '')}
                 bodyClass={framedFace?.body_class ?? ''}
                 side={showingBack ? 'answer' : 'question'}
                 mediaBase={framedFace?.media_base ?? ''}
@@ -1223,6 +1447,9 @@
                 title={$t(showingBack ? 'deck.preview.side.back' : 'deck.preview.side.front')}
                 focusAnswer={false}
                 roamShortcuts
+                onroamdrag={(message, frame) => {
+                  if (!waiting) handleDrag(message, frame);
+                }}
                 onkey={onFrameKey}
                 onanswer={(value) => {
                   if (!waiting && !showingBack && !cardLoading && !preparedAnswer?.requested) {
@@ -1236,35 +1463,33 @@
                 onshown={() => { if (framedCard) (slot.answer ? answerShown : frameShown)(framedCard); }}
               />
             </div>
-          {/each}
-        </div>
-        {#if card && !back && (card.machine_graded || card.type_in)}
-          <div class="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-4">
-            <Button type="button" variant="primary" disabled={!cardShown || cardLoading || !!preparedAnswer?.requested}
-              loading={checkingAnswer} testId="roam-submit-answer" onclick={submitAnswer}>
-              <Check class="size-4" aria-hidden="true" />
-              {$t('review.graded.submit')}
-            </Button>
-            {#if needAnswer && !cardLoading}
-              <p role="status" class="text-sm text-destructive-foreground" data-testid="roam-need-answer">{$t('review.graded.need_answer')}</p>
+            {#if (!waiting || previewing) && !showingBack && (framedCard?.machine_graded || framedCard?.type_in)}
+              {@render answerAction(!waiting)}
+            {/if}
+            {#if !waiting && checkFailed && !cardLoading}
+              <p class="mt-3 text-sm text-destructive-foreground" role="alert">{$t('roam.answer_failed')}</p>
+            {/if}
+            {#if !waiting && (cardLoading || !cardShown || preparedAnswer?.requested)}
+              <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-reading-card px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
+                <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
+                {$t('common.loading')}
+              </div>
             {/if}
           </div>
-        {/if}
-        {#if checkFailed && !cardLoading}
-          <p class="mt-3 text-sm text-destructive-foreground" role="alert">{$t('roam.answer_failed')}</p>
-        {/if}
-        {#if card && (cardLoading || !cardShown || preparedAnswer?.requested)}
-          <div class="absolute bottom-2 right-2 flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm motion-safe:skeleton-reveal" role="status" data-testid="roam-card-loading">
-            <LoaderCircle class="size-4 motion-safe:animate-spin" aria-hidden="true" />
-            {$t('common.loading')}
-          </div>
-        {/if}
+        {/each}
       </div>
     {/if}
   </div>
 
   {#if !cardFailed && (retainedProgress !== null || (total ?? 0) > 0)}
-    <div class="sticky bottom-0 z-10 -mx-4 mt-6 border-t border-border bg-background px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
+    <div class="sticky bottom-0 z-10 -mx-4 mt-6 border-t border-border bg-reading-stage px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
+      {#if swipe}
+        <div class="pointer-events-none absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium shadow-sm {swipe.armed ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-reading-card text-muted-foreground'}"
+          data-testid="roam-swipe-hint" data-armed={swipe.armed} aria-hidden="true">
+          {#if swipe.direction === 1}<ChevronLeft class="size-4" />{:else}<ChevronRight class="size-4" />{/if}
+          {$t(swipe.armed ? 'roam.drag.release' : 'roam.drag.continue')}
+        </div>
+      {/if}
       {#if !focusMode}
         <p class="mb-2 text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{retainedProgress ?? progressLabel}</p>
       {/if}

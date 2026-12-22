@@ -29,17 +29,23 @@ type Deck struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Downloaded bool   `json:"downloaded"`
+	LocalID    string `json:"local_id,omitempty"`
 	Native     bool   `json:"native"`
 }
 type DeckReport struct {
-	ID        string `json:"id"`
-	Status    string `json:"status"`
-	Reason    string `json:"reason,omitempty"`
-	Pulled    int    `json:"pulled"`
-	Pushed    int    `json:"pushed"`
-	Conflicts int    `json:"conflicts"`
-	Pending   int    `json:"pending"`
-	Skipped   int    `json:"skipped"`
+	Mode            string            `json:"mode,omitempty"`
+	LocalID         string            `json:"local_id,omitempty"`
+	LastSuccess     *time.Time        `json:"last_success,omitempty"`
+	FinishedAt      *time.Time        `json:"finished_at,omitempty"`
+	LocalCheckpoint *LocalSyncVersion `json:"local_checkpoint,omitempty"`
+	ID              string            `json:"id"`
+	Status          string            `json:"status"`
+	Reason          string            `json:"reason,omitempty"`
+	Pulled          int               `json:"pulled"`
+	Pushed          int               `json:"pushed"`
+	Conflicts       int               `json:"conflicts"`
+	Pending         int               `json:"pending"`
+	Skipped         int               `json:"skipped"`
 }
 
 var ErrDeckUnavailable = errors.New("deck unavailable")
@@ -59,6 +65,35 @@ type Client struct {
 	DB    *gorm.DB
 	Media string
 }
+
+// LocalSyncVersion tracks committed client edits without comparing sequence numbers
+// generated independently by the remote server.
+type LocalSyncVersion struct {
+	Content  uint64
+	Progress uint64
+}
+
+func (c Client) LocalSyncVersions(ctx context.Context, user string) (map[string]LocalSyncVersion, error) {
+	var rows []struct {
+		LocalID string
+		LocalSyncVersion
+	}
+	err := c.DB.WithContext(ctx).Table("decks").
+		Select("decks.public_id AS local_id, COALESCE(content.seq, 0) AS content, COALESCE(progress.seq, 0) AS progress").
+		Joins("JOIN users ON users.id = decks.owner_user_id AND users.public_id = ?", user).
+		Joins("LEFT JOIN sync_streams AS content ON content.deck_id = decks.id AND content.stream = ? AND content.user_id = 0", store.SyncStreamContent).
+		Joins("LEFT JOIN sync_streams AS progress ON progress.deck_id = decks.id AND progress.stream = ? AND progress.user_id = users.id", store.SyncStreamProgress).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	versions := make(map[string]LocalSyncVersion, len(rows))
+	for _, row := range rows {
+		versions[row.LocalID] = row.LocalSyncVersion
+	}
+	return versions, nil
+}
+
 type RemoteError struct{ Status, RetryAfter int }
 
 func (e *RemoteError) Error() string { return fmt.Sprintf("remote status %d", e.Status) }
@@ -155,6 +190,15 @@ type binding struct {
 
 func (binding) TableName() string { return "client_deck_bindings" }
 func digest(v any) string         { b, _ := json.Marshal(v); return fmt.Sprintf("%x", sha256.Sum256(b)) }
+func localReplica(db *gorm.DB, publicID string, ownerID uint64) (store.Deck, error) {
+	var deck store.Deck
+	err := db.Take(&deck, "public_id = ? AND owner_user_id = ?", publicID, ownerID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return deck, ErrReplicaUnavailable
+	}
+	return deck, err
+}
+
 func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 	base, e := serverBase(q.Address, q.AllowHTTP)
 	if e != nil || q.Key == "" {
@@ -189,7 +233,7 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 		account = "legacy:" + digest(q.Key)
 	}
 	var link binding
-	var targetKey string
+	var targetKey, staleKey string
 	found := false
 	for _, d := range list.Decks {
 		if !idPattern.MatchString(d.ID) {
@@ -209,13 +253,25 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 				return out, e
 			}
 		}
-		d.Downloaded = e == nil
+		var missingKey string
+		if e == nil {
+			_, lookupErr := localReplica(db, row.LocalID, user.ID)
+			if errors.Is(lookupErr, ErrReplicaUnavailable) {
+				missingKey = row.Key
+				row = binding{}
+			} else if lookupErr != nil {
+				return out, lookupErr
+			}
+		}
+		d.LocalID = row.LocalID
+		d.Downloaded = d.LocalID != ""
 		d.Native = d.Downloaded && row.Native && !out.Legacy
 		out.Decks = append(out.Decks, d)
 		if d.ID == q.Deck {
 			found = true
 			link = row
 			targetKey = key
+			staleKey = missingKey
 			if link.Key == "" {
 				link.Key = key
 			}
@@ -320,6 +376,21 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 			}
 		}
 		err = db.Transaction(func(tx *gorm.DB) error {
+			// Replace a deleted replica's metadata only if the new download commits.
+			if staleKey != "" {
+				removed := tx.Where("key = ? AND NOT EXISTS (SELECT 1 FROM decks WHERE decks.public_id = client_deck_bindings.local_id AND decks.owner_user_id = ?)", staleKey, user.ID).Delete(&binding{})
+				if removed.Error != nil {
+					return removed.Error
+				}
+				if removed.RowsAffected != 1 {
+					return errors.New("replica binding changed during download")
+				}
+				for _, row := range []any{&syncCursor{}, &syncTypeMap{}, &syncConflict{}, &reviewAck{}} {
+					if e := tx.Where("binding_key = ?", staleKey).Delete(row).Error; e != nil {
+						return e
+					}
+				}
+			}
 			report, e := store.NewDeckStore(tx).ImportPackage(ctx, user.ID, f, store.PackageImportOptions{Target: store.PackageTargetNewDeck, OnConflict: "fail", IncludeProgress: !link.Native, MediaRoot: c.Media, Limits: limit})
 			if e != nil {
 				return e
@@ -332,6 +403,7 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 			for i := range out.Decks {
 				if out.Decks[i].ID == q.Deck {
 					out.Decks[i].Downloaded = true
+					out.Decks[i].LocalID = report.DeckPublicID
 					out.Decks[i].Native = link.Native
 				}
 			}

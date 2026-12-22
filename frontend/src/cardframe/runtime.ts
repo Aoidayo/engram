@@ -2,6 +2,7 @@ import { cardImageURL } from '../lib/card-image';
 import { formatMessage, getLocale, isSupportedLocale, setLocale } from '../lib/i18n';
 import { enhanceShortcodes, playShortcodeSequence, stopShortcodePlayback } from '../lib/shortcodes';
 import { roamShortcut, roamShortcutForEvent } from '../lib/roam-shortcuts';
+import { trackRoamDrag } from '../lib/roam-drag';
 import { highlightCodeBlocks } from './code';
 import { installImageOcclusion } from './image-occlusion';
 import { readMathJaxURL, typesetCard } from './mathjax';
@@ -143,6 +144,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   let dark = false;
   let autoplay = false;
   let roamShortcuts = false;
+  let shownSeq = 0;
   let previewImages = false;
   let lastHeight = -1;
   let observer: ResizeObserver | null = null;
@@ -158,6 +160,10 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   function post(message: Record<string, unknown>): void {
     parent?.postMessage(message, '*');
   }
+
+  const roamDrag = trackRoamDrag(doc.documentElement, () => roamShortcuts, message => {
+    post({ type: 'roam-drag', seq: shownSeq, ...message });
+  });
 
   function contentRoot(): HTMLElement | null {
     const existing = doc.getElementById('qa');
@@ -280,8 +286,11 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   }
 
   async function show(message: ShowMessage): Promise<void> {
+    roamDrag.cancel();
+    shownSeq = message.seq;
     autoplay = message.autoplay;
     roamShortcuts = message.roamShortcuts;
+    doc.documentElement.classList.toggle('roam-draggable', roamShortcuts);
     previewImages = message.previewImages === true;
 
     side = message.side;
@@ -586,6 +595,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
       post({ type: 'ready' });
     },
     destroy() {
+      roamDrag.destroy();
       disposeImageOcclusion();
       win.removeEventListener('keydown', onKeyDown);
       doc.removeEventListener('click', onClick);

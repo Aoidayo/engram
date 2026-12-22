@@ -81,9 +81,14 @@ Enabling it stores the connection and device key unencrypted in a per-user
 keychain. The directory is restricted to the current OS user and the file is mode 0600.
 Any process or backup with access to that OS user's files can read the device key.
 Disconnecting removes the local profile and keeps downloaded decks. Revoke remote keys separately.
-While the app runs, local changes, startup, focus, reconnect and a five-minute timer
-trigger checks. Closing the app allows only a best-effort final attempt. See the
-[sync plan](../../docs/client/sync/plan.md) for acceptance criteria.
+The first automatic check is due after 30 seconds. Idle checks and temporary failures
+increase the delay to 60, 120, 240 and 300 seconds. A local write or a successful
+transfer restores the 30-second interval. Returning to the deck list, focusing the
+window or reconnecting does not start a transfer. The deck list shows each replica's
+automatic and manual outcomes, attempt times, last success times and the
+comparison from the last sync. Local edit counters flag changes since that check. Closing the app allows a
+best-effort final attempt for pending changes. See the
+[sync plan](../../docs/codex/sync/plan.md) for acceptance criteria.
 
 Isolated acceptance uses temporary SQLite directories and local profiles:
 

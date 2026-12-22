@@ -10,7 +10,7 @@
   import { enhanceShortcodes, stopShortcodePlayback } from '../shortcodes';
   import { reviewShortcut, reviewSwipe, type ReviewShortcut } from '../review-shortcuts';
   import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
-  import { REVIEW_FRONT_CSS, REVIEW_BACK_CSS, REVIEW_ANSWER_CSS, faceStyle } from '../card-frame';
+  import { REVIEW_FRONT_CSS, REVIEW_BACK_CSS, REVIEW_ANSWER_CSS, readingFaceStyle } from '../card-frame';
   import { answerScrollTop, setAnswerScroll, storedAnswerScroll } from '../review-scroll';
 
   import Skeleton from '../components/ui/Skeleton.svelte';
@@ -168,8 +168,8 @@
   // in the block that also holds the face it acts on. The negative margins stretch its background to the card's padding
   // edges, and the gradient above it fades out the face scrolling underneath.
   const ACTION_BAR =
-    'sticky bottom-0 z-10 -mx-6 px-6 sm:-mx-10 sm:px-10 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-background ' +
-    "before:pointer-events-none before:absolute before:inset-x-0 before:-top-4 before:h-4 before:bg-linear-to-t before:from-background before:to-transparent before:content-['']";
+    'sticky bottom-0 z-10 -mx-6 px-6 sm:-mx-10 sm:px-10 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-reading-card ' +
+    "before:pointer-events-none before:absolute before:inset-x-0 before:-top-4 before:h-4 before:bg-linear-to-t before:from-reading-card before:to-transparent before:content-['']";
 
   // The `<base href>` prefix for the reveal and the graded-result answer frames. Those two responses carry the answer HTML but
   // no face object, so they bring their own base; the front and back frames read the base off the face the render sent.
@@ -177,6 +177,7 @@
   let feedbackMediaBase = $state('');
 
   const current = $derived(cards[0] || null);
+  const answering = $derived(!revealed && !feedback && !gradedRevealed);
 
   // "One more round": when the queue is empty and the review scope happens to be a single deck, read today's new card quota; if there are still new cards beyond today's quota
   // the completion page offers an append entry. The daily new card cap is a study goal rather than a hard limit, and appending only applies to today and only to yourself.
@@ -983,7 +984,7 @@
     </a>
   </div>
   <div
-    class="card-elevated min-h-72 p-6 sm:p-10 rounded-2xl flex flex-col justify-center touch-manipulation select-none"
+    class="reading-card mx-auto flex w-full max-w-5xl flex-col justify-center p-6 sm:p-10 touch-manipulation select-none"
     role="group"
     aria-label={$t('review.title')}
     ontouchstart={onTouchStart}
@@ -1063,7 +1064,7 @@
       <!-- One rhythm for every answer flow: the toggle row, the question, the answer and the action bar sit 16px apart, and a
            divider with a 16px lead separates the answer from the question above it. A one-line card then reads question,
            16px, divider, 16px, answer, so the answer stays next to the question it belongs to. -->
-      <article data-testid="review-card" data-card-id={current.card_id} class="space-y-4">
+      <article data-testid="review-card" data-card-id={current.card_id} class="space-y-4 {answering ? 'flex flex-1 flex-col' : ''}">
         <div class="flex items-center justify-between gap-3 pb-3 border-b border-border">
           <label class="flex items-center gap-2 -my-1 py-1 cursor-pointer">
             <Checkbox
@@ -1100,13 +1101,13 @@
         {/if}
 
         {#if !machineGraded}
-          <div class={questionHidden ? 'hidden' : frontReserve ? 'relative min-h-24' : 'relative'} data-testid="review-front">
+          <div class="{questionHidden ? 'hidden' : frontReserve ? 'relative min-h-24' : 'relative'} {answering && !questionHidden ? 'flex flex-1 flex-col justify-center' : ''}" data-testid="review-front">
             {#if frontInFrame}
               {@render facePlaceholder()}
               <div class="transition-opacity duration-200 {frontPending ? 'opacity-0' : 'opacity-100'}">
                 <CardFrame
                   html={frontFace?.html ?? ''}
-                  css={faceStyle(REVIEW_FRONT_CSS, frontFace?.css)}
+                  css={readingFaceStyle(REVIEW_FRONT_CSS, frontFace?.css)}
                   bodyClass={frontFace?.body_class ?? 'card'}
                   side="question"
                   mediaBase={frontFace?.media_base ?? ''}
@@ -1139,7 +1140,7 @@
               {#if backInFrame}
                 <CardFrame
                   html={revealed ? (backFace?.html ?? '') : ''}
-                  css={faceStyle(REVIEW_BACK_CSS, backFace?.css)}
+                  css={readingFaceStyle(REVIEW_BACK_CSS, backFace?.css)}
                   bodyClass={backFace?.body_class ?? 'card'}
                   ordinal={cardOrdinal}
                   side="answer"
@@ -1172,7 +1173,7 @@
                   {#if backFace && backFace.html}
                     <CardFrame
                       html={backFace.html}
-                      css={faceStyle(REVIEW_BACK_CSS, backFace.css)}
+                      css={readingFaceStyle(REVIEW_BACK_CSS, backFace.css)}
                       bodyClass={backFace.body_class}
                       ordinal={cardOrdinal}
                       side="answer"
@@ -1230,14 +1231,14 @@
         {:else}
           <!-- The answer card's prompt stays on top in all three states — answering, answer revealed, grading result — with the answer below
                behind a divider, so the learner does not have to recall the original question while reading the answer. -->
-          <div class="space-y-4">
-            <div class={frontReserve ? 'relative min-h-24' : 'relative'} data-testid="review-graded-prompt">
+          <div class="space-y-4 {answering ? 'flex flex-1 flex-col' : ''}">
+            <div class="{frontReserve ? 'relative min-h-24' : 'relative'} {answering ? 'flex flex-1 flex-col justify-center' : ''}" data-testid="review-graded-prompt">
               {#if frontInFrame}
                 {@render facePlaceholder()}
                 <div class="transition-opacity duration-200 {frontPending ? 'opacity-0' : 'opacity-100'}">
                   <CardFrame
                     html={frontFace?.html ?? ''}
-                    css={faceStyle(REVIEW_FRONT_CSS, frontFace?.css)}
+                    css={readingFaceStyle(REVIEW_FRONT_CSS, frontFace?.css)}
                     bodyClass={frontFace?.body_class ?? 'card'}
                     ordinal={cardOrdinal}
                     side="question"
@@ -1309,7 +1310,7 @@
                            back face supplies the CSS and body class the frame needs. -->
                       <CardFrame
                         html={feedback.back?.html ?? feedback.answer_html}
-                        css={faceStyle(REVIEW_ANSWER_CSS, feedback.back?.css ?? backFace?.css)}
+                        css={readingFaceStyle(REVIEW_ANSWER_CSS, feedback.back?.css ?? backFace?.css)}
                         bodyClass={feedback.back?.body_class ?? backFace?.body_class ?? 'card'}
                         ordinal={cardOrdinal}
                         side="answer"
@@ -1343,7 +1344,7 @@
                          back face supplies the CSS and body class the frame needs. -->
                     <CardFrame
                       html={revealedAnswerHTML}
-                      css={faceStyle(REVIEW_ANSWER_CSS, backFace?.css)}
+                      css={readingFaceStyle(REVIEW_ANSWER_CSS, backFace?.css)}
                       bodyClass={backFace?.body_class ?? 'card'}
                       ordinal={cardOrdinal}
                       side="answer"

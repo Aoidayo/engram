@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { Popover } from 'bits-ui';
   import { localeStore, t } from '../i18n';
   import { formatMegabytes } from '../format';
   import { apiClient, ApiClientError } from '../api';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
   import ClientSync from '../components/ClientSync.svelte';
+  import { autoState, deckReports, localSyncChanges, manualSyncTargets, replicaDecks, runManualSync } from '../client-sync';
   import Dialog from '../components/ui/Dialog.svelte';
   import Button from '../components/ui/Button.svelte';
   import { toast } from '../components/ui/toast';
@@ -18,7 +20,7 @@
   import PackageExportOptions from '../components/PackageExportOptions.svelte';
   import DeckProgressBar from '../components/DeckProgressBar.svelte';
   import { listClasses, selectionBarButton } from '../components/ui/variants';
-  import { Check, CirclePause, CirclePlay, Download, Layers, LogOut, Plus, RefreshCw, Trash2, Upload, X } from '@lucide/svelte';
+  import { Check, ChevronDown, CirclePause, CirclePlay, Download, Layers, LogOut, Plus, RefreshCw, Trash2, Upload, X } from '@lucide/svelte';
   import { deckActionKind, presetSelectOptions } from '../labels';
   import EmptyState from '../components/ui/EmptyState.svelte';
 
@@ -26,6 +28,37 @@
   let loading = $state(true);
   let error = $state<ApiClientError | Error | null>(null);
   let decks = $state<Deck[]>([]);
+  let localDecksLoaded = $state(false);
+  const localDeckIDs = $derived(localDecksLoaded ? new Set(decks.map((deck) => deck.id)) : undefined);
+  const replicaByLocalID = $derived(new Map($replicaDecks.map(deck => [deck.local_id, deck])));
+  const showSyncActions = $derived(decks.some(deck => replicaByLocalID.has(deck.id)));
+  const syncReportByMode = $derived(new Map($deckReports.map(report => [`${report.id}:${report.mode ?? 'auto'}`, report])));
+  const latestSyncByReplica = $derived.by(() => {
+    const localIDs = new Map($replicaDecks.map(deck => [deck.id, deck.local_id]));
+    return new Map($deckReports.filter(report => !report.local_id || localIDs.get(report.id) === report.local_id)
+      .map(report => [report.id, report]));
+  });
+  const syncModes = ['auto', 'manual'] as const;
+  const syncTime = $derived(new Intl.DateTimeFormat($localeStore, { dateStyle: 'medium', timeStyle: 'medium' }));
+  const syncClock = $derived(new Intl.DateTimeFormat($localeStore, { timeStyle: 'short' }));
+  const syncDate = $derived(new Intl.DateTimeFormat($localeStore, { month: 'short', day: 'numeric' }));
+  function formatLatestSync(value: string) {
+    const date = new Date(value);
+    return date.toDateString() === new Date().toDateString() ? syncClock.format(date) : syncDate.format(date);
+  }
+  async function syncDeckOnce(remoteID: string) {
+    try {
+      const result = await runManualSync([remoteID]);
+      const report = result.reports?.find(row => row.id === remoteID);
+      if (result.status === 'synced' && report?.status === 'complete') {
+        toast.success($t('client.synced', { p: result.Pulled, s: result.Pushed, c: result.Conflicts }));
+      } else {
+        toast.error($t(result.status === 'synced' && report ? `client.reason_${report.reason ?? report.status}` : `client.${result.status}`));
+      }
+    } catch {
+      toast.error($t('client.failed'));
+    }
+  }
   let queueCounts = $state<Record<string, DeckQueueCount>>({});
 
   let downloadSizes = $state<Record<string, number>>({});
@@ -102,14 +135,17 @@
     error = null;
     try {
       const res = await apiClient.getDecks();
+      if (request.signal.aborted) return;
       decks = res.decks;
+      localDecksLoaded = true;
       const counts = await apiClient.getDeckQueueCounts();
+      if (request.signal.aborted) return;
       queueCounts = Object.fromEntries(counts.decks.map((count) => [count.deck_id, count]));
       if (!request.signal.aborted) void fetchDownloadSizes(res.decks, request);
     } catch (err) {
-      error = err instanceof Error ? err : new Error(String(err));
+      if (!request.signal.aborted) error = err instanceof Error ? err : new Error(String(err));
     } finally {
-      loading = false;
+      if (!request.signal.aborted) loading = false;
     }
   }
 
@@ -326,6 +362,7 @@
       const skipped = new Set(res.skipped.map((row) => row.deck_id));
       const removed = new Set(batchDeleteIDs.filter((id) => !skipped.has(id)));
       decks = decks.filter((deck) => !removed.has(deck.id));
+      if (loading) void fetchDecks();
       queueCounts = Object.fromEntries(Object.entries(queueCounts).filter(([deckID]) => !removed.has(deckID)));
       selectedDeckIds = [];
       showBatchDelete = false;
@@ -382,6 +419,7 @@
         await apiClient.leaveDeck(deck.id);
       }
       decks = decks.filter((d) => d.id !== deck.id);
+      if (loading) void fetchDecks();
       selectedDeckIds = selectedDeckIds.filter((id) => id !== deck.id);
       deckAction = null;
     } catch {
@@ -421,7 +459,7 @@
         </Button>
       {/if}
       {#if typeof window !== 'undefined' && '__ENGRAM_DESKTOP__' in window}
-        <ClientSync refresh={fetchDecks} />
+        <ClientSync refresh={fetchDecks} {localDeckIDs} />
       {/if}
       <!-- Deck package import entry; "import" in the sidebar is the same page, this is the nearby entry point. -->
       <Button variant="outline" size="lg" href="/import" testId="decks-import-open">
@@ -525,9 +563,11 @@
         <span class="hidden w-40 lg:block" title={$t('decks.progress_hint')}>{$t('list.col.progress')}</span>
         <span class="hidden w-24 lg:block" title={$t('home.deck_limits')}>{$t('list.col.limits')}</span>
         <span class="w-24 text-right" title={$t('decks.download_size.hint')}>{$t('decks.download_size.label')}</span>
-        <span class="w-24" aria-hidden="true"></span>
+        <span class={showSyncActions ? "w-32" : "w-24"} aria-hidden="true"></span>
       </div>
       {#each decks as deck (deck.id)}
+        {@const replica = replicaByLocalID.get(deck.id)}
+        {@const syncing = !!replica && $manualSyncTargets.includes(replica.id)}
         <!-- A paused deck keeps its row; its numbers fade because the default queue no longer draws on them. -->
         <div data-testid={`deck-card-${deck.id}`} class={listClasses.row}>
           <Checkbox
@@ -546,6 +586,72 @@
                 <Badge variant="warning" testId={`deck-paused-badge-${deck.id}`}>{$t('decks.paused_badge')}</Badge>
               {/if}
             </div>
+            {#if replica}
+              {@const latest = latestSyncByReplica.get(replica.id)}
+              {@const autoEnabled = $autoState.selected.includes(replica.id)}
+              {@const running = syncing || (autoEnabled && $autoState.status === 'busy')}
+              {@const pending = $localSyncChanges[replica.id] === true || latest?.status === 'pending'}
+              {@const matched = latest?.status === 'complete' && $localSyncChanges[replica.id] === false}
+              {@const problem = !running && (latest?.status === 'failed' || latest?.status === 'conflicts')}
+              {@const summary = running ? 'client.syncing' : problem ? `client.deck_${latest?.status}` : pending ? 'client.sync_pending_short' : matched ? 'client.deck_complete' : latest ? 'client.sync_unverified_short' : 'client.not_synced'}
+              {@const latestTime = latest?.finished_at ?? latest?.last_success}
+              <Popover.Root>
+                <Popover.Trigger type="button"
+                  data-testid={`deck-sync-status-${deck.id}`}
+                  aria-label={$t('client.sync_details_for', { name: deck.name, status: $t(summary, { c: latest?.conflicts ?? 0 }) })}
+                  class="{listClasses.rowAction} group/sync btn-press -ml-1.5 inline-flex h-6 min-w-0 max-w-full w-fit cursor-pointer select-none items-center gap-1 rounded-md px-1.5 text-left text-xs hover:bg-selected active:bg-selected data-[state=open]:bg-selected focus-visible:outline-2 focus-visible:outline-ring {problem ? 'text-destructive' : 'text-muted-foreground hover:text-foreground data-[state=open]:text-foreground'}">
+                  <span role="status" class="flex min-w-0 items-center gap-1">
+                    <span class="truncate">{$t(summary, { c: latest?.conflicts ?? 0 })}</span>
+                    {#if latestTime && !running}<span aria-hidden="true" class="opacity-60">·</span><time class="shrink-0 tabular-nums" datetime={latestTime}>{formatLatestSync(latestTime)}</time>{/if}
+                  </span>
+                  <ChevronDown class="size-3 shrink-0 opacity-65 transition-[transform,opacity] duration-100 ease-out group-hover/sync:opacity-100 group-data-[state=open]/sync:rotate-180 group-data-[state=open]/sync:opacity-100" aria-hidden="true" />
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Content side="bottom" align="start" sideOffset={5} collisionPadding={12}
+                    aria-label={$t('client.sync_details')}
+                    data-testid={`deck-sync-details-${deck.id}`}
+                    class="z-50 w-max max-w-[min(21rem,calc(100vw-1.5rem))] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-muted-foreground shadow-lg shadow-black/10 outline-hidden duration-100 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[side=bottom]:slide-in-from-top-1 data-[side=top]:slide-in-from-bottom-1">
+                    <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2">
+                      <dt class="font-medium text-foreground">{$t('client.comparison')}</dt>
+                      <dd>
+                        {#if running}
+                          {$t('client.syncing')}
+                        {:else if latest?.status === 'conflicts'}
+                          <span class="text-destructive">{$t('client.deck_conflicts', { c: latest.conflicts })}</span>
+                        {:else if pending}
+                          {$t('client.comparison_local_changes')}
+                        {:else if matched}
+                          {$t('client.comparison_matched')}
+                        {:else}
+                          {$t('client.comparison_unknown')}
+                        {/if}
+                      </dd>
+                      {#each syncModes as mode (mode)}
+                        {@const saved = syncReportByMode.get(`${replica.id}:${mode}`)}
+                        {@const report = !saved?.local_id || saved.local_id === deck.id ? saved : undefined}
+                        <dt class="font-medium text-foreground">{$t(`client.${mode}`)}</dt>
+                        <dd>
+                          {#if report}
+                            {@const finished = report.finished_at ?? report.last_success}
+                            <span class={report.status === 'failed' || report.status === 'conflicts' ? 'text-destructive' : ''}>
+                              {$t(`client.deck_${report.status}`, { c: report.conflicts, p: report.pending, s: report.skipped })}{#if report.reason} · {$t(`client.reason_${report.reason}`)}{/if}
+                            </span>
+                            {#if finished}
+                              <time class="block" datetime={finished}>{syncTime.format(new Date(finished))}</time>
+                            {/if}
+                            {#if report.last_success && report.last_success !== finished}
+                              <time class="block" datetime={report.last_success}>{$t('client.last_success', { time: syncTime.format(new Date(report.last_success)) })}</time>
+                            {/if}
+                          {:else}
+                            {$t(mode === 'auto' && !autoEnabled ? 'client.auto_off' : 'client.not_synced')}
+                          {/if}
+                        </dd>
+                      {/each}
+                    </dl>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
+            {/if}
             {#if deck.description_text}
               <span class="truncate text-[13px] text-muted-foreground">{deck.description_text}</span>
             {/if}
@@ -571,7 +677,15 @@
               value: formatMegabytes(downloadSizes[deck.id]!, $localeStore),
             })}
           </span>
-          <div class="{listClasses.rowAction} flex w-24 justify-end">
+          <div class="{listClasses.rowAction} flex shrink-0 justify-end {showSyncActions ? 'w-32' : 'w-24'}">
+            {#if replica}
+              <Button variant="ghost" size="icon" testId={`deck-manual-sync-${deck.id}`}
+                label={$t('client.manual_deck', { name: deck.name })} title={$t('client.manual')}
+                disabled={$autoState.status === 'busy' || $manualSyncTargets.length > 0} loading={syncing}
+                onclick={() => syncDeckOnce(replica.id)}>
+                <RefreshCw class="size-4" aria-hidden="true" />
+              </Button>
+            {/if}
             <!-- The play icon means "review" across the app (sidebar, selection bar); naming a deck reviews it even while paused. -->
             <a
               href="/review?deck={encodeURIComponent(deck.id)}"

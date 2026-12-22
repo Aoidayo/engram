@@ -98,6 +98,8 @@ test('the roaming arrow starts a tag-filtered session that survives changing ord
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   await expect(question).toHaveText('Included');
   await expect(page.getByTestId('roam-next')).toBeDisabled();
+  await expect(page.getByTestId('roam-focus-header')).toBeVisible();
+  await page.getByTestId('roam-focus-exit').click();
   await page.getByTestId('roam-order').click();
   await page.getByRole('option', { name: /Random|随机/ }).click();
   await expect(page).toHaveURL((url) => scoped(url) && url.searchParams.get('order') === 'random');
@@ -168,7 +170,7 @@ test('nested tags work in the card list, study, roam and note autocomplete', asy
   await expect(page).toHaveURL((url) => url.pathname === '/review' && url.searchParams.get('tag') === parent);
   await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Nested card');
 
-  await page.goto(`/roam?deck=${id}`);
+  await page.goto(`/roam?deck=${id}&focus=0`);
   await page.getByTestId('roam-tags').click();
   const roam = page.getByTestId('roam-tags-dialog');
   await roam.getByRole('button', { name: /^(Expand|展开) InnoDB$/ }).click();
@@ -193,12 +195,12 @@ test('nested tags work in the card list, study, roam and note autocomplete', asy
   await page.getByRole('option', { name: 'InnoDB › Pages › Chain' }).click();
   await expect(editor).toHaveValue(`${sibling}, legacy`);
   const richFields = page.frameLocator('iframe[src^="/edit-frame/"]');
-  await richFields.nth(0).locator('#editor').fill('New hierarchy card');
-  await richFields.nth(1).locator('#editor').fill('New answer');
+  await richFields.nth(0).locator('#editor .ProseMirror').fill('New hierarchy card');
+  await richFields.nth(1).locator('#editor .ProseMirror').fill('New answer');
   await page.getByTestId('note-submit').click();
   await expect(page).toHaveURL((url) => url.pathname === path);
   const saved = (await api(page, 'GET', `${endpoint}/notes`)).json as { notes: Array<{ fields: { front: string }; tags: string[] }> };
-  expect(saved.notes.find((note) => note.fields.front === 'New hierarchy card')?.tags).toEqual([sibling, 'legacy']);
+  expect(saved.notes.find((note) => note.fields.front.includes('New hierarchy card'))?.tags).toEqual([sibling, 'legacy']);
   expect(saved.notes.find((note) => note.fields.front === 'Nested card')?.tags).toEqual([leaf, sibling, 'legacy']);
 });
 
@@ -268,7 +270,7 @@ test('dragging reorders sibling tags only and shares the saved order across pick
   await openBranches(study);
   await expectOrder(study, [third, second, first]);
 
-  await page.goto(`/roam?deck=${main.id}`);
+  await page.goto(`/roam?deck=${main.id}&focus=0`);
   await page.getByTestId('roam-tags').click();
   const roam = page.getByTestId('roam-tags-dialog');
   await openBranches(roam);

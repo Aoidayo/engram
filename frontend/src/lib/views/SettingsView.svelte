@@ -19,6 +19,7 @@
     type ShareAllowRow,
   } from '../api';
   import { timezoneOptions } from '../timezones';
+  import { ROAM_SWIPE_PERCENTAGES, ROAM_TILT_DEGREES, storedRoamSwipePercent, setRoamSwipePercent, storedRoamTilt, setRoamTilt } from '../roam-preferences';
   import { setSessionTimeZone } from '../auth';
   import Select from '../components/ui/Select.svelte';
   import Combobox from '../components/ui/Combobox.svelte';
@@ -60,6 +61,10 @@
   let dayCutoff = $state(String(DEFAULT_DAY_CUTOFF_HOUR));
   // Early learning window (in minutes): NULL in the database shows the default value, and it becomes an explicit value after saving; 0 means disabled.
   let learnAhead = $state(String(DEFAULT_LEARN_AHEAD_MINUTES));
+  let roamSwipePercent = $state(String(storedRoamSwipePercent()));
+  const roamSwipeChoices = ROAM_SWIPE_PERCENTAGES.map(value => ({ value: String(value), label: `${value}%` }));
+  let roamTilt = $state(String(storedRoamTilt()));
+  const roamTiltChoices = ROAM_TILT_DEGREES.map(value => ({ value: String(value), label: `${value}°` }));
 
   // The candidates must be computed from the current value: the database may hold a historical timezone name this browser does not recognize, and the field would render empty if it were not merged into the list.
   const timezoneChoices = $derived(timezoneOptions(timezone));
@@ -320,6 +325,24 @@
       </form>
     </SettingsSection>
 
+
+    <SettingsSection title={$t('settings.roam.heading')} description={$t('settings.roam.swipe_hint')} testId="settings-roam">
+      <div class="grid max-w-2xl gap-5 sm:grid-cols-2">
+        <div>
+          <label for="settings-roam-swipe" class="block text-sm font-medium text-foreground">{$t('settings.roam.swipe_distance')}</label>
+          <Select id="settings-roam-swipe" testId="settings-roam-swipe" bind:value={roamSwipePercent} options={roamSwipeChoices}
+            allowDeselect={false} ariaLabel={$t('settings.roam.swipe_distance')} class="mt-1.5"
+            onValueChange={(value) => setRoamSwipePercent(Number(value))} />
+        </div>
+        <div>
+          <label for="settings-roam-tilt" class="block text-sm font-medium text-foreground">{$t('settings.roam.tilt')}</label>
+          <Select id="settings-roam-tilt" testId="settings-roam-tilt" bind:value={roamTilt} options={roamTiltChoices}
+            allowDeselect={false} ariaLabel={$t('settings.roam.tilt')} class="mt-1.5"
+            onValueChange={(value) => setRoamTilt(Number(value))} />
+          <p class="mt-1.5 text-xs text-muted-foreground">{$t('settings.roam.tilt_hint')}</p>
+        </div>
+      </div>
+    </SettingsSection>
 
     <!-- Deck share receiving policy: it blocks before an invitation is sent, so it belongs to "my preferences" rather than deck settings. -->
     <SettingsSection title={$t('settings.share_policy.heading')} description={$t('settings.share_policy.intro')} testId="settings-share-policy">

@@ -500,8 +500,8 @@ func syncChangePayloadText(change syncChange) string {
 }
 
 func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, userID uint64, remoteDeckID string, link *binding, out *Result) error {
-	var deck store.Deck
-	if err := db.Take(&deck, "public_id = ? AND owner_user_id = ?", link.LocalID, userID).Error; err != nil {
+	deck, err := localReplica(db, link.LocalID, userID)
+	if err != nil {
 		return err
 	}
 	_, byLocal, err := loadSyncTypeMaps(db, link.Key)
@@ -526,6 +526,11 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 	}
 	localNotes, err := c.loadLocalNotes(ctx, db, deck.ID)
 	if err != nil {
+		return err
+	}
+	// A deck deleted while its notes are being loaded must not look like a deck
+	// whose individual notes were all deleted by the user.
+	if _, err := localReplica(db, link.LocalID, userID); err != nil {
 		return err
 	}
 	liveLocal := make(map[string]store.Note, len(localNotes))
@@ -1195,7 +1200,7 @@ func (c Client) runIncremental(ctx context.Context, r remote, userID uint64, rem
 	if err := c.pushIncremental(ctx, r, db, userID, remoteDeckID, link, out); err != nil {
 		return err
 	}
-	if err := c.pushDeletedNoteTypes(ctx, r, db, remoteDeckID, link, out); err != nil {
+	if err := c.pushDeletedNoteTypes(ctx, r, db, userID, remoteDeckID, link, out); err != nil {
 		return err
 	}
 	if err := c.pullIncremental(ctx, r, db, remoteDeckID, link, out); err != nil {

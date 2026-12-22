@@ -407,7 +407,7 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   - parent to frame: `show {html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal}`,
     `theme {dark}` and `replay`;
   - frame to parent: `ready`, `height {px}`, `key {key, code, ctrl, alt, shift, meta}`,
-    `answer {value}` and `link {href}`.
+    `answer {value}`, `link {href}` and `roam-drag {seq, phase, delta}` for roaming faces.
 
   The frame sends no `key` for a key typed into an input, a textarea or a contenteditable element.
   Two exceptions forward Enter: Enter in the type-in input `#typeans` (after an `answer` carrying
@@ -480,8 +480,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   a separate sandbox for an immediate return. Background pre-rendering and retention exclude
   faces with scripts or media controls. For a card with two safe faces, the reader prepares
   the answer in a separate sandbox after the question is shown. Flipping reuses those frames.
-  A manual download keeps every card in the current tag and order scope in memory for the
-  current visit. It fetches pages of up to 100 without creating card frames. The reader-only
+  A manual download in the web interface keeps every card in the current tag and order scope in
+  memory for the current visit. Native clients omit this control because their decks live in the
+  local database. The web download fetches pages of up to 100 without creating card frames. The reader-only
   preview media endpoint returns local names, content hashes and one frame media base. A
   background queue skips already-prefetched hashes while that base is reusable. It reloads
   changed aliases and retries failed files. An update reads the current card count from its
@@ -498,9 +499,24 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   keys change cards. Owners and editors can open the editor with E or the
   toolbar button. Flipping a roaming card does not jump to the answer.
   The card frame's optional `roamShortcuts` flag forwards keys without scrolling the frame or
-  overriding focused controls. Full-screen roaming hides the shell navigation without remounting
-  the card, and its top bar displays the deck and cursor. The address retains the mode across
-  editor visits and reloads. An image preview request comes from the visible sandbox and
+  overriding focused controls. An unmodified horizontal mouse drag on the paper surface or its
+  visible face follows the pointer alongside a preview of the adjacent card. Both neighboring
+  positions are prefetched in session order. Safe card faces reuse their staged sandboxes in the
+  preview, while other faces show a plain-text excerpt until navigation prepares their sandbox.
+  The adjacent paper shares the active paper's header, centered body and answer controls, and the
+  keyed sandbox remains mounted when the preview becomes active. Personal settings stores the swipe
+  distance on the current device as a percentage of the card width (10–70%, default 40%) and the
+  maximum paper tilt (0–8 degrees, default 0). Each paper rotates around its own center during a
+  swipe. The tilt is disabled for a card taller than the viewport or when reduced motion is preferred.
+  A release indicator changes color at the configured distance. A committed swipe travels directly
+  to the ready neighboring face.
+  Short drags return to rest. Interactive elements, code, tables
+  and modifier-assisted text selection keep their native pointer behavior. The parent accepts drag
+  messages only from the current rendered face. Full-screen roaming hides the shell navigation without remounting
+  the card, and its top bar displays the deck and cursor. Selecting the initial deck or opening
+  a deck-scoped roaming link enters full screen by default. The deck picker is available when
+  no deck is selected. Exiting full screen records `focus=0` in the address so reloads and
+  editor visits preserve that choice. An image preview request comes from the visible sandbox and
   opens an image-only dialog. The parent accepts signed frame-media URLs and external
   HTTPS image URLs. It never inserts card markup into the dialog.
 - `frontend/src/lib/format.ts` is the only place numbers, percentages, byte counts, dates and raw field

@@ -43,8 +43,10 @@ test('the independent roam entry flips and browses one deck without review write
   await expect(page.getByTestId('roam-pick-deck')).toBeVisible();
   await expect(page.getByTestId('roam-order')).toHaveText(/Custom order|自定义顺序/);
   await page.getByTestId('roam-deck').click();
-  await page.getByRole('option', { name: 'Roam deck' }).click();
+  await page.getByRole('option', { name: 'Roam deck', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/roam\\?deck=${deckId}$`));
+  await expect(page.getByTestId('roam-focus-header')).toBeVisible();
+  await expect(sidebar).toHaveCount(0);
 
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
@@ -73,12 +75,16 @@ test('the independent roam entry flips and browses one deck without review write
   expect(await outgoingFrame!.evaluate(() => document.documentElement.dataset.roamFrameProbe)).toBe('retained');
   await expect(page.getByTestId('roam-card-loading')).toBeHidden();
 
+  await page.getByTestId('roam-focus-exit').click();
+  await expect(sidebar).toBeVisible();
+  await expect(page).toHaveURL(url => url.searchParams.get('focus') === '0');
   await page.getByTestId('roam-order').click();
   await page.getByRole('option', { name: /^(Sequential|顺序)$/ }).click();
   await expect(page).toHaveURL((url) => url.searchParams.get('order') === 'created');
   await expect(question).toHaveText('First');
   await page.reload();
   await expect(question).toHaveText('First');
+  await expect(sidebar).toBeVisible();
 
   await page.getByTestId('roam-order').click();
   await page.getByRole('option', { name: /Custom order|自定义顺序/ }).click();
@@ -175,6 +181,8 @@ test('the default Today belongs to roaming and Study Today still runs its own wo
   await expect(today).toBeVisible();
   await page.getByTestId(`roam-today-deck-${id}`).click();
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  await expect(page.getByTestId('roam-focus-header')).toBeVisible();
+  await page.getByTestId('roam-focus-exit').click();
   const order = page.getByTestId('roam-order');
   await expect(order).toHaveText(/Custom order|自定义顺序/);
   await expect(question).toHaveText('Today Second');
@@ -221,7 +229,7 @@ test('roaming shortcuts work in the page and card frame and edit the current not
   expect(ids['Shortcut lower']).toBeDefined();
   expect(ids['Shortcut upper']).toBeDefined();
 
-  const browsePath = `/roam?deck=${id}&order=custom`;
+  const browsePath = `/roam?deck=${id}&order=custom&focus=0`;
   await page.goto(browsePath);
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
@@ -305,6 +313,9 @@ test('the edit button returns to the same card and reuses the full random sequen
   const sidebar = page.getByTestId('app-sidebar');
   const focusHeader = page.getByTestId('roam-focus-header');
   const focusProgress = page.getByTestId('roam-focus-progress');
+  await expect(sidebar).toHaveCount(0);
+  await expect(focusHeader).toBeVisible();
+  await page.getByTestId('roam-focus-exit').click();
   await expect(sidebar).toBeVisible();
   await page.getByTestId('roam-flip').click();
   const answer = page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa');
@@ -434,8 +445,6 @@ test('the roaming controls stay at the same viewport position when the card face
     await expect.poll(box).toEqual(front);
     expect(Math.abs(front.y + front.height - size.height)).toBeLessThan(1);
     if (size.width < 768) {
-      await expect(page.getByTestId('sidebar-drawer-trigger')).toBeVisible();
-      await page.getByTestId('roam-focus-enter').click();
       await expect(page.getByTestId('sidebar-drawer-trigger')).toHaveCount(0);
       await expect(page.getByTestId('roam-focus-progress')).toHaveText('1 / 1');
       await page.getByTestId('roam-focus-exit').click();
@@ -460,7 +469,7 @@ test('switching to a slow deck keeps the current card and controls in place unti
   };
   const first = await createDeck('First stable deck');
   const second = await createDeck('Second slow deck');
-  await page.goto(`/roam?deck=${first}`);
+  await page.goto(`/roam?deck=${first}&focus=0`);
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   await expect(question).toHaveText('First stable deck');
   const frame = await page.locator('iframe[data-card-frame]:visible').elementHandle();
@@ -838,7 +847,7 @@ test('roam shows the current note tags only on the back, including in full scree
   const chips = page.getByTestId('roam-card-tags');
   await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Tagged question');
   await expect(chips).toHaveCount(0);
-  await page.getByTestId('roam-focus-enter').click();
+  await expect(page.getByTestId('roam-focus-header')).toBeVisible();
   await page.getByTestId('roam-flip').click();
   await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa')).toContainText('Answer');
   await expect(chips.getByRole('listitem')).toHaveText(tags);
@@ -849,4 +858,186 @@ test('roam shows the current note tags only on the back, including in full scree
   await page.getByTestId('roam-flip').click();
   await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa')).toContainText('Answer');
   await expect(chips).toHaveCount(0);
+});
+
+test('roam switches cards with directional paper motion and respects reduced motion', async ({ page }) => {
+  await signIn(page);
+  await page.addInitScript(() => {
+    const animate = Element.prototype.animate;
+    const slides: string[] = [];
+    Object.defineProperty(window, 'roamSlides', { value: slides });
+    Element.prototype.animate = function (frames, options) {
+      if (this.getAttribute('data-testid') === 'roam-card' && Array.isArray(frames)) {
+        slides.push(String(frames[0]?.transform));
+      }
+      return animate.call(this, frames, options);
+    };
+  });
+  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Slide motion deck' });
+  expect(created.status).toBe(201);
+  const { id } = created.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: ['First slide', 'Second slide'].map(front => ({ note_type: (type.json as { id: string }).id, fields: { front, back: 'Answer' } })),
+  });
+  expect(notes.json).toMatchObject({ created: 2 });
+  const slides = () => page.evaluate(() => (window as unknown as Window & { roamSlides: string[] }).roamSlides);
+  await page.goto('/settings');
+  const tilt = page.getByTestId('settings-roam-tilt');
+  await expect(tilt).toHaveText('0°');
+  await tilt.click();
+  await page.getByRole('option', { name: '4°', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto(`/roam?deck=${id}&order=created`);
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  await expect(question).toHaveText('First slide');
+  expect(await slides()).toEqual([]);
+  await page.getByTestId('roam-next').click();
+  await expect(question).toHaveText('Second slide');
+  await expect.poll(slides).toEqual([expect.stringMatching(/^translateX\([0-9.]+px\) rotate\(4deg\)/)]);
+  await page.getByTestId('roam-prev').click();
+  await expect(question).toHaveText('First slide');
+  await expect.poll(slides).toEqual([expect.stringMatching(/^translateX\([0-9.]+px\)/), expect.stringMatching(/^translateX\(-[0-9.]+px\) rotate\(-4deg\)/)]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByTestId('roam-next').click();
+  await expect(question).toHaveText('Second slide');
+  expect(await slides()).toHaveLength(2);
+});
+
+test('mouse dragging follows the paper card, snaps back and navigates across the sandbox boundary', async ({ page }) => {
+  await signIn(page);
+  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Mouse drag deck' });
+  expect(created.status).toBe(201);
+  const { id } = created.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: ['Drag first', 'Drag second', 'Drag third'].map(front => ({
+      note_type: (type.json as { id: string }).id,
+      fields: { front: `<p>${front}</p><pre>Selectable code example</pre>`, back: 'Answer' },
+    })),
+  });
+  expect(notes.json).toMatchObject({ created: 3 });
+  await page.goto(`/roam?deck=${id}&order=created`);
+  const card = page.getByTestId('roam-card');
+  const face = page.getByTestId('roam-active-frame').locator('iframe[data-side="question"]').contentFrame();
+  const neighborFace = page.getByTestId('roam-swipe-frame').locator('iframe').contentFrame().locator('#qa > p');
+  const hint = page.getByTestId('roam-swipe-hint');
+  const question = face.locator('#qa > p');
+  await expect(question).toHaveText('Drag first');
+  await expect(page.getByTestId('roam-warm-frame').locator('iframe').contentFrame().locator('#qa > p')).toHaveText('Drag second');
+  const cardWidth = (await card.boundingBox())!.width;
+  const shortDistance = Math.ceil(cardWidth * 0.25);
+  const longDistance = Math.ceil(cardWidth * 0.45);
+  const drag = async (x: number, y: number, distance: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, y, { steps: 6 });
+  };
+  let box = (await question.boundingBox())!;
+  await drag(box.x + box.width / 2, box.y + box.height / 2, -shortDistance);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  expect(await card.evaluate(el => el.style.transform)).toContain('translateX(-');
+  await expect(hint).toHaveAttribute('data-armed', 'false');
+  await expect(neighborFace).toHaveText('Drag second');
+  await page.mouse.up();
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await expect(question).toHaveText('Drag first');
+  await expect(card).toHaveCSS('transform', 'none');
+
+  box = (await card.boundingBox())!;
+  await drag(box.x + box.width / 2, box.y + 10, -longDistance);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await expect(neighborFace).toHaveText('Drag second');
+  const nextPreviewY = (await neighborFace.boundingBox())!.y;
+  expect(Math.abs(nextPreviewY - (await question.boundingBox())!.y)).toBeLessThan(1);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag second');
+  await expect(card).toHaveCSS('transform', 'none');
+  expect(Math.abs((await question.boundingBox())!.y - nextPreviewY)).toBeLessThan(1);
+
+  box = (await question.boundingBox())!;
+  await drag(box.x + box.width / 2, box.y + box.height / 2, longDistance);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await expect(neighborFace).toHaveText('Drag first');
+  const previousPreviewY = (await neighborFace.boundingBox())!.y;
+  expect(Math.abs(previousPreviewY - (await question.boundingBox())!.y)).toBeLessThan(1);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+  await expect(card).toHaveCSS('transform', 'none');
+  expect(Math.abs((await question.boundingBox())!.y - previousPreviewY)).toBeLessThan(1);
+
+  box = (await question.boundingBox())!;
+  await drag(box.x + box.width / 2, box.y + box.height / 2, longDistance);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+  await expect(card).toHaveCSS('transform', 'none');
+
+  const code = (await face.locator('pre').boundingBox())!;
+  await drag(code.x + code.width / 2, code.y + code.height / 2, -longDistance);
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+  await expect(page.getByTestId('roam-focus-progress')).toHaveText('1 / 3');
+
+  box = (await question.boundingBox())!;
+  await page.keyboard.down('Shift');
+  await drag(box.x + box.width / 2, box.y + box.height / 2, -longDistance);
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await expect(question).toHaveText('Drag first');
+  await page.getByTestId('roam-flip').click();
+  await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa')).toContainText('Answer');
+
+  // Enter in the middle without a retained card and reverse the same gesture before release.
+  await page.goto(`/roam?deck=${id}&order=created&at=2`);
+  await expect(question).toHaveText('Drag second');
+  box = (await question.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await drag(x, y, -longDistance);
+  await expect(neighborFace).toHaveText('Drag third');
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await page.mouse.move(x + shortDistance, y, { steps: 10 });
+  await expect(neighborFace).toHaveText('Drag first');
+  await expect(hint).toHaveAttribute('data-armed', 'false');
+  await page.mouse.move(x + longDistance, y, { steps: 6 });
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+  await expect(hint).toBeHidden();
+  await expect(card).toHaveCSS('transform', 'none');
+
+  // Both device preferences survive a reload and change the live gesture.
+  await page.goto('/settings');
+  const distance = page.getByTestId('settings-roam-swipe');
+  const tilt = page.getByTestId('settings-roam-tilt');
+  await expect(distance).toHaveText('40%');
+  await expect(tilt).toHaveText('0°');
+  await distance.click();
+  await page.getByRole('option', { name: '20%', exact: true }).click();
+  await tilt.click();
+  await page.getByRole('option', { name: '4°', exact: true }).click();
+  await page.reload();
+  await expect(distance).toHaveText('20%');
+  await expect(tilt).toHaveText('4°');
+  await page.goto(`/roam?deck=${id}&order=created`);
+  await expect(question).toHaveText('Drag first');
+  box = (await question.boundingBox())!;
+  await drag(box.x + box.width / 2, box.y + box.height / 2, -shortDistance);
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await expect(page.getByTestId('roam-active-frame')).toHaveCSS('rotate', '-4deg');
+  await expect(neighborFace).toHaveText('Drag second');
+  await expect(page.getByTestId('roam-swipe-frame')).not.toHaveCSS('rotate', '0deg');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag second');
+  await expect(page.getByTestId('roam-active-frame')).toHaveCSS('rotate', '0deg');
 });

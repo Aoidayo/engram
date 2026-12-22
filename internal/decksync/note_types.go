@@ -211,7 +211,7 @@ func (c Client) pushNewNoteTypes(ctx context.Context, r remote, db *gorm.DB, use
 	return nil
 }
 
-func (c Client) pushDeletedNoteTypes(ctx context.Context, r remote, db *gorm.DB, remoteDeckID string, link *binding, out *Result) error {
+func (c Client) pushDeletedNoteTypes(ctx context.Context, r remote, db *gorm.DB, userID uint64, remoteDeckID string, link *binding, out *Result) error {
 	if !r.typeSync {
 		return nil
 	}
@@ -236,6 +236,9 @@ func (c Client) pushDeletedNoteTypes(ctx context.Context, r remote, db *gorm.DB,
 		}
 		if count > 0 {
 			continue
+		}
+		if _, err := localReplica(db, link.LocalID, userID); err != nil {
+			return err
 		}
 		op := syncPushOperation{OperationID: deterministicOperationID(link.Key, row.RemoteID, row.RemoteVersion, "type-delete"), Entity: store.SyncEntityNoteType, EntityID: row.RemoteID, Version: row.RemoteVersion, Operation: store.SyncOpDelete, Payload: json.RawMessage(`{"deleted":true}`)}
 		results, err := r.pushChanges("/decks/"+remoteDeckID, []syncPushOperation{op})

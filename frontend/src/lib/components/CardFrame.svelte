@@ -1,6 +1,7 @@
 <script module lang="ts">
   import type { FrameAnswerValue } from '../../cardframe/reviewer';
   import type { AVTag } from '../api/types';
+  import type { RoamDrag } from '../roam-drag';
 
   /**
    * One key press reported by the frame. The frame suppresses keys typed into an input, a textarea or a contenteditable
@@ -58,6 +59,8 @@
     onimage?: (image: CardImage) => void;
     /** Capture unmodified roam shortcuts on the card surface without scrolling the frame. */
     roamShortcuts?: boolean;
+    /** Reports a mouse drag from a roaming face. */
+    onroamdrag?: (message: RoamDrag, frame: HTMLIFrameElement) => void;
     /** Receives the answer value a control posted (`answer {value}`). */
     onanswer?: (value: FrameAnswerValue) => void;
     /** Accessible name of the iframe. */
@@ -97,6 +100,7 @@
     onkey,
     onimage,
     roamShortcuts = false,
+    onroamdrag,
     onanswer,
     title = '',
     focusAnswer = true,
@@ -234,6 +238,14 @@
       case 'key': {
         const message = parseKey(data);
         if (message) onkey?.(message, frame);
+        return;
+      }
+      case 'roam-drag': {
+        const { phase, delta, seq } = data;
+        if (roamShortcuts && seq === showSeq && shown && typeof delta === 'number' && Number.isFinite(delta) && Math.abs(delta) <= 10000 &&
+          (phase === 'start' || phase === 'move' || phase === 'end' || phase === 'cancel')) {
+          onroamdrag?.({ phase, delta }, frame);
+        }
         return;
       }
       case 'answer': {

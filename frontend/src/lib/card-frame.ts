@@ -53,3 +53,8 @@ export function faceStyle(base: string, css: string | null | undefined): string 
   const noteTypeCSS = css?.trim() ?? '';
   return noteTypeCSS === '' ? base : `${base}\n${noteTypeCSS}`;
 }
+
+/** Keep the reading face flush with its paper surface while allowing explicit note type colors to override it. */
+export function readingFaceStyle(base: string, css: string | null | undefined): string {
+  return faceStyle(`${base}\n:root{--background:var(--reading-card);}`, css);
+}

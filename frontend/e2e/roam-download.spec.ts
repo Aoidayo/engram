@@ -152,3 +152,36 @@ test('updating a download keeps the prior snapshot until a new one is ready', as
   await button.click();
   await expect(question).toHaveText('Last');
 });
+
+test('native clients hide the temporary roam download in both toolbar modes', async ({ page }) => {
+  await signIn(page);
+  const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Native roam deck' });
+  expect(deck.status).toBe(201);
+  const { id } = deck.json as { id: string };
+  const path = `/api/v1/decks/${id}`;
+  const type = await api(page, 'POST', path + '/note-types', { stock_id: 'engram:basic' });
+  expect(type.status).toBe(201);
+  expect((await api(page, 'POST', path + '/notes', {
+    notes: [{ note_type: (type.json as { id: string }).id, fields: { front: 'Native card', back: 'Answer' } }],
+  })).json).toMatchObject({ created: 1 });
+
+  const address = `/roam?deck=${id}&order=created`;
+  const download = page.getByTestId('roam-download');
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  await page.goto(address);
+  await expect(question).toHaveText('Native card');
+  await expect(page.getByTestId('roam-focus-header')).toBeVisible();
+  await expect(download).toBeVisible();
+  await page.getByTestId('roam-focus-exit').click();
+  await expect(download).toBeVisible();
+
+  await page.addInitScript(() => { Object.defineProperty(window, '__ENGRAM_DESKTOP__', { value: true }); });
+  await page.route('**/api/v1/client/sync', route => route.fulfill({ json: { status: 'disabled', decks: [] } }));
+  await page.goto(address);
+  await expect(question).toHaveText('Native card');
+  await expect(page.getByTestId('roam-focus-header')).toBeVisible();
+  await expect(download).toHaveCount(0);
+  await expect(page.getByTestId('roam-questions')).toBeVisible();
+  await page.getByTestId('roam-focus-exit').click();
+  await expect(download).toHaveCount(0);
+});

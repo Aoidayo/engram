@@ -18,6 +18,7 @@ const password = 'test-password-CHANGE_ME';
 let browser, proxy, local, remote, localPage, remotePage;
 let partition = false;
 let syncCalls = 0;
+let autoCalls = 0;
 
 async function start(name) {
   const dir = join(root, name);
@@ -111,7 +112,7 @@ async function edit(page, url, deck, tag) {
 }
 async function goDecks() {
   await localPage.goto(`${local.url}/decks`);
-  await expect(localPage.getByRole('button', { name: 'Sync', exact: true }).first()).toBeVisible();
+  await expect(localPage.getByTestId('deck-list-sync')).toBeVisible();
 }
 function remoteReviews() {
   return Number(execFileSync('sqlite3', ['-readonly', join(remote.dir, 'engram.db'), 'SELECT count(*) FROM reviews;'], { encoding: 'utf8' }).trim());
@@ -157,12 +158,16 @@ try {
     });
   });
   localPage = await context.newPage();
+  await localPage.clock.install();
+  localPage.on('request', request => {
+    if (request.url().endsWith('/api/v1/client/sync') && request.postDataJSON()?.action === 'auto') autoCalls++;
+  });
 
   await setup(remotePage, remote.url);
   const selected = await seed('Selected Deck');
   const unselected = await seed('Unselected Deck');
   await setup(localPage, local.url);
-  const syncButton = localPage.getByRole('button', { name: 'Sync', exact: true }).first();
+  const syncButton = localPage.getByTestId('deck-list-sync');
   const dialog = localPage.getByRole('dialog');
   const profileFiles = async () => (await readdir(local.dir)).filter(name => name.startsWith('sync-profile-'));
 
@@ -191,11 +196,11 @@ try {
   assert.ok((await readFile(savedProfile, 'utf8')).includes(proxyURL));
   assert.equal((await stat(local.dir)).mode & 0o777, 0o700);
   assert.equal((JSON.parse(await readFile(savedProfile, 'utf8')).Selected ?? []).length, 0);
-  const beforeReopen = syncCalls;
+  const beforeReopen = autoCalls;
   await localPage.reload();
   await expect(syncButton).toBeVisible();
   await wait(1000);
-  assert.equal(syncCalls, beforeReopen, 'saved connection ran without auto sync enabled');
+  assert.equal(autoCalls, beforeReopen, 'saved connection ran without auto sync enabled');
   await syncButton.click();
   await expect(dialog.getByText('Connection saved', { exact: false })).toBeVisible();
   await expect(dialog.getByLabel('Server API key')).toHaveCount(0);
@@ -218,12 +223,17 @@ try {
   for (const name of [selected.name, unselected.name]) {
     const row = dialog.getByText(name, { exact: true }).locator('../..');
     await row.getByRole('button', { name: 'Download', exact: true }).click();
-    await expect(dialog.getByRole('checkbox', { name: `Automatically sync ${name}` })).toBeVisible();
+    await expect(dialog.getByRole('checkbox', { name: `Select ${name}` })).toBeVisible();
   }
-  await dialog.getByRole('checkbox', { name: `Automatically sync ${selected.name}` }).check();
+  await dialog.getByRole('checkbox', { name: `Select ${selected.name}` }).check();
   await dialog.getByRole('button', { name: 'Save and enable auto sync' }).click();
   await expect(dialog.getByText('Syncing 1 decks', { exact: false })).toBeVisible();
-  await expect(dialog.getByText('Last success this session', { exact: false })).toBeVisible({ timeout: 15000 });
+  const beforeFocus = autoCalls;
+  await localPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await localPage.clock.fastForward(10_000);
+  assert.equal(autoCalls, beforeFocus, 'focus advanced the automatic sync deadline');
+  await localPage.clock.fastForward(30_000);
+  await expect(dialog.getByText('Last successful auto sync', { exact: false })).toBeVisible();
   await localPage.keyboard.press('Escape');
   savedProfiles = await profileFiles();
   assert.equal(savedProfiles.length, 1);
@@ -235,6 +245,26 @@ try {
   const localSelected = localDecks.find(deck => deck.name === selected.name);
   const localUnselected = localDecks.find(deck => deck.name === unselected.name);
   assert.ok(localSelected && localUnselected);
+  const summary = localPage.getByTestId(`deck-sync-status-${localSelected.id}`);
+  const rowHistory = localPage.getByTestId(`deck-sync-details-${localSelected.id}`);
+  await expect(summary).toContainText('Synced');
+  await expect(rowHistory).toBeHidden();
+  await localPage.getByTestId(`deck-manual-sync-${localSelected.id}`).click();
+  await expect(summary).toContainText('Synced');
+  await summary.hover();
+  await expect(summary).toHaveCSS('cursor', 'pointer');
+  await summary.click();
+  await expect(summary).toHaveAttribute('aria-expanded', 'true');
+  await expect(rowHistory.locator('time')).toHaveCount(2);
+  await expect(rowHistory).toContainText('Matched at last sync');
+  await summary.click();
+  await expect(summary).toHaveAttribute('aria-expanded', 'false');
+  await expect(rowHistory).toBeHidden();
+  await summary.focus();
+  await localPage.keyboard.press('Enter');
+  await expect(rowHistory).toBeVisible();
+  await localPage.keyboard.press('Escape');
+  await expect(rowHistory).toBeHidden();
   console.log('PASS browser authorization, two downloads, selected scope, local profile permissions and auto sync');
 
   await setOffline(true);
@@ -246,11 +276,14 @@ try {
   await localPage.locator('[data-rating="3"]').click();
   assert.equal((await review).status(), 200);
   await goDecks();
+  await expect(summary).toContainText('Pending sync');
   assert.equal(remoteReviews(), 0);
   assert.ok(!(await tags(remotePage, selected)).includes('offline-a'));
   await setOffline(false);
+  await localPage.clock.fastForward(31_000);
   await expect.poll(() => tags(remotePage, selected), { timeout: 20000 }).toContain('offline-a');
   await expect.poll(remoteReviews, { timeout: 20000 }).toBe(1);
+  await expect(summary).toContainText('Synced');
   assert.ok(!(await tags(remotePage, unselected)).includes('offline-b'));
   await localPage.evaluate(() => window.dispatchEvent(new Event('focus')));
   await wait(1200);
@@ -266,22 +299,21 @@ try {
     local = await start('local');
     await goDecks();
     await setOffline(false);
+    await localPage.clock.fastForward(31_000);
     await expect.poll(() => tags(remotePage, selected), { timeout: 20000 }).toContain(tag);
     console.log(`PASS ${signal} restart restored credentials and pending edit`);
   }
 
   // A full navigation within the workspace fires pagehide while an automatic check is waiting.
   // Navigating to about:blank in headless Chromium does not dispatch pagehide.
-  await expect(localPage.getByRole('button', { name: 'Synced', exact: true })).toBeVisible();
-  const pending = await note(localPage, localSelected);
-  await api(localPage, 'PATCH', `/api/v1/notes/${pending.id}`, {
-    note_type: pending.note_type, fields: pending.fields, tags: ['exit-flush'],
-  });
-  assert.ok(!(await tags(remotePage, selected)).includes('exit-flush'));
+  await edit(localPage, local.url, localSelected, 'exit-flush');
   await localPage.evaluate(() => {
-    window.dispatchEvent(new Event('focus'));
-    window.location.assign('/decks?after-exit');
+    history.pushState({}, '', '/decks');
+    window.dispatchEvent(new PopStateEvent('popstate'));
   });
+  await expect(syncButton).toBeVisible();
+  assert.ok(!(await tags(remotePage, selected)).includes('exit-flush'));
+  await localPage.evaluate(() => window.location.assign('/decks?after-exit'));
   await localPage.waitForURL('**/decks?after-exit');
   await expect.poll(() => tags(remotePage, selected), { timeout: 10000 }).toContain('exit-flush');
   await goDecks();
@@ -292,8 +324,8 @@ try {
   await edit(remotePage, remote.url, selected, 'conflict-remote');
   await goDecks();
   await setOffline(false);
-  const conflict = localPage.getByRole('button', { name: '1 conflicts or skipped items' });
-  await expect(conflict).toBeVisible({ timeout: 20000 });
+  await localPage.clock.fastForward(31_000);
+  await expect(syncButton).toContainText('1 conflicts or skipped items');
   assert.ok((await tags(localPage, localSelected)).includes('conflict-local'));
   assert.ok((await tags(remotePage, selected)).includes('conflict-remote'));
   console.log('PASS conflicting local and remote edits preserved and reported');
@@ -302,8 +334,8 @@ try {
   const issued = (Array.isArray(keys) ? keys : keys.keys).find(key => key.name === 'Engram Desktop');
   assert.ok(issued);
   await api(remotePage, 'DELETE', `/api/v1/keys/${issued.id}`);
-  await conflict.click();
-  await expect(localPage.getByRole('button', { name: 'Authorization expired or insufficient. Reconnect to continue.' })).toBeVisible({ timeout: 20000 });
+  await localPage.clock.fastForward(61_000);
+  await expect(syncButton).toContainText('Authorization expired or insufficient. Reconnect to continue.');
   const before = syncCalls;
   await localPage.evaluate(() => {
     window.dispatchEvent(new Event('focus'));

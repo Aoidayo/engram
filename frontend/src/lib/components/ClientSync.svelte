@@ -7,8 +7,8 @@
   import { refreshSidebarDecks } from './shell/sidebar';
   import { replaceAddress, routeStore } from '../router';
 
-  let { refresh }: { refresh: () => Promise<void> } = $props();
-  import { autoState, configureSync, deckReports, requestSync, syncRequest, type RemoteDeck } from '../client-sync';
+  let { refresh, localDeckIDs }: { refresh: () => Promise<void>; localDeckIDs?: ReadonlySet<string> } = $props();
+  import { autoState, configureSync, deckReports, manualSyncTargets, rememberReplicas, replicaDecks, runManualSync, syncRequest, type RemoteDeck } from '../client-sync';
   let selected = $state<string[]>([]);
   let busy = $state(false);
   let useKey = $state(false);
@@ -18,7 +18,7 @@
   let saved = $state(false);
   let device = $state(false);
   let editing = $state(false);
-  let running = $derived(busy || $autoState.status === 'busy');
+  let running = $derived(busy || $autoState.status === 'busy' || $manualSyncTargets.length > 0);
   let open = $state(new URLSearchParams(location.search).get('sync') === '1');
   // The sidebar sync entry is the only way to open this dialog. Following it while already on
   // /decks only updates the query string (the view is not rebuilt), so mirror that query here.
@@ -29,7 +29,15 @@
   let key = $state('');
   let allowHTTP = $state(false);
   let insecure = $derived(/^http:/i.test(address.trim()));
-  let decks = $state<RemoteDeck[]>([]);
+  let remoteDecks = $state<RemoteDeck[]>([]);
+  let listed = $state(false);
+  const decks = $derived(remoteDecks.map((deck) =>
+    localDeckIDs && deck.local_id && !localDeckIDs.has(deck.local_id)
+      ? { ...deck, downloaded: false }
+      : deck,
+  ));
+  const selectedDownloads = $derived(selected.filter((id) => decks.some((deck) => deck.id === id && deck.downloaded)));
+  const manualTargets = $derived(listed ? selectedDownloads : $autoState.selected);
   let downloading = $state('');
   let hasSaved = $derived(!editing && Boolean($autoState.address));
   $effect(() => {
@@ -45,7 +53,8 @@
     saved = false;
     selected = [];
     device = false;
-    decks = [];
+    remoteDecks = [];
+    listed = false;
     status = '';
     failed = false;
   }
@@ -69,12 +78,13 @@
     if (running || (!reuse && action !== 'forget' && ((useKey && !key.trim()) || (insecure && !allowHTTP)))) return;
     busy = true;
     downloading = deck;
+    if (deck) selected = selected.filter((id) => id !== deck);
     failed = false;
     status = $t('client.busy');
     try {
       const login = !reuse && !action && !useKey && !device;
-      const result = await syncRequest(action === 'forget' ? {action} : reuse ? { action: action === 'save' ? 'save_saved' : 'saved', deck, selected } : {
-        address: address.trim(), allowHTTP, deck, selected,
+      const result = await syncRequest(action === 'forget' ? {action} : reuse ? { action: action === 'save' ? 'save_saved' : 'saved', deck, selected: selectedDownloads } : {
+        address: address.trim(), allowHTTP, deck, selected: selectedDownloads,
         ...(login ? { action: 'login', username: username.trim(), password, code } : { action, device, key: key.trim() }),
       });
       if (login) {
@@ -101,7 +111,9 @@
         editing = false; saved = true; address = $autoState.address; key = password = code = '';
       }
       if (result.status !== 'account') localStorage.setItem('engram.sync.address', address.trim());
-      decks = result.decks ?? [];
+      remoteDecks = result.decks ?? [];
+      rememberReplicas(result.decks);
+      listed = result.decks !== null;
       if (!deck) selected = decks.filter(d => d.downloaded && $autoState.address === address.trim() && $autoState.selected.includes(d.id)).map(d => d.id);
       failed = result.Conflicts > 0 || result.status === 'account';
       status = result.status === 'synced'
@@ -114,21 +126,58 @@
       status = $t('client.failed');
     } finally { busy = false; downloading = ''; }
   }
+
+  async function syncNow() {
+    if (!hasSaved || running || !manualTargets.length) return;
+    busy = true;
+    failed = false;
+    status = $t('client.busy');
+    try {
+      const result = await runManualSync(manualTargets);
+      const incomplete = result.reports?.filter(report => ['skipped', 'pending', 'failed'].includes(report.status)).length ?? 0;
+      failed = result.status !== 'synced' || result.Conflicts > 0 || incomplete > 0;
+      status = result.status === 'synced'
+        ? $t('client.synced', { p: result.Pulled, s: result.Pushed, c: result.Conflicts + incomplete })
+        : $t(`client.${result.status}`);
+    } catch {
+      failed = true;
+      status = $t('client.failed');
+    } finally {
+      busy = false;
+    }
+  }
+
+  const latestReports = $derived(new Map($deckReports.map(report => [report.id, report])));
+  const overall = $derived.by(() => {
+    const state = $autoState;
+    if ($manualSyncTargets.length) return $t('client.syncing');
+    if (!hasSaved) return '';
+    if (state.selected.length && ['busy', 'offline', 'limited', 'reauthorize', 'vault_error', 'failed'].includes(state.status)) {
+      return $t(state.status === 'busy' ? 'client.syncing' : `client.${state.status}`);
+    }
+    const replicas = $replicaDecks.filter(deck => !localDeckIDs || (deck.local_id && localDeckIDs.has(deck.local_id)));
+    const outcomes = replicas.map(deck => latestReports.get(deck.id));
+    if (outcomes.some(report => report?.status === 'failed')) return $t('client.deck_failed');
+    const conflicts = outcomes.reduce((total, report) => total + (report?.conflicts ?? 0), 0);
+    if (conflicts) return $t('client.conflicts', { c: conflicts });
+    const complete = outcomes.filter(report => report?.status === 'complete').length;
+    if (replicas.length) return $t('client.sync_summary', { complete, total: replicas.length });
+    return state.selected.length ? $t(`client.${state.status}`, { c: state.conflicts }) : $t('client.connected');
+  });
 </script>
 
-{#if $autoState.selected.length}
-  <Button variant="ghost" disabled={running} title={$autoState.last} onclick={() => requestSync()}>
-    {$t(`client.${$autoState.status}`, { c: $autoState.conflicts })}
-  </Button>
-{/if}
+<Button variant="ghost" testId="deck-list-sync" title={$autoState.last} onclick={() => { open = true; }}>
+  {$t('client.sync')}
+  {#if overall}<span class="text-xs text-muted-foreground" role="status">{overall}</span>{/if}
+</Button>
 <Dialog bind:open onOpenChange={(next) => { if (!next) clearSyncParam(); }} title={$t('client.sync_title')} description={$t('client.remote-help')} size="lg">
   {#if $autoState.selected.length}
     <div class="mt-3 rounded-lg bg-muted p-3 text-sm">
       <p class="break-all">{$autoState.address} · {$t('client.active', { count: $autoState.selected.length })}</p>
       <p role="status">{$t(`client.${$autoState.status}`, { c: $autoState.conflicts })}</p>
       {#if $autoState.last}<p class="text-xs text-muted-foreground">{$t('client.last', { time: $autoState.last })}</p>{/if}
-      <div class="mt-2 flex gap-2">
-        <Button disabled={running} onclick={() => requestSync()}>{$t('client.now')}</Button>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <Button disabled={running || editing || !manualTargets.length} onclick={() => syncNow()}>{$t('client.now')}</Button>
         <Button variant="outline" disabled={running} onclick={() => sync('', 'saved')}>{$t('client.manage')}</Button>
         <Button variant="outline" disabled={running} onclick={() => sync('', 'forget')}>{$t('client.forget')}</Button>
       </div>
@@ -137,8 +186,9 @@
     <div class="mt-3 rounded-lg bg-muted p-3 text-sm">
       <p class="break-all">{$autoState.address} · {$t('client.connected')}</p>
       <p class="mt-1 text-xs text-muted-foreground">{$t('client.connection_saved')}</p>
-      <div class="mt-2 flex gap-2">
+      <div class="mt-2 flex flex-wrap gap-2">
         <Button disabled={running} onclick={() => sync('', 'saved')}>{$t('client.list_saved')}</Button>
+        <Button variant={manualTargets.length ? 'primary' : 'outline'} disabled={running || !manualTargets.length} onclick={() => syncNow()}>{$t('client.now')}</Button>
         <Button variant="outline" disabled={running} onclick={() => sync('', 'forget')}>{$t('client.forget')}</Button>
       </div>
     </div>
@@ -179,7 +229,7 @@
   {/if}
   <p role="status" class="mt-3 text-sm {failed ? 'text-destructive' : 'text-muted-foreground'}">{status}</p>
   {#each decks as deck (deck.id)}
-    {@const report = $deckReports.find(item => item.id === deck.id)}
+    {@const report = latestReports.get(deck.id)}
     <div class="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3 text-sm">
       <label class="flex min-w-0 items-center gap-2">
         {#if deck.downloaded}<input type="checkbox" bind:group={selected} value={deck.id} disabled={running} aria-label={$t('client.select', { name: deck.name })} />{/if}
@@ -201,8 +251,8 @@
       {/if}
     </div>
   {/each}
-  {#if decks.some(d => d.downloaded)}
+  {#if listed && (decks.some(d => d.downloaded) || $autoState.selected.length)}
     <p class="my-3 text-xs text-muted-foreground">{$t('client.auto_help')}</p>
-    <Button disabled={running} onclick={() => sync('', 'save')}>{$t(selected.length ? 'client.enable' : 'client.save_scope')}</Button>
+    <Button disabled={running} onclick={() => sync('', 'save')}>{$t(selectedDownloads.length ? 'client.enable' : 'client.save_scope')}</Button>
   {/if}
 </Dialog>

@@ -91,10 +91,12 @@ describe('card frame browser and platform classes', () => {
   });
 
   it('writes the classes on the frame document at boot', () => {
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(USER_AGENTS.macSafari);
     runtime = createRuntime({ parent: parent as unknown as Window });
     const classes = document.documentElement.classList;
-    expect(classes.contains('mobile') || classes.contains('win') || classes.contains('linux') || classes.contains('mac')).toBe(true);
-    expect(classes.contains('isMac') || classes.contains('isWin') || classes.contains('isLin')).toBe(true);
+    expect(classes.contains('mac')).toBe(true);
+    expect(classes.contains('safari')).toBe(true);
+    expect(classes.contains('isMac')).toBe(true);
   });
 });
 

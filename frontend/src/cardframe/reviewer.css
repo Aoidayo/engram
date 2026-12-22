@@ -26,6 +26,11 @@ body {
   color: var(--foreground);
 }
 
+/* The frame can move with the reader without taking over native controls or code selection. */
+:where(.roam-draggable body) { cursor: grab; }
+:where(.roam-draggable :is(input, textarea, pre, code, [contenteditable])) { cursor: text; }
+:where(.roam-draggable :is(a[href], button, img)) { cursor: pointer; }
+
 /* The content root is what the runtime measures for the frame height. As a block formatting context it contains the
    margins of its first and last children, which would otherwise collapse through it and fall outside the measurement. */
 #qa {

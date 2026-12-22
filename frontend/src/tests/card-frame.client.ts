@@ -151,6 +151,34 @@ describe('CardFrame outbound messages', () => {
     expect(reports).toEqual([{ height: '900px', answerTop: 412 }]);
   });
 
+  it('accepts bounded roam drag messages only from the currently shown face', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const drag = vi.fn();
+    instance = mount(CardFrame, {
+      target,
+      props: { html: '<p>Q</p>', css: '', bodyClass: 'card', side: 'question', mediaBase: '/fm/token/', roamShortcuts: true, onroamdrag: drag },
+    });
+    flushSync();
+    const element = frame(target);
+    const win = element.contentWindow!;
+    vi.spyOn(win, 'postMessage').mockImplementation(() => {});
+    receive(win, { type: 'ready' });
+    await flush();
+    const message = { type: 'roam-drag', seq: 1, phase: 'start', delta: -45 };
+    receive(win, message);
+    expect(drag).not.toHaveBeenCalled();
+    receive(win, { type: 'shown', seq: 1 });
+    await flush();
+    receive(window, message);
+    for (const invalid of [{ seq: 0 }, { phase: 'unknown' }, { delta: Infinity }, { delta: 10001 }, { delta: '45' }]) {
+      receive(win, { ...message, ...invalid });
+    }
+    expect(drag).not.toHaveBeenCalled();
+    receive(win, message);
+    expect(drag).toHaveBeenCalledExactlyOnceWith({ phase: 'start', delta: -45 }, element);
+  });
+
   it('turns an invalid answer position into null', async () => {
     const target = document.createElement('div');
     document.body.appendChild(target);
@@ -291,7 +319,7 @@ describe('CardFrame inbound messages', () => {
       alt: false,
       shift: false,
       meta: false,
-    });
+    }, frame(target));
 
     // The same message from another window is not this frame's key press.
     onkey.mockClear();

@@ -154,3 +154,55 @@ test('a note type rule for paragraphs outranks the trim of the face outermost ma
   const plain = await reviewWithCSS(page, 'Face paragraph default', '', { front, ready: 'first' });
   expect(await plain.evaluate(() => getComputedStyle(document.querySelector('#qa > p')!).marginTop)).toBe('0px');
 });
+
+test('roaming and review share raised card surfaces at desktop and phone widths', async ({ page }) => {
+  await signIn(page);
+  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Reading surface' });
+  expect(created.status).toBe(201);
+  const { id: deck } = created.json as { id: string };
+  const path = `/api/v1/decks/${deck}`;
+  const type = await api(page, 'POST', path + '/note-types', {
+    name: 'Reading surface',
+    config: {
+      kind: 'normal',
+      fields: [{ id: 'front', name: 'Front' }, { id: 'back', name: 'Back' }],
+      templates: [{ id: 't-one', name: 'Card 1', qfmt: '<p id="first" style="font-size: 28px;font-weight:600">{{Front}}</p>', afmt: '{{FrontSide}}<hr id=answer>{{Back}}' }],
+      css: '.card { text-align:center; }',
+    },
+  });
+  expect(type.status).toBe(201);
+  const notes = await api(page, 'POST', path + '/notes', {
+    notes: [{ note_type: (type.json as { id: string }).id, fields: { Front: 'Quality', Back: '品质，质量' } }],
+  });
+  expect(notes.json).toMatchObject({ created: 1 });
+  const card = page.locator('.reading-card');
+  const face = page.frameLocator('iframe[data-side="question"]:visible').locator('body');
+  for (const { width, height, colorScheme } of [
+    { width: 1280, height: 900, colorScheme: 'light' as const },
+    { width: 390, height: 844, colorScheme: 'dark' as const },
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme });
+    for (const mode of ['roam', 'review']) {
+      await page.goto(`/${mode}?deck=${deck}`);
+      await expect(face.locator('#first')).toHaveText('Quality');
+      const surface = await card.evaluate(element => ({
+        background: getComputedStyle(element).backgroundColor,
+        shadow: getComputedStyle(element).boxShadow,
+        radius: getComputedStyle(element).borderRadius,
+        height: element.getBoundingClientRect().height,
+        width: element.getBoundingClientRect().width,
+      }));
+      expect(surface.radius).toBe('20px');
+      expect(surface.shadow).not.toBe('none');
+      expect(surface.height).toBeGreaterThanOrEqual(272);
+      expect(surface.width).toBeLessThan(width);
+      await expect(face).toHaveCSS('background-color', surface.background);
+      const backdrop = await page.locator('main').evaluate(element => {
+        const own = getComputedStyle(element).backgroundColor;
+        return own === 'rgba(0, 0, 0, 0)' ? getComputedStyle(element.parentElement!).backgroundColor : own;
+      });
+      expect(backdrop).not.toBe(surface.background);
+    }
+  }
+});

@@ -5,7 +5,7 @@ import type { ApiClient, DueCard } from '../lib/api';
 import { setLocale } from '../lib/i18n';
 import { face, faces } from './card-face-fixture';
 import { shownFaces, postAnswerFromFrame, frameDocument, reportShown } from './card-frame-fixture';
-import { REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../lib/card-frame';
+import { REVIEW_BACK_CSS, REVIEW_FRONT_CSS, readingFaceStyle } from '../lib/card-frame';
 
 /**
  * The review page's card faces leave the parent DOM: every face — the question, the revealed answer and a graded result's
@@ -212,13 +212,13 @@ describe('ReviewView card faces in the frame', () => {
     // The question frame: the engram typography first, then the note type rule, so the note type's colour wins.
     const front = await frameDocument(shown[0]!);
     const frontStyle = front.head.querySelector('style[data-card-css]');
-    expect(frontStyle?.textContent).toBe(`${REVIEW_FRONT_CSS}\n${frontCSS}`);
+    expect(frontStyle?.textContent).toBe(readingFaceStyle(REVIEW_FRONT_CSS, frontCSS));
     expect(front.body.className).toBe('card type-front card1');
 
     // The answer frame takes the back object: its own CSS and its own class list.
     const back = await frameDocument(shown[1]!);
     const backStyle = back.head.querySelector('style[data-card-css]');
-    expect(backStyle?.textContent).toBe(`${REVIEW_BACK_CSS}\n${backCSS}`);
+    expect(backStyle?.textContent).toBe(readingFaceStyle(REVIEW_BACK_CSS, backCSS));
     expect(back.body.className).toBe('card type-back card1');
   });
 

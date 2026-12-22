@@ -108,6 +108,28 @@ func TestAutoSyncSelected(t *testing.T) {
 	if v, e := runClientSync(ctx, client, user, "auto", decksync.Request{Address: "https://example.invalid"}, nil, vault); e != nil || v.Status != "connected" || v.Pulled != 0 || v.Pushed != 0 {
 		t.Fatal("saved connection unexpectedly ran auto sync", e, v.Status)
 	}
+	var manualNote store.Note
+	if err := ld.Take(&manualNote).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.NewNoteStore(ld).SetTags(ctx, []uint64{manualNote.ID}, []string{"manual"}, false); err != nil {
+		t.Fatal(err)
+	}
+	manual, e := runClientSync(ctx, client, user, "manual", decksync.Request{Address: "https://example.invalid"}, []string{d.PublicID, other.PublicID}, vault)
+	if e != nil || manual.Status != "synced" || manual.Pushed != 1 || manual.Pulled != 0 || len(manual.Reports) != 2 || manual.Reports[0].Status != "complete" || manual.Reports[1].Reason != "unavailable" {
+		t.Fatalf("one-time sync of a downloaded deck and an unbound deck: %+v, %v", manual, e)
+	}
+	var remoteNote store.Note
+	if err := db.Where("deck_id = ?", d.ID).Take(&remoteNote).Error; err != nil || remoteNote.TagsJSON != store.TagsJSON([]string{"manual"}) {
+		t.Fatalf("manual change was not uploaded: tags=%s err=%v", remoteNote.TagsJSON, err)
+	}
+	manualSuccess := manual.Reports[0].LastSuccess
+	if manualSuccess == nil || manual.Reports[0].Mode != "manual" || manual.Reports[0].LocalID == "" || manual.Reports[1].LastSuccess != nil {
+		t.Fatalf("manual reports missing the mode, replica or success time: %+v", manual.Reports)
+	}
+	if status, err := runClientSync(ctx, client, user, "status", decksync.Request{}, nil, vault); err != nil || status.Address != srv.URL || len(status.Selected) != 0 || len(status.Reports) != 2 || status.Reports[0].LastSuccess == nil || !manualSuccess.Equal(*status.Reports[0].LastSuccess) {
+		t.Fatalf("manual history was not persisted with the original profile: %+v %v", status, err)
+	}
 	if v, e := runClientSync(ctx, client, user, "saved", decksync.Request{Address: "https://example.invalid"}, nil, vault); e != nil || len(v.Decks) != 2 || v.Status != "ready" {
 		t.Fatal("saved connection could not list decks without re-entering the key", e, v.Status)
 	}
@@ -131,6 +153,19 @@ func TestAutoSyncSelected(t *testing.T) {
 			t.Fatal(action, err, v.Status)
 		}
 	}
+	manual, e = runClientSync(ctx, client, user, "manual", q, []string{d.PublicID}, vault)
+	if e != nil || manual.Status != "synced" || len(manual.Reports) != 1 || manual.Reports[0].LastSuccess == nil {
+		t.Fatalf("manual sync with auto enabled: %+v %v", manual, e)
+	}
+	manualSuccess = manual.Reports[0].LastSuccess
+	if _, e = runClientSync(ctx, client, user, "save_saved", decksync.Request{}, []string{d.PublicID}, vault); e != nil {
+		t.Fatal(e)
+	}
+	completedAuto, e := runClientSync(ctx, client, user, "auto", q, nil, vault)
+	if e != nil || completedAuto.Status != "synced" || len(completedAuto.Reports) != 1 || completedAuto.Reports[0].LastSuccess == nil || completedAuto.Reports[0].FinishedAt == nil || completedAuto.Reports[0].LocalCheckpoint == nil || len(completedAuto.LocalChanges) != 1 || completedAuto.LocalChanges[d.PublicID] {
+		t.Fatalf("automatic success time missing: %+v %v", completedAuto, e)
+	}
+	autoSuccess := completedAuto.Reports[0].LastSuccess
 	offline.Store(true)
 	var n store.Note
 	if e = ld.First(&n).Error; e != nil {
@@ -141,7 +176,7 @@ func TestAutoSyncSelected(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = ns.Update(ctx, &n, map[string]any{cfg.Fields[0].ID: "offline", cfg.Fields[1].ID: "back"}); e != nil {
+	if _, e = ns.Update(store.WithSyncChanges(ctx, store.SyncServerDeviceID), &n, map[string]any{cfg.Fields[0].ID: "offline", cfg.Fields[1].ID: "back"}); e != nil {
 		t.Fatal(e)
 	}
 	var another store.Note
@@ -152,7 +187,7 @@ func TestAutoSyncSelected(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = ns.Update(ctx, &another, map[string]any{otherCfg.Fields[0].ID: "do not upload", otherCfg.Fields[1].ID: "back"}); e != nil {
+	if _, e = ns.Update(store.WithSyncChanges(ctx, store.SyncServerDeviceID), &another, map[string]any{otherCfg.Fields[0].ID: "do not upload", otherCfg.Fields[1].ID: "back"}); e != nil {
 		t.Fatal(e)
 	}
 	var card store.Card
@@ -166,8 +201,11 @@ func TestAutoSyncSelected(t *testing.T) {
 	if _, e = local.api.SubmitReview(api.WithOfflineReviews(ctx), &actor, nil, api.SubmitReviewInput{CardID: card.PublicID, Rating: 3, ExpectedVersion: 0}); e != nil {
 		t.Fatal(e)
 	}
-	if v, err := runClientSync(ctx, client, user, "auto", q, nil, vault); err != nil || v.Status != "failed" {
-		t.Fatal("offline not reported", err, v.Status)
+	if v, err := runClientSync(ctx, client, user, "auto", q, nil, vault); err != nil || v.Status != "failed" || len(v.Reports) != 1 || v.Reports[0].LastSuccess == nil || !autoSuccess.Equal(*v.Reports[0].LastSuccess) || v.Reports[0].FinishedAt == nil || !v.LocalChanges[d.PublicID] {
+		t.Fatalf("failed run lost the previous automatic success time: %+v %v", v, err)
+	}
+	if v, err := runClientSync(ctx, client, user, "status", q, nil, vault); err != nil || len(v.Reports) != 2 || len(v.Selected) != 1 || v.Reports[0].Mode != "manual" || v.Reports[0].LastSuccess == nil || !manualSuccess.Equal(*v.Reports[0].LastSuccess) || v.Reports[1].Mode != "auto" || v.Reports[1].Reason == "" {
+		t.Fatalf("manual and automatic history did not survive separate runs: %+v %v", v, err)
 	}
 	var count int64
 	db.Model(&store.Review{}).Count(&count)
@@ -547,5 +585,84 @@ func TestAutoSyncContinuesAfterDeckFailure(t *testing.T) {
 	}
 	if result, err := runClientSync(ctx, client, user, "save_saved", decksync.Request{}, nil, vault); err != nil || result.Status != "connected" || len(result.Selected) != 0 {
 		t.Fatalf("clear scope: %+v %v", result, err)
+	}
+}
+
+func TestDeletedReplicaIsRemovedFromSyncScopeAndCanBeDownloadedAgain(t *testing.T) {
+	ctx := context.Background()
+	remote, db, owner, _, _ := newNotesServer(t)
+	_, localDB, localOwner, _, _ := newNotesServer(t)
+	localUser := userPublicID(t, localDB, localOwner)
+	first := seedDeck(t, db, owner, "first")
+	seedBasic(t, db, first.ID, "first front", "back")
+	second := seedDeck(t, db, owner, "second")
+	seedBasic(t, db, second.ID, "second front", "back")
+	var pushes atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/changes") {
+			pushes.Add(1)
+		}
+		remote.Handler().ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	key, err := decksync.DeviceKey(ctx, srv.URL, true, "owner", "Sup3rSecret!", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := decksync.Client{DB: localDB, Media: t.TempDir()}
+	vault := localProfileStore(t.TempDir())
+	request := decksync.Request{Address: srv.URL, Key: key, AllowHTTP: true}
+	for _, remoteDeck := range []string{first.PublicID, second.PublicID} {
+		request.Deck = remoteDeck
+		if result, err := runClientSync(ctx, client, localUser, "", request, nil, vault); err != nil || result.Pulled != 1 {
+			t.Fatalf("download: %+v, %v", result, err)
+		}
+	}
+	selected := []string{first.PublicID, second.PublicID}
+	if _, err := runClientSync(ctx, client, localUser, "save_saved", decksync.Request{}, selected, vault); err != nil {
+		t.Fatal(err)
+	}
+	var oldReplica store.Deck
+	if err := localDB.Where("name = ?", first.Name).Take(&oldReplica).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.NewDeckStore(localDB).Delete(ctx, localOwner, oldReplica.ID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runClientSync(ctx, client, localUser, "auto", decksync.Request{}, nil, vault)
+	if err != nil || result.Status != "synced" || len(result.Selected) != 1 || result.Selected[0] != second.PublicID || len(result.Reports) != 1 || result.Reports[0].Status != "complete" {
+		t.Fatalf("sync after local deletion: %+v, %v", result, err)
+	}
+	status, err := runClientSync(ctx, client, localUser, "status", decksync.Request{}, nil, vault)
+	if err != nil || len(status.Selected) != 1 || status.Selected[0] != second.PublicID {
+		t.Fatalf("stored selection: %+v, %v", status, err)
+	}
+	listed, err := runClientSync(ctx, client, localUser, "saved", decksync.Request{}, nil, vault)
+	if err != nil || len(listed.Decks) != 2 {
+		t.Fatalf("deck list: %+v, %v", listed, err)
+	}
+	for _, d := range listed.Decks {
+		if d.Downloaded != (d.ID == second.PublicID) || d.Downloaded != (d.LocalID != "") {
+			t.Fatalf("incorrect download status: %+v", d)
+		}
+	}
+	result, err = runClientSync(ctx, client, localUser, "saved", decksync.Request{Deck: first.PublicID}, nil, vault)
+	if err != nil || result.Pulled != 1 {
+		t.Fatalf("redownload: %+v, %v", result, err)
+	}
+	var newReplica store.Deck
+	if err := localDB.Where("name = ?", first.Name).Take(&newReplica).Error; err != nil || newReplica.PublicID == oldReplica.PublicID {
+		t.Fatalf("replacement replica: %+v, %v", newReplica, err)
+	}
+	if _, err := runClientSync(ctx, client, localUser, "save_saved", decksync.Request{}, selected, vault); err != nil {
+		t.Fatal(err)
+	}
+	result, err = runClientSync(ctx, client, localUser, "auto", decksync.Request{}, nil, vault)
+	if err != nil || result.Status != "synced" || result.Pushed != 0 || result.Pulled != 0 || result.Conflicts != 0 || pushes.Load() != 0 {
+		t.Fatalf("sync after redownload: %+v, pushes=%d, err=%v", result, pushes.Load(), err)
+	}
+	var remoteNotes int64
+	if err := db.Model(&store.Note{}).Where("deck_id = ?", first.ID).Count(&remoteNotes).Error; err != nil || remoteNotes != 1 {
+		t.Fatalf("remote notes after local delete and download: %d, %v", remoteNotes, err)
 	}
 }

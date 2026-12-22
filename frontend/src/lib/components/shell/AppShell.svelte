@@ -48,6 +48,7 @@
   const FOCUS_ROUTES = new Set(['review']);
 
   const routeName = $derived($routeStore.route?.name ?? '');
+  const readingStage = $derived(routeName === 'review' || routeName === 'roam' && Boolean($routeStore.query.deck));
   const signedOut = $derived($authStore.initialized && !$authStore.authenticated);
   const layout = $derived<'sidebar' | 'focus' | 'bare'>(
     BARE_ROUTES.has(routeName) || signedOut ? 'bare' : FOCUS_ROUTES.has(routeName) ? 'focus' : 'sidebar'
@@ -101,7 +102,7 @@
     if (desktop) deferSync(/^\/review(?:\/|$)|\/notes\/|\/note-types/.test($routeStore.path));
   });
   apiClient.onDataChanged = (kind) => {
-    if (desktop && $authStore.authenticated) requestSync(3000);
+    if (desktop && $authStore.authenticated) requestSync();
     if ($authStore.authenticated) handleDataChanged(apiClient, kind, mayRefreshSidebar);
   };
 
@@ -141,7 +142,7 @@
         <!-- macOS desktop: a transparent title strip that lines up with the sidebar brand row.
              In wide layouts it spans the main column; while reading focus hides the chrome it spans every width. -->
         <div
-          class={cn('sticky top-0 z-30 h-(--app-header-h) shrink-0 border-b border-border bg-background', hideChrome ? 'block' : 'hidden lg:block')}
+          class={cn('sticky top-0 z-30 h-(--app-header-h) shrink-0 border-b border-border', readingStage && hideChrome ? 'bg-reading-stage' : 'bg-background', hideChrome ? 'block' : 'hidden lg:block')}
           data-tauri-drag-region="deep"
           aria-hidden="true"
         ></div>
@@ -180,15 +181,15 @@
         </header>
       {/if}
 
-      <main class="min-w-0 flex-1">
+      <main class={cn('min-w-0 flex-1', readingStage && 'bg-reading-stage')}>
         {@render children()}
       </main>
     </div>
   </div>
 {:else if layout === 'focus'}
-  <div class={cn('flex min-h-screen flex-col bg-background text-foreground', overlayTitlebar && 'pt-[3.25rem]')}>
+  <div class={cn('flex min-h-screen flex-col text-foreground', readingStage ? 'bg-reading-stage' : 'bg-background', overlayTitlebar && 'pt-[3.25rem]')}>
     {#if overlayTitlebar}
-      <div class="fixed inset-x-0 top-0 z-40 h-[3.25rem] border-b border-border bg-background" data-tauri-drag-region="deep" aria-hidden="true"></div>
+      <div class="fixed inset-x-0 top-0 z-40 h-[3.25rem] border-b border-border bg-reading-stage" data-tauri-drag-region="deep" aria-hidden="true"></div>
     {/if}
     <main class="min-w-0 flex-1">
       {@render children()}

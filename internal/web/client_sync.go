@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -130,11 +132,35 @@ type savedProfile struct {
 }
 type syncReply struct {
 	decksync.Result
-	Selected   []string `json:"selected,omitempty"`
-	Address    string   `json:"address,omitempty"`
-	RetryAfter int      `json:"retryAfter,omitempty"`
+	Selected     []string        `json:"selected,omitempty"`
+	Address      string          `json:"address,omitempty"`
+	RetryAfter   int             `json:"retryAfter,omitempty"`
+	LocalChanges map[string]bool `json:"local_changes,omitempty"`
 }
 type vaultFunc func(string, int, []byte) ([]byte, error)
+
+// Compare against the newest acknowledged local checkpoint for each replica.
+func compareLocalSyncVersions(ctx context.Context, client decksync.Client, user string, reports []decksync.DeckReport) map[string]bool {
+	if !slices.ContainsFunc(reports, func(report decksync.DeckReport) bool { return report.LocalCheckpoint != nil }) {
+		return nil
+	}
+	versions, err := client.LocalSyncVersions(ctx, user)
+	if err != nil {
+		return nil
+	}
+	changes := make(map[string]bool)
+	latest := make(map[string]time.Time)
+	for _, report := range reports {
+		if report.LastSuccess == nil || report.LocalCheckpoint == nil || !report.LastSuccess.After(latest[report.ID]) {
+			continue
+		}
+		if version, ok := versions[report.LocalID]; ok {
+			latest[report.ID] = *report.LastSuccess
+			changes[report.ID] = version != *report.LocalCheckpoint
+		}
+	}
+	return changes
+}
 
 func runClientSync(ctx context.Context, client decksync.Client, user, action string, q decksync.Request, selected []string, vault vaultFunc) (syncReply, error) {
 	var reply syncReply
@@ -144,7 +170,7 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		_, e := vault(user, 2, nil)
 		reply.Status = "disabled"
 		return reply, e
-	case "status", "auto", "saved", "save_saved":
+	case "status", "auto", "manual", "saved", "save_saved":
 		data, e := vault(user, 0, nil)
 		if e != nil {
 			reply.Status = "vault_error"
@@ -161,6 +187,14 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		reply.Selected = p.Selected
 		reply.Address = p.Connection.Address
 		reply.Reports = p.Reports
+		if action == "status" {
+			reply.LocalChanges = compareLocalSyncVersions(ctx, client, user, p.Reports)
+		}
+		for i := range p.Reports {
+			if p.Reports[i].Mode == "" {
+				p.Reports[i].Mode = "auto"
+			}
+		}
 		if action == "save_saved" {
 			return runClientSync(ctx, client, user, "save", p.Connection, selected, vault)
 		}
@@ -175,7 +209,11 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 			}
 			return reply, nil
 		}
-		if len(p.Selected) == 0 {
+		targets := p.Selected
+		if action == "manual" {
+			targets = selected
+		}
+		if len(targets) == 0 {
 			// A successfully connected account is useful across restarts even
 			// before the user chooses any deck for automatic synchronization.
 			reply.Status = "connected"
@@ -185,42 +223,63 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		if action == "status" {
 			return reply, nil
 		}
+		if slices.ContainsFunc(targets, func(id string) bool { return strings.TrimSpace(id) == "" }) {
+			return reply, errors.New("empty deck id")
+		}
 		q = p.Connection
 		q.LocalUser = user
 		q.BoundOnly = true
 		reply.Status = "synced"
 		reply.Reports = nil
-		for _, id := range p.Selected {
-			if id == "" {
-				return reply, errors.New("empty deck id")
+		removed := make(map[string]bool)
+		seen := make(map[string]bool, len(targets))
+		// A write during the transfer may have missed its snapshot. Capture the
+		// checkpoint before transferring so the comparison stays conservative.
+		before, _ := client.LocalSyncVersions(ctx, user)
+		for _, id := range targets {
+			if seen[id] {
+				continue
 			}
+			seen[id] = true
 			q.Deck = id
 			result, e := client.Run(ctx, q)
-			report := decksync.DeckReport{ID: id, Status: "complete", Pulled: result.Pulled, Pushed: result.Pushed, Conflicts: result.Conflicts, Pending: result.Pending, Skipped: result.Skipped}
+			if result.Decks != nil {
+				reply.Decks = result.Decks
+			}
+			report := decksync.DeckReport{ID: id, Mode: action, Status: "complete", Pulled: result.Pulled, Pushed: result.Pushed, Conflicts: result.Conflicts, Pending: result.Pending, Skipped: result.Skipped}
 			reply.Pushed += result.Pushed
 			reply.Pulled += result.Pulled
 			reply.Conflicts += result.Conflicts
 			reply.Pending += result.Pending
 			reply.Skipped += result.Skipped
 			switch {
+			case action == "auto" && errors.Is(e, decksync.ErrReplicaUnavailable):
+				removed[id] = true
+				continue
 			case errors.Is(e, decksync.ErrDeckUnavailable), errors.Is(e, decksync.ErrReplicaUnavailable):
 				report.Status, report.Reason = "skipped", "unavailable"
 			case result.Status == "legacy":
 				report.Status, report.Reason = "skipped", "legacy"
 			case e != nil || result.Status != "synced":
 				report.Status, report.Reason = "failed", "failed"
+				if errors.Is(e, context.DeadlineExceeded) {
+					report.Reason = "timeout"
+				}
 				var remote *decksync.RemoteError
 				if errors.As(e, &remote) {
 					switch remote.Status {
 					case 401:
+						report.Reason = "reauthorize"
 						reply.Status = "reauthorize"
 					case 403:
 						if len(result.Decks) == 0 {
+							report.Reason = "reauthorize"
 							reply.Status = "reauthorize"
 						} else {
 							report.Status, report.Reason = "skipped", "forbidden"
 						}
 					case 429:
+						report.Reason = "limited"
 						reply.Status = "limited"
 						reply.RetryAfter = remote.RetryAfter
 					}
@@ -236,12 +295,49 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 			case result.Skipped > 0 || result.Pending > 0:
 				report.Status, report.Reason = "pending", "pending"
 			}
+			if i := slices.IndexFunc(p.Reports, func(previous decksync.DeckReport) bool {
+				return previous.ID == id && previous.Mode == action
+			}); i >= 0 {
+				report.LastSuccess = p.Reports[i].LastSuccess
+				report.LocalCheckpoint = p.Reports[i].LocalCheckpoint
+				report.LocalID = p.Reports[i].LocalID
+				p.Reports = slices.Delete(p.Reports, i, i+1)
+			}
+			if i := slices.IndexFunc(result.Decks, func(deck decksync.Deck) bool { return deck.ID == id }); i >= 0 {
+				localID := result.Decks[i].LocalID
+				if localID != report.LocalID {
+					report.LastSuccess = nil
+					report.LocalCheckpoint = nil
+				}
+				report.LocalID = localID
+			}
+			now := time.Now().UTC()
+			report.FinishedAt = &now
+			if report.Status == "complete" {
+				report.LastSuccess = &now
+				report.LocalCheckpoint = nil
+				if version, ok := before[report.LocalID]; ok {
+					report.LocalCheckpoint = &version
+				}
+			}
+			p.Reports = append(p.Reports, report)
 			reply.Reports = append(reply.Reports, report)
 			if reply.Status == "reauthorize" || reply.Status == "limited" || ctx.Err() != nil {
 				break
 			}
 		}
-		p.Reports = reply.Reports
+		if len(removed) > 0 {
+			p.Selected = slices.DeleteFunc(p.Selected, func(id string) bool { return removed[id] })
+			reply.Selected = p.Selected
+			if len(p.Selected) == 0 {
+				reply.Status = "connected"
+			}
+		}
+		p.Reports = slices.DeleteFunc(p.Reports, func(report decksync.DeckReport) bool { return removed[report.ID] })
+		reply.LocalChanges = compareLocalSyncVersions(ctx, client, user, p.Reports)
+		if reply.Status == "connected" {
+			reply.Reports = p.Reports
+		}
 		data, e = json.Marshal(p)
 		if e != nil {
 			return reply, e
@@ -290,7 +386,17 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		}
 		delete(allowed, id)
 	}
-	data, e := json.Marshal(savedProfile{Connection: q, Selected: selected})
+	profile := savedProfile{Connection: q, Selected: selected}
+	if previousData, readErr := vault(user, 0, nil); readErr != nil {
+		reply.Status = "vault_error"
+		return reply, nil
+	} else if len(previousData) > 0 {
+		var previous savedProfile
+		if json.Unmarshal(previousData, &previous) == nil && previous.Connection.Address == q.Address && previous.Connection.Key == q.Key {
+			profile.Reports = previous.Reports
+		}
+	}
+	data, e := json.Marshal(profile)
 	if e != nil {
 		return reply, e
 	}
@@ -299,6 +405,8 @@ func runClientSync(ctx context.Context, client decksync.Client, user, action str
 		return reply, nil
 	}
 	reply.Selected = selected
+	reply.Reports = profile.Reports
+	reply.LocalChanges = compareLocalSyncVersions(ctx, client, user, profile.Reports)
 	reply.Address = q.Address
 	reply.Status = "enabled"
 	if len(selected) == 0 {

@@ -3,13 +3,13 @@ import { mount, unmount, flushSync } from 'svelte';
 import AppSidebar from '../lib/components/shell/AppSidebar.svelte';
 import DecksView from '../lib/views/DecksView.svelte';
 import { apiClient } from '../lib/api';
-import { autoState, deckReports } from '../lib/client-sync';
+import { autoState, deckReports, localSyncChanges, replicaDecks } from '../lib/client-sync';
 import { setLocale } from '../lib/i18n';
 import { matchRoute, navigate, routeStore } from '../lib/router';
 
 /**
- * Desktop sync entry layout: the sidebar keeps its sync entry on every deck page, while the deck list
- * header only shows the compact auto-sync status (no separate "Sync" button next to it).
+ * The sidebar and the deck-list header open sync settings. Individual deck
+ * rows own their one-time sync actions.
  */
 describe('desktop sync entry', () => {
   let instance: ReturnType<typeof mount> | null = null;
@@ -39,6 +39,8 @@ describe('desktop sync entry', () => {
     delete (window as Window & { __ENGRAM_DESKTOP__?: boolean }).__ENGRAM_DESKTOP__;
     autoState.set({ selected: [], address: '', status: 'disabled', last: '', conflicts: 0 });
     deckReports.set([]);
+    localSyncChanges.set({});
+    replicaDecks.set([]);
     vi.restoreAllMocks();
     window.history.replaceState({}, '', '/');
     routeStore.set(matchRoute('/'));
@@ -51,11 +53,12 @@ describe('desktop sync entry', () => {
     flushSync();
   }
 
-  async function mountDecks(address: string): Promise<HTMLElement> {
+  async function mountDecks(address: string, decks: Awaited<ReturnType<typeof apiClient.getDecks>>['decks'] = []): Promise<HTMLElement> {
     window.history.replaceState({}, '', address);
     routeStore.set(matchRoute(address));
-    vi.spyOn(apiClient, 'getDecks').mockResolvedValue({ decks: [] });
+    vi.spyOn(apiClient, 'getDecks').mockResolvedValue({ decks });
     vi.spyOn(apiClient, 'getDeckQueueCounts').mockResolvedValue({ decks: [] });
+    vi.spyOn(apiClient, 'getDeckDownloadSize').mockResolvedValue({ gzip_bytes: 0, media_bytes: 0 });
     vi.spyOn(apiClient, 'getShareInvites').mockResolvedValue({ invites: [] } as never);
     const target = document.createElement('div');
     document.body.appendChild(target);
@@ -75,14 +78,15 @@ describe('desktop sync entry', () => {
     expect(link?.textContent).toContain('同步');
   });
 
-  it('shows only the status in the deck list header', async () => {
+  it('opens settings from the Sync button next to the overall status', async () => {
     const target = await mountDecks('/decks');
-    const header = target.querySelector('header');
-    expect(header).not.toBeNull();
-    expect(header!.textContent).toContain('已同步');
-    const labels = Array.from(header!.querySelectorAll('button')).map((button) => button.textContent?.trim());
-    expect(labels).toContain('已同步');
-    expect(labels).not.toContain('同步');
+    const header = target.querySelector('header')!;
+    expect(header.textContent).toContain('已同步');
+    const button = header.querySelector<HTMLButtonElement>('[data-testid="deck-list-sync"]')!;
+    expect(button.textContent).toContain('同步');
+    button.click();
+    await flush();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('卡组同步');
   });
 
   it('opens the sync dialog from the sidebar link while already on the deck list', async () => {
@@ -121,15 +125,124 @@ describe('desktop sync entry', () => {
     manage?.click();
     await flush();
     const labels = Array.from(dialog.querySelectorAll('input[type="checkbox"]')).map(input => input.getAttribute('aria-label'));
-    expect(labels).toContain('自动同步 新版');
-    expect(labels).toContain('自动同步 旧版');
-    expect(labels).not.toContain('自动同步 未下载');
+    expect(labels).toContain('选择 新版');
+    expect(labels).toContain('选择 旧版');
+    expect(labels).not.toContain('选择 未下载');
     expect(Array.from(dialog.querySelectorAll('button')).filter(button => button.textContent?.trim() === '下载')).toHaveLength(1);
     expect(Array.from(dialog.querySelectorAll('button')).some(button => button.textContent?.trim() === '同步')).toBe(false);
     expect(request).toHaveBeenCalled();
     deckReports.set([{id:'d1',status:'conflicts',reason:'media_conflict',pulled:0,pushed:0,conflicts:1,pending:0,skipped:0}]);
     await flush();
     expect(dialog.textContent).toContain('两端同名媒体的内容不同');
+  });
+
+  it('shows download immediately when a cached replica is deleted locally', async () => {
+    await mountDecks('/decks?sync=1', [{
+      id: 'local-board', name: '板子', description: '', new_per_day: 20, reviews_per_day: 200,
+      preset_id: 'preset', created_at: '', role: 'owner',
+    }]);
+    const request = vi.spyOn(apiClient, 'request').mockResolvedValue({
+      status: 'ready', Legacy: false, ContentOnly: false, Pulled: 0, Pushed: 0, Conflicts: 0,
+      decks: [{ id: 'd1', name: '板子', local_id: 'local-board', downloaded: true, native: true }],
+    });
+    vi.spyOn(apiClient, 'deleteDeck').mockResolvedValue({ deleted: true });
+    deckReports.set([{ id: 'd1', status: 'complete', pulled: 0, pushed: 0, conflicts: 0, pending: 0, skipped: 0 }]);
+    const button = (label: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+      .find(element => element.textContent?.trim() === label);
+    button('管理卡组')!.click();
+    await flush();
+    expect(document.querySelector('[aria-label="选择 板子"]')).not.toBeNull();
+
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush();
+    document.querySelector<HTMLButtonElement>('[data-testid="deck-delete-btn-local-board"]')!.click();
+    await flush();
+    document.querySelector<HTMLButtonElement>('[data-testid="deck-delete-confirm"]')!.click();
+    await flush();
+    navigate('/decks?sync=1');
+    await flush();
+    expect(button('下载')).toBeDefined();
+    expect(document.querySelector('[aria-label="选择 板子"]')).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a one-time sync for checked downloads when auto sync is off', async () => {
+    autoState.update(state => ({ ...state, selected: [], status: 'connected' }));
+    const requests = vi.spyOn(apiClient, 'request')
+      .mockResolvedValueOnce({ status: 'ready', Pulled: 0, Pushed: 0, Conflicts: 0,
+        decks: [{ id: 'd1', name: '英语', downloaded: true, native: true }] })
+      .mockResolvedValueOnce({ status: 'synced', Pulled: 0, Pushed: 1, Conflicts: 0 });
+    await mountDecks('/decks?sync=1');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const button = (label: string) => Array.from(dialog.querySelectorAll('button'))
+      .find(element => element.textContent?.trim() === label)!;
+    button('查看服务器卡组').click();
+    await flush();
+    expect(button('立即同步').disabled).toBe(true);
+    dialog.querySelector<HTMLInputElement>('[aria-label="选择 英语"]')!.click();
+    await flush();
+    expect(button('立即同步').disabled).toBe(false);
+    button('立即同步').click();
+    await flush();
+    expect(requests).toHaveBeenLastCalledWith('/api/v1/client/sync', expect.objectContaining({
+      body: JSON.stringify({ action: 'manual', selected: ['d1'] }),
+    }));
+    expect(dialog.textContent).toContain('上传 1 条');
+    expect(dialog.textContent).toContain('自动同步尚未启用');
+  });
+
+  it('shows replica status on its deck row and only syncs the row that is clicked', async () => {
+    autoState.update(state => ({ ...state, selected: [], status: 'connected' }));
+    const row = (id: string, name: string) => ({
+      id, name, description: '', new_per_day: 20, reviews_per_day: 200,
+      preset_id: 'preset', created_at: '', role: 'owner' as const,
+    });
+    replicaDecks.set([
+      { id: 'remote-english', local_id: 'local-english', name: '英语', downloaded: true, native: true },
+      { id: 'remote-board', local_id: 'local-board', name: '板子', downloaded: true, native: true },
+    ]);
+    const automatic = { id: 'remote-english', mode: 'auto' as const, status: 'failed', reason: 'reauthorize',
+      last_success: '2026-12-22T09:00:00Z', finished_at: '2026-12-22T09:30:00Z', pulled: 0, pushed: 0, conflicts: 0, pending: 0, skipped: 0 };
+    deckReports.set([automatic]);
+    localSyncChanges.set({ 'remote-english': true });
+    const requests = vi.spyOn(apiClient, 'request').mockResolvedValueOnce({
+      status: 'synced', Pulled: 0, Pushed: 1, Conflicts: 0, local_changes: { 'remote-english': false },
+      reports: [{ ...automatic, mode: 'manual', status: 'complete', reason: undefined, last_success: '2026-12-22T10:00:00Z', finished_at: '2026-12-22T10:00:00Z', pushed: 1 }],
+    });
+    const target = await mountDecks('/decks', [row('local-english', '英语'), row('local-board', '板子'), row('local-only', '本地')]);
+    const english = target.querySelector<HTMLButtonElement>('[data-testid="deck-manual-sync-local-english"]')!;
+    const status = target.querySelector<HTMLButtonElement>('[data-testid="deck-sync-status-local-english"]')!;
+    const details = () => document.querySelector('[data-testid="deck-sync-details-local-english"]');
+    expect(status.textContent).toContain('同步失败');
+    expect(status.textContent).not.toContain('授权失效或权限不足');
+    expect(status.querySelector('time')?.dateTime).toBe('2026-12-22T09:30:00Z');
+    expect(details()).toBeNull();
+    expect(target.querySelector('[data-testid="deck-manual-sync-local-only"]')).toBeNull();
+
+    status.click();
+    await flush();
+    expect(details()?.textContent).toContain('自动同步');
+    expect(details()?.textContent).toContain('手动同步');
+    expect(details()?.textContent).toContain('授权失效或权限不足');
+    expect(details()?.textContent).toContain('本地有待同步改动');
+    expect(requests).not.toHaveBeenCalled();
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush();
+
+    english.click();
+    await flush();
+    expect(requests).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveBeenLastCalledWith('/api/v1/client/sync', expect.objectContaining({
+      body: JSON.stringify({ action: 'manual', selected: ['remote-english'] }),
+    }));
+    expect(status.textContent).toContain('已同步');
+    status.click();
+    await flush();
+    expect(Array.from(details()!.querySelectorAll('time'), time => time.dateTime)).toEqual(['2026-12-22T09:30:00Z', '2026-12-22T09:00:00Z', '2026-12-22T10:00:00Z']);
+    expect(details()?.textContent).toContain('上次同步时一致');
+    expect(details()?.textContent).toContain('授权失效或权限不足');
+    expect(target.querySelector('[data-testid="deck-sync-status-local-board"]')?.textContent).toContain('暂无记录');
+    expect(target.querySelector('header')?.textContent).toContain('已同步 1/2');
   });
 
 });
