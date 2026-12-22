@@ -2,19 +2,31 @@
 
 The clients embed the existing Go HTTP application (including its
 compiled Svelte assets) in Tauri 2 over a C ABI. The Go runtime and the
-WebKit view live in the same application process; there is no Go sidecar
+platform webview live in the same application process; there is no Go sidecar
 and no required browser/runtime installation. This avoids maintaining a
 second implementation of note types, rendering and review scheduling.
 
 ## Build and run
 
-Apple Silicon macOS, Xcode command-line tools, Go, Rust/cargo, Node and the
-frontend dependencies are required.
+The macOS build requires Apple Silicon and Xcode command-line tools. The Windows
+build requires Go, Rust/cargo, Node, a GCC-compatible CGO toolchain and the
+frontend dependencies.
 
 ```sh
 npm --prefix frontend ci
 ./tools/client/build-macos.sh
 open "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/engram-preview/Engram Preview.app"
+```
+
+Windows builds use the same in-process Go core and Tauri shell. Run the PowerShell script from
+the repository on a Windows host with Go, Node, Rust, the GNU Rust target and a GCC-compatible
+CGO toolchain installed. The optional `-Package` switch creates an NSIS installer through the
+Tauri CLI.
+
+```powershell
+npm --prefix frontend ci
+.\tools\client\build-windows.ps1
+.\tools\client\build-windows.ps1 -Package
 ```
 
 The app and DMG are written to `engram-preview/` in the main checkout, including
@@ -42,7 +54,7 @@ a production version needs a hardened, device-specific bootstrap scheme.
 | Platform | Shell | Planned core binding |
 | --- | --- | --- |
 | macOS | Tauri/WKWebView | Go C archive (implemented) |
-| Windows | Tauri/WebView2 | Go C ABI, platform library and toolchain |
+| Windows | Tauri/WebView2 | Go C archive linked by the GNU Rust target |
 | Android | Tauri/Android WebView | Go mobile binding via Kotlin plugin |
 | iOS | Tauri/WKWebView | Go C archive |
 
