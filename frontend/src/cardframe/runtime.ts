@@ -61,6 +61,9 @@ export interface ShowMessage {
    */
   focus: boolean;
   roamShortcuts: boolean;
+  roamDrag: boolean;
+  bounded: boolean;
+  cardId?: string;
   previewImages?: boolean;
   answerOnly?: boolean;
 }
@@ -110,7 +113,26 @@ function parseShow(data: Record<string, unknown>): ShowMessage | null {
   const avTags = Array.isArray(data.avTags) ? data.avTags.filter(isAVTag) : [];
   const seq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : 0;
   const focus = typeof data.focus === 'boolean' ? data.focus : true;
-  return { type: 'show', html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, seq, focus, roamShortcuts: data.roamShortcuts === true, previewImages: data.previewImages === true, answerOnly: data.answerOnly === true };
+  const roamShortcuts = data.roamShortcuts === true;
+  return {
+    type: 'show',
+    html,
+    css,
+    bodyClass,
+    side,
+    mediaBase,
+    autoplay,
+    avTags,
+    ordinal,
+    seq,
+    focus,
+    roamShortcuts,
+    roamDrag: typeof data.roamDrag === 'boolean' ? data.roamDrag : roamShortcuts,
+    bounded: data.bounded === true,
+    ...(isString(data.cardId) && data.cardId !== '' ? { cardId: data.cardId } : {}),
+    previewImages: data.previewImages === true,
+    answerOnly: data.answerOnly === true,
+  };
 }
 
 function containsMath(html: string): boolean {
@@ -144,6 +166,9 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   let dark = false;
   let autoplay = false;
   let roamShortcuts = false;
+  let roamDragEnabled = false;
+  let bounded = false;
+  let lastCardId: string | undefined;
   let shownSeq = 0;
   let previewImages = false;
   let lastHeight = -1;
@@ -161,7 +186,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     parent?.postMessage(message, '*');
   }
 
-  const roamDrag = trackRoamDrag(doc.documentElement, () => roamShortcuts, message => {
+  const roamDrag = trackRoamDrag(doc.documentElement, () => roamDragEnabled, message => {
     post({ type: 'roam-drag', seq: shownSeq, ...message });
   });
 
@@ -290,8 +315,13 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
     shownSeq = message.seq;
     autoplay = message.autoplay;
     roamShortcuts = message.roamShortcuts;
-    doc.documentElement.classList.toggle('roam-draggable', roamShortcuts);
+    roamDragEnabled = message.roamDrag;
+    bounded = message.bounded;
+    doc.documentElement.classList.toggle('roam-draggable', roamDragEnabled);
+    doc.documentElement.classList.toggle('roam-bounded', bounded);
     previewImages = message.previewImages === true;
+    const cardChanged = message.cardId !== undefined && message.cardId !== lastCardId;
+    if (message.cardId !== undefined) lastCardId = message.cardId;
 
     side = message.side;
     bodyBase = message.bodyClass;
@@ -360,6 +390,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
       }
     }
     if (message.side === 'question' && message.focus) focusAnswer(nextRoot);
+    if (cardChanged) win.scrollTo(0, 0);
     win.onShownHook?.();
     // Autoplay follows the deck setting and starts only the tags this face adds: on the answer side the question's
     // tags, carried in by {{FrontSide}}, are already markers with side q and are not replayed.
@@ -434,7 +465,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
           // the placeholder must not outlive the attempt.
           // The height goes out first, measured now: the resize observer may report only after this message, and the
           // parent scrolls to `answerTop` on `shown`, which needs the frame already at its new height.
-          if (root) postHeight(Math.ceil(contentBoxHeight(root) + bodyInset()));
+          if (root && !message.bounded) postHeight(Math.ceil(contentBoxHeight(root) + bodyInset()));
           post({ type: 'shown', seq: message.seq, answerTop: message.side === 'answer' ? answerOffset() : null });
         }
         return;
@@ -582,6 +613,7 @@ export function createRuntime(options: FrameRuntimeOptions = {}): FrameRuntime {
   const ResizeObserverCtor = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
   if (root && typeof ResizeObserverCtor === 'function') {
     observer = new ResizeObserverCtor((entries) => {
+      if (bounded) return;
       for (const entry of entries) {
         postHeight(Math.ceil(entry.contentRect.height + bodyInset()));
       }

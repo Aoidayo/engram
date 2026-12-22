@@ -48,7 +48,10 @@
   const FOCUS_ROUTES = new Set(['review']);
 
   const routeName = $derived($routeStore.route?.name ?? '');
-  const readingStage = $derived(routeName === 'review' || routeName === 'roam' && Boolean($routeStore.query.deck));
+  // Roam writes its selected deck with replaceAddress, which deliberately leaves the route store
+  // untouched so the view is not remounted. Key the backdrop off the route itself; otherwise the
+  // page canvas stays white while the roam header and controls use the reading-stage colour.
+  const readingStage = $derived(routeName === 'review' || routeName === 'roam');
   const signedOut = $derived($authStore.initialized && !$authStore.authenticated);
   const layout = $derived<'sidebar' | 'focus' | 'bare'>(
     BARE_ROUTES.has(routeName) || signedOut ? 'bare' : FOCUS_ROUTES.has(routeName) ? 'focus' : 'sidebar'

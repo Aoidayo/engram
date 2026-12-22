@@ -286,6 +286,42 @@ describe('CardFrame inbound messages', () => {
     expect(frame(target).style.height).toBe('250px');
   });
 
+  it('keeps a bounded roam frame at full height and ignores reported content heights', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    instance = mount(CardFrame, {
+      target,
+      props: {
+        html: '<p>roam face</p>',
+        css: '',
+        bodyClass: 'card',
+        side: 'question',
+        mediaBase: '/fm/token/',
+        roamShortcuts: true,
+        roamDrag: false,
+        boundedHeight: true,
+        cardId: 'card-1',
+      },
+    });
+    flushSync();
+    const element = frame(target);
+    expect(element.style.height).toBe('100%');
+    expect(element.getAttribute('data-bounded-height')).toBe('true');
+    const win = element.contentWindow!;
+    vi.spyOn(win, 'postMessage').mockImplementation(() => {});
+    receive(win, { type: 'ready' });
+    await flush();
+    expect(posted(win).find((message) => message.type === 'show')).toMatchObject({
+      roamShortcuts: true,
+      roamDrag: false,
+      bounded: true,
+      cardId: 'card-1',
+    });
+    receive(win, { type: 'height', px: 900 });
+    flushSync();
+    expect(element.style.height).toBe('100%');
+  });
+
   it('ignores a malformed height and a malformed key, and forwards a valid key', () => {
     const target = mountFrame();
     const win = frame(target).contentWindow!;

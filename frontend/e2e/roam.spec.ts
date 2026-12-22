@@ -46,6 +46,13 @@ test('the independent roam entry flips and browses one deck without review write
   await page.getByRole('option', { name: 'Roam deck', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/roam\\?deck=${deckId}$`));
   await expect(page.getByTestId('roam-focus-header')).toBeVisible();
+  // Selecting a deck writes the address without replacing the route store. The whole reading
+  // canvas must still use the same backdrop as the header and controls, with no white side rail.
+  const stage = page.locator('main').first();
+  await expect(stage).toHaveCSS('background-color', 'rgb(240, 239, 237)');
+  const stageBox = (await stage.boundingBox())!;
+  expect(stageBox.x).toBeLessThanOrEqual(0.5);
+  expect(stageBox.x + stageBox.width).toBeGreaterThanOrEqual((page.viewportSize()?.width ?? 0) - 0.5);
   await expect(sidebar).toHaveCount(0);
 
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
@@ -365,7 +372,7 @@ test('the edit button returns to the same card and reuses the full random sequen
   }
 });
 
-test('flipping a roaming card does not jump to the answer, while study still can', async ({ page }) => {
+test('flipping a roaming card scrolls inside its stable viewport, while study still scrolls the page', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 650 });
   await signIn(page);
   const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Roam scrolling deck' });
@@ -389,7 +396,19 @@ test('flipping a roaming card does not jump to the answer, while study still can
   await page.keyboard.press('Space');
   const iframe = page.locator('iframe[data-side="answer"]:visible');
   await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#answer')).toBeAttached();
-  await expect.poll(async () => (await iframe.boundingBox())?.height ?? 0).toBeGreaterThan(1000);
+  await expect.poll(async () => (await iframe.boundingBox())?.height ?? 0).toBeGreaterThan(120);
+  await expect.poll(async () => (await iframe.boundingBox())?.height ?? 0).toBeLessThan(650);
+  const scroll = await page.frameLocator('iframe[data-side="answer"]:visible').locator('html').evaluate((element) => {
+    const view = element.ownerDocument.defaultView!;
+    view.scrollTo(0, 500);
+    return {
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      scrollTop: Math.max(element.scrollTop, view.scrollY),
+    };
+  });
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight + 100);
+  expect(scroll.scrollTop).toBeGreaterThan(100);
   expect(await page.evaluate(() => window.scrollY)).toBeLessThan(100);
 
   await page.goto(`/review?deck=${id}`);
@@ -399,7 +418,7 @@ test('flipping a roaming card does not jump to the answer, while study still can
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(650);
 });
 
-test('the roaming controls stay at the same viewport position when the card face changes height', async ({ page }) => {
+test('the roaming controls stay fixed and long card faces scroll inside the reading viewport', async ({ page }) => {
   await signIn(page);
   const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Stable roam controls deck' });
   expect(deck.status).toBe(201);
@@ -421,30 +440,51 @@ test('the roaming controls stay at the same viewport position when the card face
     const { x, y, width, height } = el.getBoundingClientRect();
     return { x, y, width, height };
   });
-  const frameHeight = (side: string) => page.locator(`iframe[data-side="${side}"]`).evaluate(
+  const frameHeight = (side: string) => page.locator(`iframe[data-side="${side}"]:visible`).evaluate(
     (el) => el.getBoundingClientRect().height,
   );
   for (const size of [{ width: 1280, height: 650 }, { width: 390, height: 740 }]) {
     await page.setViewportSize(size);
     await page.goto(`/roam?deck=${id}`);
     await expect.poll(() => frameHeight('question')).toBeGreaterThan(0);
-    await expect.poll(() => frameHeight('answer')).toBeGreaterThan(1200);
+    await expect.poll(() => frameHeight('question')).toBeLessThan(size.height);
+    const questionHeight = await frameHeight('question');
     const front = await box();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(2);
 
     await page.getByTestId('roam-flip').click();
-    await expect.poll(() => frameHeight('answer')).toBeGreaterThan(1200);
+    await expect.poll(() => frameHeight('answer')).toBeGreaterThan(100);
+    await expect.poll(() => frameHeight('answer')).toBeLessThan(size.height);
     await expect.poll(box).toEqual(front);
+    const answerFrame = page.frameLocator('iframe[data-side="answer"]:visible');
+    const scrolled = await answerFrame.locator('html').evaluate((element) => {
+      const view = element.ownerDocument.defaultView!;
+      view.scrollTo(0, 420);
+      return {
+        maxScroll: element.scrollHeight - element.clientHeight,
+        top: Math.max(element.scrollTop, view.scrollY),
+      };
+    });
+    expect(scrolled.maxScroll).toBeGreaterThan(100);
+    expect(scrolled.top).toBeGreaterThan(50);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(2);
 
     await page.getByTestId('roam-flip').click();
-    await expect.poll(() => frameHeight('question')).toBeLessThan(200);
+    await expect.poll(() => frameHeight('question')).toBeGreaterThan(0);
+    expect(Math.abs((await frameHeight('question')) - questionHeight)).toBeLessThan(2);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(2);
     await expect.poll(box).toEqual(front);
     expect(Math.abs(front.y + front.height - size.height)).toBeLessThan(1);
     if (size.width < 768) {
+      const narrowCard = (await page.getByTestId('roam-card').boundingBox())!;
+      const narrowPrev = (await page.getByTestId('roam-drag-prev').boundingBox())!;
+      const narrowNext = (await page.getByTestId('roam-drag-next').boundingBox())!;
+      expect(narrowCard.x).toBeGreaterThanOrEqual(48);
+      expect(narrowCard.x + narrowCard.width).toBeLessThanOrEqual(size.width - 48);
+      expect(narrowPrev.x + narrowPrev.width).toBeLessThanOrEqual(narrowCard.x - 4);
+      expect(narrowNext.x).toBeGreaterThanOrEqual(narrowCard.x + narrowCard.width + 4);
       await expect(page.getByTestId('sidebar-drawer-trigger')).toHaveCount(0);
       await expect(page.getByTestId('roam-focus-progress')).toHaveText('1 / 1');
       await page.getByTestId('roam-focus-exit').click();
@@ -908,9 +948,9 @@ test('roam switches cards with directional paper motion and respects reduced mot
   expect(await slides()).toHaveLength(2);
 });
 
-test('mouse dragging follows the paper card, snaps back and navigates across the sandbox boundary', async ({ page }) => {
+test('edge and all drag modes turn cards along a fan arc without taking card body interaction', async ({ page }) => {
   await signIn(page);
-  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Mouse drag deck' });
+  const created = await api(page, 'POST', '/api/v1/decks', { name: 'Fan drag deck' });
   expect(created.status).toBe(201);
   const { id } = created.json as { id: string };
   const path = `/api/v1/decks/${id}`;
@@ -925,119 +965,221 @@ test('mouse dragging follows the paper card, snaps back and navigates across the
   expect(notes.json).toMatchObject({ created: 3 });
   await page.goto(`/roam?deck=${id}&order=created`);
   const card = page.getByTestId('roam-card');
+  const active = page.getByTestId('roam-active-frame');
+  const preview = page.getByTestId('roam-swipe-frame');
   const face = page.getByTestId('roam-active-frame').locator('iframe[data-side="question"]').contentFrame();
-  const neighborFace = page.getByTestId('roam-swipe-frame').locator('iframe').contentFrame().locator('#qa > p');
+  const neighborFace = preview.locator('iframe').contentFrame().locator('#qa > p');
   const hint = page.getByTestId('roam-swipe-hint');
+  const nextHandle = page.getByTestId('roam-drag-next');
+  const nextHint = page.getByTestId('roam-drag-next-hint');
+  const header = page.getByTestId('roam-drag-header');
   const question = face.locator('#qa > p');
   await expect(question).toHaveText('Drag first');
+  await expect(active).toHaveCount(1);
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByTestId('roam-neighbor')).toHaveCount(0);
   await expect(page.getByTestId('roam-warm-frame').locator('iframe').contentFrame().locator('#qa > p')).toHaveText('Drag second');
+  await expect(nextHandle).toBeVisible();
+  // The default edge mode keeps the top header as ordinary card chrome.
+  await expect(header).not.toHaveCSS('cursor', 'grab');
+  await expect(header).not.toHaveAttribute('data-roam-drag-zone', 'header');
+  await expect(nextHint).toHaveCSS('opacity', '0');
+  await nextHandle.hover();
+  await expect(nextHint).toHaveCSS('opacity', '1');
+  await expect(nextHint).toContainText(/侧边把手|side handle/);
   const cardWidth = (await card.boundingBox())!.width;
   const shortDistance = Math.ceil(cardWidth * 0.25);
   const longDistance = Math.ceil(cardWidth * 0.45);
-  const drag = async (x: number, y: number, distance: number) => {
+  const dragFrom = async (x: number, y: number, distance: number) => {
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + distance, y, { steps: 6 });
   };
+  const dragHandle = async (testId: string, distance: number, verticalRatio = 0.5) => {
+    const box = (await page.getByTestId(testId).boundingBox())!;
+    await dragFrom(box.x + box.width / 2, box.y + box.height * verticalRatio, distance);
+  };
+  const motion = () => card.evaluate((el) => ({
+    activeRotate: Number.parseFloat(el.style.getPropertyValue('--roam-active-rotate')) || 0,
+    previewRotate: Number.parseFloat(el.style.getPropertyValue('--roam-preview-rotate')) || 0,
+    previewOpacity: Number.parseFloat(el.style.getPropertyValue('--roam-preview-opacity')) || 0,
+  }));
+  const layers = async () => ({
+    active: Number.parseInt(await active.evaluate((el) => getComputedStyle(el).zIndex), 10),
+    preview: Number.parseInt(await preview.evaluate((el) => getComputedStyle(el).zIndex), 10),
+  });
+  const expectSheetsInsideStage = async () => {
+    const stage = (await card.boundingBox())!;
+    for (const locator of [active, preview]) {
+      const sheet = (await locator.boundingBox())!;
+      expect(sheet.y).toBeGreaterThanOrEqual(stage.y - 1);
+      expect(sheet.y + sheet.height).toBeLessThanOrEqual(stage.y + stage.height + 1);
+    }
+  };
+
+  // The default preference never turns the page from text inside the card.
   let box = (await question.boundingBox())!;
-  await drag(box.x + box.width / 2, box.y + box.height / 2, -shortDistance);
+  await dragFrom(box.x + box.width / 2, box.y + box.height / 2, -longDistance);
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await expect(preview).toHaveCount(0);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+
+  // Edge mode does not take the header or the empty side rail, only the visible handles.
+  let headerBox = (await header.boundingBox())!;
+  await dragFrom(headerBox.x + headerBox.width * 0.35, headerBox.y + headerBox.height / 2, -shortDistance);
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+  const cardBox = (await card.boundingBox())!;
+  await dragFrom(cardBox.x + cardBox.width - 4, cardBox.y + cardBox.height - 24, -shortDistance);
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag first');
+
+  // The visible side handle drags, previews the target and snaps back below the threshold.
+  await dragHandle('roam-drag-next', -shortDistance);
   await expect(card).toHaveAttribute('data-roam-dragging', 'true');
-  expect(await card.evaluate(el => el.style.transform)).toContain('translateX(-');
+  const shortMotion = await motion();
+  expect(shortMotion.activeRotate).toBeLessThan(-1);
+  expect(shortMotion.previewRotate).toBeGreaterThan(1);
+  expect(shortMotion.previewOpacity).toBe(1);
   await expect(hint).toHaveAttribute('data-armed', 'false');
+  await expect(preview).toBeVisible();
   await expect(neighborFace).toHaveText('Drag second');
+  expect((await layers()).active).toBeGreaterThan((await layers()).preview);
+  expect(await page.getByTestId('roam-controls').evaluate((el) => Number.parseInt(getComputedStyle(el).zIndex, 10)))
+    .toBeGreaterThan(await preview.evaluate((el) => Number.parseInt(getComputedStyle(el).zIndex, 10)));
+  await expectSheetsInsideStage();
   await page.mouse.up();
   await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
   await expect(question).toHaveText('Drag first');
-  await expect(card).toHaveCSS('transform', 'none');
+  await expect(preview).toHaveCount(0);
+  expect(await active.evaluate((el) => getComputedStyle(el).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
 
-  box = (await card.boundingBox())!;
-  await drag(box.x + box.width / 2, box.y + 10, -longDistance);
+  // Reaching the threshold brings the incoming target forward, then commits on release.
+  await dragHandle('roam-drag-next', -longDistance);
   await expect(card).toHaveAttribute('data-roam-dragging', 'true');
   await expect(hint).toHaveAttribute('data-armed', 'true');
   await expect(neighborFace).toHaveText('Drag second');
-  const nextPreviewY = (await neighborFace.boundingBox())!.y;
-  expect(Math.abs(nextPreviewY - (await question.boundingBox())!.y)).toBeLessThan(1);
+  expect(await active.evaluate((el) => getComputedStyle(el).transform)).not.toBe(
+    await preview.evaluate((el) => getComputedStyle(el).transform),
+  );
+  expect((await layers()).preview).toBeGreaterThan((await layers()).active);
+  await expectSheetsInsideStage();
   await page.mouse.up();
   await expect(question).toHaveText('Drag second');
-  await expect(card).toHaveCSS('transform', 'none');
-  expect(Math.abs((await question.boundingBox())!.y - nextPreviewY)).toBeLessThan(1);
+  await expect(preview).toHaveCount(0);
 
-  box = (await question.boundingBox())!;
-  await drag(box.x + box.width / 2, box.y + box.height / 2, longDistance);
+  await dragHandle('roam-drag-prev', longDistance);
   await expect(card).toHaveAttribute('data-roam-dragging', 'true');
   await expect(hint).toHaveAttribute('data-armed', 'true');
   await expect(neighborFace).toHaveText('Drag first');
-  const previousPreviewY = (await neighborFace.boundingBox())!.y;
-  expect(Math.abs(previousPreviewY - (await question.boundingBox())!.y)).toBeLessThan(1);
   await page.mouse.up();
   await expect(question).toHaveText('Drag first');
-  await expect(card).toHaveCSS('transform', 'none');
-  expect(Math.abs((await question.boundingBox())!.y - previousPreviewY)).toBeLessThan(1);
+  await expect(preview).toHaveCount(0);
 
-  box = (await question.boundingBox())!;
-  await drag(box.x + box.width / 2, box.y + box.height / 2, longDistance);
+  // At the first card, dragging toward the previous side gives resistance and no preview.
+  await dragHandle('roam-drag-next', longDistance);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  await expect(hint).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
+  expect((await motion()).activeRotate).toBeGreaterThan(0);
   await page.mouse.up();
   await expect(question).toHaveText('Drag first');
-  await expect(card).toHaveCSS('transform', 'none');
-
-  const code = (await face.locator('pre').boundingBox())!;
-  await drag(code.x + code.width / 2, code.y + code.height / 2, -longDistance);
   await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
-  await page.mouse.up();
-  await expect(question).toHaveText('Drag first');
   await expect(page.getByTestId('roam-focus-progress')).toHaveText('1 / 3');
 
-  box = (await question.boundingBox())!;
-  await page.keyboard.down('Shift');
-  await drag(box.x + box.width / 2, box.y + box.height / 2, -longDistance);
-  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
-  await page.mouse.up();
-  await page.keyboard.up('Shift');
-  await expect(question).toHaveText('Drag first');
-  await page.getByTestId('roam-flip').click();
-  await expect(page.frameLocator('iframe[data-side="answer"]:visible').locator('#qa')).toContainText('Answer');
-
-  // Enter in the middle without a retained card and reverse the same gesture before release.
-  await page.goto(`/roam?deck=${id}&order=created&at=2`);
-  await expect(question).toHaveText('Drag second');
-  box = (await question.boundingBox())!;
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  await drag(x, y, -longDistance);
-  await expect(neighborFace).toHaveText('Drag third');
-  await expect(hint).toHaveAttribute('data-armed', 'true');
-  await page.mouse.move(x + shortDistance, y, { steps: 10 });
-  await expect(neighborFace).toHaveText('Drag first');
-  await expect(hint).toHaveAttribute('data-armed', 'false');
-  await page.mouse.move(x + longDistance, y, { steps: 6 });
-  await expect(hint).toHaveAttribute('data-armed', 'true');
-  await page.mouse.up();
-  await expect(question).toHaveText('Drag first');
-  await expect(hint).toBeHidden();
-  await expect(card).toHaveCSS('transform', 'none');
-
-  // Both device preferences survive a reload and change the live gesture.
+  // Drag area, distance and tilt are device preferences.
   await page.goto('/settings');
+  const dragArea = page.getByTestId('settings-roam-drag-area');
   const distance = page.getByTestId('settings-roam-swipe');
   const tilt = page.getByTestId('settings-roam-tilt');
+  await expect(dragArea).toHaveText(/边缘模式|Edge mode/);
   await expect(distance).toHaveText('40%');
   await expect(tilt).toHaveText('0°');
+  await dragArea.click();
+  await page.getByRole('option', { name: /^(全部模式|All mode)$/ }).click();
   await distance.click();
   await page.getByRole('option', { name: '20%', exact: true }).click();
   await tilt.click();
   await page.getByRole('option', { name: '4°', exact: true }).click();
   await page.reload();
+  await expect(dragArea).toHaveText(/全部模式|All mode/);
   await expect(distance).toHaveText('20%');
   await expect(tilt).toHaveText('4°');
-  await page.goto(`/roam?deck=${id}&order=created`);
-  await expect(question).toHaveText('Drag first');
+  const shortAllDistance = Math.ceil(cardWidth * 0.15);
+
+  // All mode adds the top header and the whole side rails; the body remains interactive.
+  await page.goto(`/roam?deck=${id}&order=created&at=2`);
+  await expect(question).toHaveText('Drag second');
+  await expect(header).toHaveCSS('cursor', 'grab');
+  await expect(header).toHaveAttribute('data-roam-drag-zone', 'header');
+  await expect(nextHandle).toBeVisible();
   box = (await question.boundingBox())!;
-  await drag(box.x + box.width / 2, box.y + box.height / 2, -shortDistance);
-  await expect(hint).toHaveAttribute('data-armed', 'true');
-  await expect(page.getByTestId('roam-active-frame')).toHaveCSS('rotate', '-4deg');
-  await expect(neighborFace).toHaveText('Drag second');
-  await expect(page.getByTestId('roam-swipe-frame')).not.toHaveCSS('rotate', '0deg');
+  await dragFrom(box.x + box.width / 2, box.y + box.height / 2, -shortDistance);
+  await expect(card).not.toHaveAttribute('data-roam-dragging', 'true');
+  await expect(preview).toHaveCount(0);
   await page.mouse.up();
   await expect(question).toHaveText('Drag second');
-  await expect(page.getByTestId('roam-active-frame')).toHaveCSS('rotate', '0deg');
+
+  headerBox = (await header.boundingBox())!;
+  await dragFrom(headerBox.x + headerBox.width * 0.35, headerBox.y + headerBox.height / 2, -shortAllDistance);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  await expect(neighborFace).toHaveText('Drag third');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag second');
+  await expect(preview).toHaveCount(0);
+
+  // The whole right rail below the header starts a drag, not only its centre pill.
+  await dragHandle('roam-drag-next', -shortAllDistance, 0.9);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  await expect(neighborFace).toHaveText('Drag third');
+  const shortAllMotion = await motion();
+  expect(shortAllMotion.activeRotate).toBeLessThan(-1);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag second');
+  await expect(preview).toHaveCount(0);
+
+  // The header can also cross the threshold, while preserving its Edit button.
+  await dragFrom(headerBox.x + headerBox.width * 0.35, headerBox.y + headerBox.height / 2, -longDistance);
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await expect(neighborFace).toHaveText('Drag third');
+  expect((await layers()).preview).toBeGreaterThan((await layers()).active);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag third');
+  await expect(preview).toHaveCount(0);
+
+  // The full left rail in all mode can pull the previous card back.
+  const handleBox = (await nextHandle.boundingBox())!;
+  const handleX = handleBox.x + handleBox.width / 2;
+  const handleY = handleBox.y + handleBox.height / 2;
+  await dragHandle('roam-drag-prev', longDistance, 0.9);
+  await expect(card).toHaveAttribute('data-roam-dragging', 'true');
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await expect(neighborFace).toHaveText('Drag second');
+  const tiltedMotion = await motion();
+  expect(tiltedMotion.activeRotate).toBeGreaterThan(4);
+  expect(tiltedMotion.previewRotate).toBeLessThan(0);
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag second');
+  await expect(preview).toHaveCount(0);
+
+  // Dragging the centre handle to the next card and reversing before release flips the preview.
+  await dragFrom(handleX, handleY, -longDistance);
+  await expect(neighborFace).toHaveText('Drag third');
+  await expect(preview).toBeVisible();
+  await page.mouse.move(handleX + longDistance, handleY, { steps: 10 });
+  await expect(neighborFace).toHaveText('Drag first');
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await page.mouse.move(handleX - shortDistance, handleY, { steps: 10 });
+  await expect(neighborFace).toHaveText('Drag third');
+  await page.mouse.up();
+  await expect(question).toHaveText('Drag third');
+  await expect(preview).toHaveCount(0);
+  await expect(active).toHaveCount(1);
+
+  // Clicking Edit inside the draggable header still opens the card editor rather than dragging.
+  await page.getByTestId('roam-edit').click();
+  await expect(page.getByTestId('note-editor-form')).toBeVisible();
 });

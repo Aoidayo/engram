@@ -1,8 +1,13 @@
 export type RoamDrag = { phase: 'start' | 'move' | 'end' | 'cancel'; delta: number };
 
+export interface RoamDragOptions {
+  /** Whether a pointer down on this element may start a drag. */
+  allowStart?: (target: Element, event: PointerEvent) => boolean;
+}
+
 // The parent page and sandbox use the same gesture rules. Screen coordinates
 // stay stable when the parent moves the entire card, including its iframe.
-export function trackRoamDrag(root: HTMLElement, enabled: () => boolean, report: (message: RoamDrag) => void) {
+export function trackRoamDrag(root: HTMLElement, enabled: () => boolean, report: (message: RoamDrag) => void, options: RoamDragOptions = {}) {
   const doc = root.ownerDocument;
   const win = doc.defaultView!;
   let pointer: { id: number; target: Element; x: number; y: number; active: boolean } | undefined;
@@ -24,9 +29,19 @@ export function trackRoamDrag(root: HTMLElement, enabled: () => boolean, report:
     if (!enabled() || !event.isTrusted || event.defaultPrevented || event.pointerType !== 'mouse' || event.button !== 0 ||
       event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
-    if (!(target instanceof Element) || (target instanceof HTMLElement && target.isContentEditable) || target.closest(
-      'a[href], button, input, textarea, select, label, summary, [contenteditable], [role="button"], [role="textbox"], [role="checkbox"], [role="radio"], [role="slider"], pre, code, table, [data-card-table-scroll], img, svg, canvas, video, audio, iframe, [draggable="true"]',
-    )) return;
+    if (!(target instanceof Element)) return;
+    const directHandle = target.closest('[data-roam-drag-handle]');
+    const control = target.closest(
+      'a[href], button, input, textarea, select, label, summary, [contenteditable], [role="button"], [role="textbox"], [role="checkbox"], [role="radio"], [role="slider"], [draggable="true"]',
+    );
+    // A page-turn rail is itself a button and may start dragging. Controls inside another
+    // drag region (for example the Edit button in the card header) keep their normal action.
+    if (control && control !== directHandle) return;
+    if (target instanceof HTMLElement && target.isContentEditable) return;
+    // Content inside the ordinary body keeps its own selection/scroll behaviour. Decorative
+    // SVG/picture descendants inside an explicit drag button are allowed through above.
+    if (!directHandle && target.closest('pre, code, table, [data-card-table-scroll], img, svg, canvas, video, audio, iframe')) return;
+    if (options.allowStart && !options.allowStart(target, event)) return;
     pointer = { id: event.pointerId, target, x: event.screenX, y: event.screenY, active: false };
   }
 

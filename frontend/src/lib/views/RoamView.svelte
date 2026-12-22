@@ -14,7 +14,7 @@
   import { preloadRoamMedia, roamMediaURL } from '../roam-preload';
   import { roamShortcut, roamShortcutForEvent, type RoamShortcut } from '../roam-shortcuts';
   import { trackRoamDrag, type RoamDrag } from '../roam-drag';
-  import { storedRoamSwipePercent, storedRoamTilt } from '../roam-preferences';
+  import { storedRoamAnimationPreset, storedRoamDragArea, storedRoamSwipePercent, storedRoamTilt } from '../roam-preferences';
   import { withParam, withReturn } from '../return-to';
   import { navigate, replaceAddress, routeStore } from '../router';
   import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
@@ -105,14 +105,21 @@
   let swipeOffset = 0;
   let dragThreshold = 0;
   let dragTilt = 0;
-  let outgoingTilt = 0;
-  let incomingTilt = 0;
+  let dragRadius = 0;
+  let dragMaxOffset = 0;
+  let activeMotionTransform = 'none';
+  let previewMotionTransform = 'none';
+  let previewMotionOpacity = 0;
+  let activeMotionScale = 1;
   let swipeArrival = $state(false);
-  const swipeGap = 12;
   let recent = $state<RememberedFace | null>(null);
   let displayedIndex = 0;
   let cardSurface = $state<HTMLDivElement>();
-  let cardSlide: Animation | undefined;
+  let cardAnimations: Animation[] = [];
+  const DRAG_LIMIT_RATIO = 0.78;
+  const FAN_RADIUS_RATIO = 2.6;
+  const allDragAreas = storedRoamDragArea() === 'all';
+  const animationPreset = storedRoamAnimationPreset();
   let dragSource: HTMLElement | undefined;
   let pendingIndex = 0;
   let pendingKeepPrevious = false;
@@ -214,7 +221,7 @@
 
   function resetSession(bookmark: RoamBookmark = { index: 0 }, retainCard = false): void {
     clearDrag();
-    cardSlide?.cancel();
+    cancelCardMotion();
     requestToken++;
     resetDownload();
     cancelRequestedAnswer();
@@ -405,7 +412,7 @@
     downloadedPages = cache;
     // In-flight navigation and old preloaded frames must not bring back a deleted or edited card.
     clearDrag();
-    cardSlide?.cancel();
+    cancelCardMotion();
     requestToken++;
     clearTimeout(frameFallback);
     pages = new Map();
@@ -740,7 +747,7 @@
   async function show(requestedIndex: number, retryOnChange = true, prefetched?: Promise<DeckPreviewCardsResponse | null>, previewCard?: DeckPreviewCard): Promise<void> {
     // Keep a committed swipe at its release position until the target sandbox is ready.
     if (!swipe?.committed) clearDrag();
-    cardSlide?.cancel();
+    cancelCardMotion();
     const token = ++requestToken;
     checkingAnswer = false;
     checkFailed = false;
@@ -874,16 +881,153 @@
     return !!card && cardShown && !cardLoading && !questionsOpen && !tagsOpen && !imagePreview && !checkingAnswer && !preparedAnswer?.requested;
   }
 
+  function cancelCardMotion(): void {
+    for (const animation of cardAnimations) {
+      try { animation.cancel(); } catch { /* Already finished or canceled. */ }
+    }
+    cardAnimations = [];
+  }
+
+  function sheetElement(surface: HTMLElement, name: 'active' | 'preview'): HTMLElement | null {
+    return surface.querySelector<HTMLElement>(`[data-roam-sheet="${name}"]`);
+  }
+
+  function sheetAngle(dx: number, radius: number): number {
+    const ratio = Math.max(-1, Math.min(1, dx / Math.max(radius, 1)));
+    return Math.asin(ratio) * 180 / Math.PI;
+  }
+
+  function fitSheetScale(width: number, height: number, angle: number): number {
+    const radians = Math.abs(angle) * Math.PI / 180;
+    const rotatedWidth = width * Math.cos(radians) + height * Math.sin(radians);
+    const rotatedHeight = width * Math.sin(radians) + height * Math.cos(radians);
+    return Math.min(1, width / Math.max(rotatedWidth, 1), height / Math.max(rotatedHeight, 1));
+  }
+
+  function sheetMotion(dx: number, radius: number, extraAngle: number, width: number, height: number): { x: number; y: number; angle: number; scale: number } {
+    const progress = Math.min(1, Math.abs(dx) / Math.max(width * DRAG_LIMIT_RATIO, 1));
+    const direction = Math.sign(dx) || 1;
+    const angle = animationPreset === 'fan' ? sheetAngle(dx, radius) + extraAngle
+      : animationPreset === 'stack' ? direction * 5 * progress
+      : animationPreset === 'page' ? direction * 2 * progress
+      : 0;
+    const scale = animationPreset === 'zoom' || animationPreset === 'depth'
+      ? Math.max(0.92, 1 - progress * 0.08)
+      : animationPreset === 'stack' ? 1 - progress * 0.04
+      : animationPreset === 'slide' ? 1 : fitSheetScale(width, height, angle);
+    const y = animationPreset === 'stack' ? progress * 10 : 0;
+    return {
+      x: dx,
+      y,
+      angle,
+      scale,
+    };
+  }
+
+  function sheetTransform(x: number, y: number, angle: number, scale: number): string {
+    if (animationPreset === 'paper') {
+      const progress = Math.min(1, Math.abs(x) / Math.max(dragMaxOffset, 1));
+      return `perspective(1200px) translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0px) rotateY(${(-Math.sign(x || 1) * 14 * progress).toFixed(2)}deg) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+    }
+    if (animationPreset === 'page') {
+      const progress = Math.min(1, Math.abs(x) / Math.max(dragMaxOffset, 1));
+      return `perspective(1400px) translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0px) rotateY(${(-Math.sign(x || 1) * 8 * progress).toFixed(2)}deg) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+    }
+    return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0px) rotate(${angle.toFixed(2)}deg) scale(${scale.toFixed(3)})`;
+  }
+
+  function applyDragTransforms(surface: HTMLElement, offset: number, available: boolean): void {
+    const width = Math.max(surface.clientWidth, 1);
+    const height = Math.max(surface.clientHeight, 1);
+    const radius = dragRadius || width * FAN_RADIUS_RATIO;
+    const maxOffset = dragMaxOffset || width * DRAG_LIMIT_RATIO;
+    const sign = Math.sign(offset);
+    const progress = maxOffset > 0 ? Math.min(1, Math.abs(offset) / maxOffset) : 0;
+    const active = sheetMotion(offset, radius, sign * dragTilt * progress, width, height);
+    activeMotionTransform = sheetTransform(active.x, active.y, active.angle, active.scale);
+    activeMotionScale = active.scale;
+
+    // The incoming sheet starts on the opposite side of the same pivot and rotates with the
+    // outgoing sheet toward the centre while the user drags.
+    const incomingSign = -sign;
+    const preview = sheetMotion(incomingSign * maxOffset * (1 - progress), radius, sign * dragTilt * (1 - progress), width, height);
+    previewMotionTransform = sheetTransform(preview.x, preview.y, preview.angle, preview.scale);
+    previewMotionOpacity = available && progress > 0 ? 1 : 0;
+
+    surface.style.setProperty('--roam-active-x', `${active.x}px`);
+    surface.style.setProperty('--roam-active-y', `${active.y}px`);
+    surface.style.setProperty('--roam-active-rotate', `${active.angle}deg`);
+    surface.style.setProperty('--roam-active-scale', String(active.scale));
+    surface.style.setProperty('--roam-preview-x', `${preview.x}px`);
+    surface.style.setProperty('--roam-preview-y', `${preview.y}px`);
+    surface.style.setProperty('--roam-preview-rotate', `${preview.angle}deg`);
+    surface.style.setProperty('--roam-preview-scale', String(preview.scale));
+    surface.style.setProperty('--roam-preview-opacity', String(previewMotionOpacity));
+  }
+
   function clearDrag() {
+    cancelCardMotion();
     dragSource = undefined;
     swipe = null;
     swipeOffset = 0;
-    cardSurface?.style.removeProperty('transform');
-    cardSurface?.style.removeProperty('--roam-active-tilt');
-    cardSurface?.style.removeProperty('--roam-neighbor-tilt');
-    outgoingTilt = 0;
-    incomingTilt = 0;
-    if (cardSurface) delete cardSurface.dataset.roamDragging;
+    dragRadius = 0;
+    dragMaxOffset = 0;
+    activeMotionTransform = 'none';
+    previewMotionTransform = 'none';
+    previewMotionOpacity = 0;
+    activeMotionScale = 1;
+    if (cardSurface) {
+      cardSurface.style.removeProperty('transform');
+      for (const name of [
+        '--roam-active-x', '--roam-active-y', '--roam-active-rotate', '--roam-active-scale',
+        '--roam-preview-x', '--roam-preview-y', '--roam-preview-rotate', '--roam-preview-scale', '--roam-preview-opacity',
+      ]) cardSurface.style.removeProperty(name);
+      for (const sheet of cardSurface.querySelectorAll<HTMLElement>('[data-roam-sheet]')) {
+        sheet.style.removeProperty('transform');
+        sheet.style.removeProperty('opacity');
+      }
+      delete cardSurface.dataset.roamDragging;
+    }
+  }
+
+  function previewRestTransform(surface: HTMLElement, directionSign: number): string {
+    const width = Math.max(surface.clientWidth, 1);
+    const height = Math.max(surface.clientHeight, 1);
+    const radius = dragRadius || width * FAN_RADIUS_RATIO;
+    const maxOffset = dragMaxOffset || width * DRAG_LIMIT_RATIO;
+    const rest = sheetMotion(-directionSign * maxOffset, radius, directionSign * dragTilt, width, height);
+    return sheetTransform(rest.x, rest.y, rest.angle, rest.scale);
+  }
+
+  function animateSnapBack(surface: HTMLElement): void {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || activeMotionTransform === 'none') {
+      clearDrag();
+      return;
+    }
+    const active = sheetElement(surface, 'active');
+    const preview = sheetElement(surface, 'preview');
+    const animations: Animation[] = [];
+    if (active) {
+      animations.push(active.animate([
+        { transform: activeMotionTransform, opacity: 1 },
+        { transform: 'translate3d(0px, 0px, 0px) rotate(0deg) scale(1)', opacity: 1 },
+      ], { duration: 220, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }));
+    }
+    if (preview) {
+      const sign = Math.sign(swipeOffset) || 1;
+      animations.push(preview.animate([
+        { transform: previewMotionTransform, opacity: previewMotionOpacity },
+        { transform: previewRestTransform(surface, sign), opacity: 0 },
+      ], { duration: 220, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }));
+    }
+    if (animations.length === 0) {
+      clearDrag();
+      return;
+    }
+    cardAnimations = animations;
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+      if (cardAnimations === animations) clearDrag();
+    });
   }
 
   function handleDrag(message: RoamDrag, source: HTMLElement) {
@@ -891,30 +1035,26 @@
     if (!surface) return;
     if (message.phase === 'start') {
       if (!canDrag() || dragSource || (source instanceof HTMLIFrameElement && document.activeElement !== source)) return;
-      cardSlide?.cancel();
       clearDrag();
       dragSource = source;
       surface.dataset.roamDragging = 'true';
       dragThreshold = surface.clientWidth * storedRoamSwipePercent() / 100;
-      dragTilt = surface.clientHeight > window.innerHeight || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : storedRoamTilt();
+      dragRadius = Math.max(surface.clientWidth, 1) * FAN_RADIUS_RATIO;
+      dragMaxOffset = Math.max(surface.clientWidth, 1) * DRAG_LIMIT_RATIO;
+      dragTilt = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : storedRoamTilt();
     }
     if (dragSource !== source) return;
     const direction = message.delta < 0 ? 1 : -1;
     const available = total !== null && cursor + direction >= 0 && cursor + direction < total;
     const armed = available && Math.abs(message.delta) >= dragThreshold;
     if (message.phase !== 'cancel') {
-      const limit = surface.clientWidth * 0.78;
+      const limit = dragMaxOffset || surface.clientWidth * DRAG_LIMIT_RATIO;
       const distance = Math.max(-limit, Math.min(limit, message.delta));
       swipeOffset = available ? distance : distance * 0.18;
       if (!swipe || swipe.direction !== direction || swipe.armed !== armed) {
         swipe = available ? { direction, armed, committed: false } : null;
       }
-      surface.style.transform = `translateX(${swipeOffset}px)`;
-      const progress = Math.min(1, Math.abs(swipeOffset) / surface.clientWidth);
-      outgoingTilt = Math.sign(swipeOffset) * dragTilt * Math.min(1, Math.abs(swipeOffset) / dragThreshold);
-      incomingTilt = -Math.sign(swipeOffset) * dragTilt * (1 - progress);
-      surface.style.setProperty('--roam-active-tilt', `${outgoingTilt}deg`);
-      surface.style.setProperty('--roam-neighbor-tilt', `${incomingTilt}deg`);
+      applyDragTransforms(surface, swipeOffset, available);
     }
     if (message.phase === 'start' || message.phase === 'move') return;
     dragSource = undefined;
@@ -924,38 +1064,37 @@
       move(direction);
       return;
     }
-    const dragged = surface.style.transform;
-    if (dragged && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const animation = surface.animate([
-        { transform: dragged, '--roam-active-tilt': `${outgoingTilt}deg`, '--roam-neighbor-tilt': `${incomingTilt}deg` },
-        { transform: 'none', '--roam-active-tilt': '0deg', '--roam-neighbor-tilt': '0deg' },
-      ], {
-        duration: 180,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-      });
-      cardSlide = animation;
-      surface.style.removeProperty('transform');
-      surface.style.removeProperty('--roam-active-tilt');
-      surface.style.removeProperty('--roam-neighbor-tilt');
-      void animation.finished.then(() => { if (cardSlide === animation) clearDrag(); }).catch(() => {});
-    } else {
-      clearDrag();
-    }
+    animateSnapBack(surface);
   }
 
   async function completeSwipe(token: number): Promise<boolean> {
     const surface = cardSurface;
     if (swipe?.committed && surface && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      // The neighboring paper travels with the outgoing paper. Keep both visible until the ready face takes over.
-      const target = -(surface.offsetWidth + swipeGap) * swipe.direction;
-      const animation = surface.animate([
-        { transform: `translateX(${swipeOffset}px)`, '--roam-active-tilt': `${outgoingTilt}deg`, '--roam-neighbor-tilt': `${incomingTilt}deg` },
-        { transform: `translateX(${target}px)`, '--roam-active-tilt': `${-swipe.direction * dragTilt}deg`, '--roam-neighbor-tilt': '0deg' },
-      ], { duration: 200, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
-      cardSlide = animation;
-      await animation.finished.catch(() => {});
+      const direction = swipe.direction;
+      const active = sheetElement(surface, 'active');
+      const preview = sheetElement(surface, 'preview');
+      const animations: Animation[] = [];
+      if (active) {
+        const exitX = -direction * surface.clientWidth * 1.08;
+        const exitY = 0;
+        const exitScale = Math.max(0.55, activeMotionScale * 0.88);
+        animations.push(active.animate([
+          { transform: activeMotionTransform, opacity: 1 },
+          { transform: sheetTransform(exitX, exitY, -direction * (22 + dragTilt), exitScale), opacity: 0.7 },
+        ], { duration: 220, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' }));
+      }
+      if (preview) {
+        animations.push(preview.animate([
+          { transform: previewMotionTransform, opacity: previewMotionOpacity },
+          { transform: 'translate3d(0px, 0px, 0px) rotate(0deg) scale(1)', opacity: 1 },
+        ], { duration: 220, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' }));
+      }
+      if (animations.length === 0) return token === requestToken && !disposed;
+      cardAnimations = animations;
+      await Promise.allSettled(animations.map((animation) => animation.finished));
+      for (const animation of animations) animation.cancel();
+      if (cardAnimations === animations) cardAnimations = [];
       if (token !== requestToken || disposed) return false;
-      animation.cancel();
     }
     return token === requestToken && !disposed;
   }
@@ -963,7 +1102,11 @@
   $effect(() => {
     const surface = cardSurface;
     if (!surface) return;
-    const gesture = trackRoamDrag(surface, canDrag, message => handleDrag(message, surface));
+    const gesture = trackRoamDrag(surface, canDrag, message => handleDrag(message, surface), {
+      allowStart: (target) => target.closest(
+        allDragAreas ? '[data-roam-drag-handle], [data-roam-drag-zone="header"]' : '[data-roam-drag-handle]',
+      ) !== null,
+    });
     return gesture.destroy;
   });
 
@@ -972,13 +1115,17 @@
     await tick();
     const surface = cardSurface;
     if (disposed || token !== requestToken || !surface || typeof surface.animate !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    cardSlide?.cancel();
+    cancelCardMotion();
     const distance = Math.min(120, surface.clientWidth * 0.2) * direction;
     const rotation = surface.clientHeight > window.innerHeight ? 0 : storedRoamTilt() * direction;
-    cardSlide = surface.animate([
+    const animation = surface.animate([
       { transform: `translateX(${distance}px) rotate(${rotation}deg) scale(0.985)`, opacity: 0.78 },
       { transform: 'none', opacity: 1 },
     ], { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    cardAnimations = [animation];
+    void animation.finished.then(() => {
+      if (cardAnimations.length === 1 && cardAnimations[0] === animation) cardAnimations = [];
+    }).catch(() => {});
   }
 
   function activateCard(next: DeckPreviewCard, index: number, shown: boolean, rememberOutgoing: boolean): void {
@@ -1221,7 +1368,7 @@
       revisionRequest?.abort();
       disposed = true;
       clearDrag();
-      cardSlide?.cancel();
+      cancelCardMotion();
       downloadRequest?.abort();
       requestToken++;
       clearTimeout(frameFallback);
@@ -1231,7 +1378,11 @@
 </script>
 
 {#snippet cardHeading(faceCard: DeckPreviewCard | undefined, active: boolean, showingBack: boolean)}
-  <div class="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3">
+  <div
+    class="-mx-5 -mt-5 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-5 pt-5 pb-3 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 {active && allDragAreas ? 'cursor-grab select-none' : ''}"
+    data-roam-drag-zone={active && allDragAreas ? 'header' : undefined}
+    data-testid={active ? 'roam-drag-header' : undefined}
+  >
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
       <h2 class="shrink-0 text-xs font-medium text-muted-foreground" data-testid={active ? 'roam-side' : undefined}>
         {#if !active && swipe}
@@ -1288,8 +1439,9 @@
 
 <svelte:window onkeydown={onWindowKey} />
 
-<!-- The action bar owns the bottom padding so its resting edge and its sticky edge coincide. -->
-<Page class="flex min-h-[calc(100dvh-var(--app-header-h,0px))] flex-col overflow-x-clip pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
+<!-- The reading seat is capped to the viewport so long cards scroll inside the frame and the
+     previous/next positions and the action bar never jump with the content height. -->
+<Page class="flex h-[calc(100dvh-var(--app-header-h,0px))] min-h-[34rem] flex-col overflow-x-clip pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
   {#if focusMode}
     <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-reading-stage px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
@@ -1379,7 +1531,7 @@
     </p>
   {/if}
 
-  <div class="min-w-0 flex-1 {focusMode && card ? 'flex flex-col justify-center' : ''}">
+  <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     {#if decksLoading || (cardLoading && !card)}
       <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
     {:else if decksFailed || cardFailed}
@@ -1395,12 +1547,12 @@
       <EmptyState testId="roam-empty" icon={Layers} text={$t(selectedTags.length ? 'roam.empty_filtered' : 'deck.preview.empty')} />
     {/if}
     {#if frameSlots.length}
-      <div bind:this={cardSurface} class:hidden={!card || decksLoading} class="relative mx-auto w-full max-w-5xl cursor-grab" data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
+      <div bind:this={cardSurface} class:hidden={!card || decksLoading}
+        class="relative mx-auto my-auto flex min-h-0 w-[calc(100%_-_2rem)] max-w-6xl flex-1 flex-col sm:w-[calc(100%_-_3rem)]"
+        data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
         {#if swipe && card && !neighborFrame}
-          <div class="reading-card pointer-events-none absolute inset-y-0 my-auto flex h-fit max-h-full w-full flex-col overflow-hidden p-5 sm:p-8 {swipe.armed ? 'ring-2 ring-primary/50' : ''}"
-            style:left={swipe.direction === 1 ? `calc(100% + ${swipeGap}px)` : `calc(-100% - ${swipeGap}px)`}
-            style:rotate="var(--roam-neighbor-tilt, 0deg)"
-            data-testid="roam-neighbor" inert aria-hidden="true">
+          <div class="reading-card pointer-events-none absolute inset-0 flex w-full flex-col overflow-hidden p-5 sm:p-6 {swipe.armed ? 'z-30 ring-2 ring-primary/50' : 'z-10'}"
+            style="min-height: 0" data-roam-sheet="preview" data-testid="roam-neighbor" inert aria-hidden="true">
             {@render cardHeading(neighbor, false, false)}
             <div class="flex min-h-0 flex-1 flex-col justify-center-safe overflow-hidden text-sm text-muted-foreground">
               <p class="break-words line-clamp-6">{neighbor ? htmlToText(neighbor.front.html) || $t('roam.questions.no_text') : $t('common.loading')}</p>
@@ -1416,9 +1568,9 @@
           {@const framedFace = showingBack ? (framedCard === card ? checkedBack?.back ?? framedCard?.back : framedCard?.back) : framedCard?.front}
           {@const previewing = !!swipe && waiting && !slot.answer && framedCard === neighborFrame}
           <!-- Keep the keyed iframe in its own paper. Previews use the same header, centered body and answer controls as the active card. Hidden slots keep the live content width without contributing to scroll height. -->
-          <div class={previewing ? `reading-card pointer-events-none absolute inset-y-0 my-auto flex h-fit max-h-full w-full flex-col overflow-hidden p-5 sm:p-8 ${swipe?.armed ? 'ring-2 ring-primary/50' : ''}` : waiting ? 'invisible absolute inset-x-0 top-0 flex h-0 flex-col overflow-clip border border-transparent px-5 sm:px-8' : 'reading-card relative flex w-full flex-col p-5 sm:p-8'}
-            style:left={previewing ? (swipe?.direction === 1 ? `calc(100% + ${swipeGap}px)` : `calc(-100% - ${swipeGap}px)`) : undefined}
-            style:rotate={previewing ? 'var(--roam-neighbor-tilt, 0deg)' : waiting ? undefined : 'var(--roam-active-tilt, 0deg)'}
+          <div class={previewing ? `reading-card pointer-events-none absolute inset-0 flex w-full flex-col overflow-hidden p-5 sm:p-6 ${swipe?.armed ? 'z-30 ring-2 ring-primary/50' : 'z-10'}` : waiting ? 'invisible absolute inset-x-0 top-0 flex h-0 flex-col overflow-clip border border-transparent px-5 sm:px-6' : `reading-card relative ${swipe?.armed ? 'z-10' : 'z-20'} flex min-h-0 w-full flex-1 flex-col overflow-hidden p-5 sm:p-6`}
+            style={previewing || !waiting ? 'min-height: 0' : undefined}
+            data-roam-sheet={previewing ? 'preview' : waiting ? undefined : 'active'}
             inert={waiting} aria-hidden={waiting ? 'true' : undefined}
             data-testid={previewing ? 'roam-swipe-frame' : !waiting ? 'roam-active-frame' : framedCard && framedCard === warmCard ? 'roam-warm-frame' : undefined}>
             {#if !waiting || previewing}
@@ -1433,7 +1585,7 @@
                 <span class="text-xs text-muted-foreground">{$t('review.graded.score')} · {Math.round(score * 100)}%</span>
               </div>
             {/if}
-            <div class="flex flex-1 flex-col justify-center-safe [&>iframe]:shrink-0 {waiting ? 'min-h-0 overflow-hidden' : swipeArrival ? '' : 'motion-safe:reading-face-arrival'}" inert={cardLoading || waiting}>
+            <div class="flex min-h-0 flex-1 flex-col {waiting ? 'overflow-hidden' : ''} [&>iframe]:h-full [&>iframe]:min-h-0 [&>iframe]:w-full {swipeArrival ? '' : 'motion-safe:reading-face-arrival'}" inert={cardLoading || waiting}>
               <CardFrame
                 html={framedFace?.html ?? ''}
                 preloadOnly={!framedFace}
@@ -1447,6 +1599,9 @@
                 title={$t(showingBack ? 'deck.preview.side.back' : 'deck.preview.side.front')}
                 focusAnswer={false}
                 roamShortcuts
+                roamDrag={false}
+                boundedHeight
+                cardId={framedCard?.card_id ?? ''}
                 onroamdrag={(message, frame) => {
                   if (!waiting) handleDrag(message, frame);
                 }}
@@ -1477,12 +1632,42 @@
             {/if}
           </div>
         {/each}
+        {#if card && cardShown && !cardLoading}
+          <button type="button" data-roam-drag-handle="previous" data-testid="roam-drag-prev"
+            aria-label={$t(allDragAreas ? 'roam.drag.previous_handle' : 'roam.drag.previous_handle_edge')}
+            disabled={cursor === 0}
+            onclick={() => move(-1)}
+            class="group/handle absolute z-30 flex cursor-grab items-center justify-center disabled:pointer-events-none {allDragAreas ? '-left-6 top-12 bottom-0 w-5 sm:-left-9 sm:top-14 sm:w-8' : '-left-9 top-1/2 h-28 w-7 -translate-y-1/2 sm:-left-11 sm:w-9'} {swipe ? 'pointer-events-none opacity-50' : cursor === 0 ? 'opacity-25' : 'opacity-100'}">
+            <span class="flex h-28 w-5 flex-col items-center justify-center gap-1.5 rounded-full border border-border bg-reading-card/95 text-muted-foreground shadow-sm transition-[width,color,box-shadow] group-hover/handle:w-6 group-hover/handle:text-foreground group-hover/handle:shadow-md sm:w-6 sm:group-hover/handle:w-7">
+              <span class="h-5 w-px rounded-full bg-current opacity-25" aria-hidden="true"></span>
+              <ChevronLeft class="size-4" aria-hidden="true" />
+              <span class="size-1 rounded-full bg-current opacity-40"></span>
+            </span>
+            <span data-testid="roam-drag-prev-hint" class="pointer-events-none absolute left-full top-1/2 ml-3 -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground opacity-0 shadow-md transition-opacity group-hover/handle:opacity-100 group-focus-visible/handle:opacity-100">
+              {$t(allDragAreas ? 'roam.drag.handle_hint' : 'roam.drag.handle_hint_edge')}
+            </span>
+          </button>
+          <button type="button" data-roam-drag-handle="next" data-testid="roam-drag-next"
+            aria-label={$t(allDragAreas ? 'roam.drag.next_handle' : 'roam.drag.next_handle_edge')}
+            disabled={cursor >= (total ?? 0) - 1}
+            onclick={() => move(1)}
+            class="group/handle absolute z-30 flex cursor-grab items-center justify-center disabled:pointer-events-none {allDragAreas ? '-right-6 top-12 bottom-0 w-5 sm:-right-9 sm:top-14 sm:w-8' : '-right-9 top-1/2 h-28 w-7 -translate-y-1/2 sm:-right-11 sm:w-9'} {swipe ? 'pointer-events-none opacity-50' : cursor >= (total ?? 0) - 1 ? 'opacity-25' : 'opacity-100'}">
+            <span class="flex h-28 w-5 flex-col items-center justify-center gap-1.5 rounded-full border border-border bg-reading-card/95 text-muted-foreground shadow-sm transition-[width,color,box-shadow] group-hover/handle:w-6 group-hover/handle:text-foreground group-hover/handle:shadow-md sm:w-6 sm:group-hover/handle:w-7">
+              <span class="h-5 w-px rounded-full bg-current opacity-25" aria-hidden="true"></span>
+              <ChevronRight class="size-4" aria-hidden="true" />
+              <span class="size-1 rounded-full bg-current opacity-40"></span>
+            </span>
+            <span data-testid="roam-drag-next-hint" class="pointer-events-none absolute right-full top-1/2 mr-3 -translate-y-1/2 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground opacity-0 shadow-md transition-opacity group-hover/handle:opacity-100 group-focus-visible/handle:opacity-100">
+              {$t(allDragAreas ? 'roam.drag.handle_hint' : 'roam.drag.handle_hint_edge')}
+            </span>
+          </button>
+        {/if}
       </div>
     {/if}
   </div>
 
   {#if !cardFailed && (retainedProgress !== null || (total ?? 0) > 0)}
-    <div class="sticky bottom-0 z-10 -mx-4 mt-6 border-t border-border bg-reading-stage px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
+    <div class="relative z-40 -mx-4 mt-3 shrink-0 border-t border-border bg-reading-stage px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
       {#if swipe}
         <div class="pointer-events-none absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium shadow-sm {swipe.armed ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-reading-card text-muted-foreground'}"
           data-testid="roam-swipe-hint" data-armed={swipe.armed} aria-hidden="true">
@@ -1508,7 +1693,9 @@
         </Button>
       </div>
       <p class="mt-2 text-center text-xs text-muted-foreground">
-        {$t(canEdit ? 'roam.shortcuts.with_edit' : 'roam.shortcuts')}
+        {$t(allDragAreas
+          ? (canEdit ? 'roam.shortcuts.with_edit' : 'roam.shortcuts')
+          : (canEdit ? 'roam.shortcuts.edge.with_edit' : 'roam.shortcuts.edge'))}
       </p>
     </div>
   {/if}

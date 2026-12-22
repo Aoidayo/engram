@@ -26,6 +26,28 @@ body {
   color: var(--foreground);
 }
 
+/* Roaming gives its card a stable reading viewport. The iframe fills that viewport and scrolls its
+   document instead of reporting a growing height back to the parent page. */
+html.roam-bounded {
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+html.roam-bounded body {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+html.roam-bounded #qa {
+  inline-size: 100%;
+  flex: 0 0 auto;
+  margin-block: auto;
+}
+
 /* The frame can move with the reader without taking over native controls or code selection. */
 :where(.roam-draggable body) { cursor: grab; }
 :where(.roam-draggable :is(input, textarea, pre, code, [contenteditable])) { cursor: text; }

@@ -19,7 +19,21 @@
     type ShareAllowRow,
   } from '../api';
   import { timezoneOptions } from '../timezones';
-  import { ROAM_SWIPE_PERCENTAGES, ROAM_TILT_DEGREES, storedRoamSwipePercent, setRoamSwipePercent, storedRoamTilt, setRoamTilt } from '../roam-preferences';
+  import {
+    ROAM_SWIPE_PERCENTAGES,
+    ROAM_TILT_DEGREES,
+    type RoamDragArea,
+    type RoamAnimationPreset,
+    ROAM_ANIMATION_PRESETS,
+    storedRoamAnimationPreset,
+    setRoamAnimationPreset,
+    storedRoamDragArea,
+    setRoamDragArea,
+    storedRoamSwipePercent,
+    setRoamSwipePercent,
+    storedRoamTilt,
+    setRoamTilt,
+  } from '../roam-preferences';
   import { setSessionTimeZone } from '../auth';
   import Select from '../components/ui/Select.svelte';
   import Combobox from '../components/ui/Combobox.svelte';
@@ -65,6 +79,13 @@
   const roamSwipeChoices = ROAM_SWIPE_PERCENTAGES.map(value => ({ value: String(value), label: `${value}%` }));
   let roamTilt = $state(String(storedRoamTilt()));
   const roamTiltChoices = ROAM_TILT_DEGREES.map(value => ({ value: String(value), label: `${value}°` }));
+  let roamDragArea = $state<RoamDragArea>(storedRoamDragArea());
+  const roamDragAreaChoices = $derived([
+    { value: 'edge', label: $t('settings.roam.drag_area.edge') },
+    { value: 'all', label: $t('settings.roam.drag_area.all') },
+  ]);
+  let roamAnimation = $state<RoamAnimationPreset>(storedRoamAnimationPreset());
+  const roamAnimationChoices = $derived(ROAM_ANIMATION_PRESETS.map(value => ({ value, label: $t(`settings.roam.animation.${value}`) })));
 
   // The candidates must be computed from the current value: the database may hold a historical timezone name this browser does not recognize, and the field would render empty if it were not merged into the list.
   const timezoneChoices = $derived(timezoneOptions(timezone));
@@ -329,6 +350,13 @@
     <SettingsSection title={$t('settings.roam.heading')} description={$t('settings.roam.swipe_hint')} testId="settings-roam">
       <div class="grid max-w-2xl gap-5 sm:grid-cols-2">
         <div>
+          <label for="settings-roam-drag-area" class="block text-sm font-medium text-foreground">{$t('settings.roam.drag_area')}</label>
+          <Select id="settings-roam-drag-area" testId="settings-roam-drag-area" bind:value={roamDragArea} options={roamDragAreaChoices}
+            allowDeselect={false} ariaLabel={$t('settings.roam.drag_area')} class="mt-1.5"
+            onValueChange={(value) => setRoamDragArea(value as RoamDragArea)} />
+          <p class="mt-1.5 text-xs text-muted-foreground">{$t('settings.roam.drag_area_hint')}</p>
+        </div>
+        <div>
           <label for="settings-roam-swipe" class="block text-sm font-medium text-foreground">{$t('settings.roam.swipe_distance')}</label>
           <Select id="settings-roam-swipe" testId="settings-roam-swipe" bind:value={roamSwipePercent} options={roamSwipeChoices}
             allowDeselect={false} ariaLabel={$t('settings.roam.swipe_distance')} class="mt-1.5"
@@ -340,6 +368,13 @@
             allowDeselect={false} ariaLabel={$t('settings.roam.tilt')} class="mt-1.5"
             onValueChange={(value) => setRoamTilt(Number(value))} />
           <p class="mt-1.5 text-xs text-muted-foreground">{$t('settings.roam.tilt_hint')}</p>
+        </div>
+        <div>
+          <label for="settings-roam-animation" class="block text-sm font-medium text-foreground">{$t('settings.roam.animation')}</label>
+          <Select id="settings-roam-animation" testId="settings-roam-animation" bind:value={roamAnimation} options={roamAnimationChoices}
+            allowDeselect={false} ariaLabel={$t('settings.roam.animation')} class="mt-1.5"
+            onValueChange={(value) => setRoamAnimationPreset(value as RoamAnimationPreset)} />
+          <p class="mt-1.5 text-xs text-muted-foreground">{$t('settings.roam.animation_hint')}</p>
         </div>
       </div>
     </SettingsSection>

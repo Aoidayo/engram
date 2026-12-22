@@ -170,6 +170,22 @@ describe('card frame show sequence', () => {
     expect(document.documentElement.style.colorScheme).toBe('dark');
   });
 
+  it('enables internal scrolling for bounded roam frames and resets scroll when the card identity changes', async () => {
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    runtime = createRuntime({ parent: parent as unknown as Window });
+    await runtime.handleMessage(showMessage({ html: '<p>First face</p>', bounded: true, cardId: 'card-a' }));
+    expect(document.documentElement.classList.contains('roam-bounded')).toBe(true);
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+
+    scrollTo.mockClear();
+    await runtime.handleMessage(showMessage({ html: '<p>Same card, other face</p>', side: 'answer', bounded: true, cardId: 'card-a' }));
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await runtime.handleMessage(showMessage({ html: '<p>Next card</p>', bounded: true, cardId: 'card-b' }));
+    expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    expect(posted().some((message) => message.type === 'height')).toBe(false);
+  });
+
   it('keeps the frame document stylesheet and attaches the shortcode controls inside the frame', async () => {
     document.head.innerHTML = '<link rel="stylesheet" href="/assets/card-frame.css" />';
     runtime = createRuntime({ parent: parent as unknown as Window });

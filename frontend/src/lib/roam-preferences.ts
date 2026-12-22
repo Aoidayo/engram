@@ -4,23 +4,35 @@ export const ROAM_SWIPE_PERCENTAGES = Array.from({ length: 13 }, (_, index) => 1
 /** Maximum paper tilt in degrees. Zero keeps the cards upright throughout a swipe. */
 export const DEFAULT_ROAM_TILT = 0;
 export const ROAM_TILT_DEGREES = Array.from({ length: 9 }, (_, index) => index);
+/** Visual transition preset used by roam drag, buttons and keyboard navigation. */
+export type RoamAnimationPreset = 'fan' | 'slide' | 'zoom' | 'paper' | 'stack' | 'depth' | 'page';
+export const DEFAULT_ROAM_ANIMATION_PRESET: RoamAnimationPreset = 'fan';
+export const ROAM_ANIMATION_PRESETS: readonly RoamAnimationPreset[] = ['fan', 'slide', 'zoom', 'paper', 'stack', 'depth', 'page'];
+/** Where the mouse may start a roam page-turn drag. */
+export type RoamDragArea = 'edge' | 'all';
+export const DEFAULT_ROAM_DRAG_AREA: RoamDragArea = 'edge';
 const swipeKey = 'engram-roam-swipe-percent';
 const tiltKey = 'engram-roam-tilt';
-const sessionOverrides = new Map<string, number>();
+const dragAreaKey = 'engram-roam-drag-area';
+const animationPresetKey = 'engram-roam-animation';
+const sessionOverrides = new Map<string, string | number>();
 
-function readPreference(key: string, options: number[], fallback: number): number {
+function readPreference<T extends number | string>(key: string, options: readonly T[], fallback: T): T {
   const sessionValue = sessionOverrides.get(key);
-  if (sessionValue !== undefined) return sessionValue;
+  if (sessionValue !== undefined && options.includes(sessionValue as T)) return sessionValue as T;
   try {
     const stored = window.localStorage.getItem(key);
-    if (stored !== null && options.includes(Number(stored))) return Number(stored);
+    if (stored !== null) {
+      const candidate = (typeof fallback === 'number' ? Number(stored) : stored) as T;
+      if (options.includes(candidate)) return candidate;
+    }
   } catch {
     // Storage may be unavailable in private mode or outside the browser.
   }
   return fallback;
 }
 
-function writePreference(key: string, options: number[], value: number): void {
+function writePreference<T extends number | string>(key: string, options: readonly T[], value: T): void {
   if (!options.includes(value)) return;
   try {
     window.localStorage.setItem(key, String(value));
@@ -45,4 +57,23 @@ export function storedRoamTilt(): number {
 
 export function setRoamTilt(value: number): void {
   writePreference(tiltKey, ROAM_TILT_DEGREES, value);
+}
+
+export function storedRoamDragArea(): RoamDragArea {
+  // The earlier whole-card value keeps the user's global-drag intent, but now means the
+  // three outer regions (header + side rails) rather than the selectable body.
+  const value = readPreference<string>(dragAreaKey, ['edge', 'all', 'card'], DEFAULT_ROAM_DRAG_AREA);
+  return value === 'all' || value === 'card' ? 'all' : 'edge';
+}
+
+export function setRoamDragArea(value: RoamDragArea): void {
+  writePreference(dragAreaKey, ['edge', 'all'], value);
+}
+
+export function storedRoamAnimationPreset(): RoamAnimationPreset {
+  return readPreference<RoamAnimationPreset>(animationPresetKey, ROAM_ANIMATION_PRESETS, DEFAULT_ROAM_ANIMATION_PRESET);
+}
+
+export function setRoamAnimationPreset(value: RoamAnimationPreset): void {
+  writePreference(animationPresetKey, ROAM_ANIMATION_PRESETS, value);
 }

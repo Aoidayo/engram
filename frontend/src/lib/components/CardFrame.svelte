@@ -59,6 +59,12 @@
     onimage?: (image: CardImage) => void;
     /** Capture unmodified roam shortcuts on the card surface without scrolling the frame. */
     roamShortcuts?: boolean;
+    /** Allow card-surface pointer drags. Defaults to `roamShortcuts`; roam pages can enable shortcuts without taking over text selection. */
+    roamDrag?: boolean;
+    /** Keep the iframe at 100% height and let its document scroll vertically instead of reporting a content height. */
+    boundedHeight?: boolean;
+    /** Reset the frame's internal scroll when this card identity changes. */
+    cardId?: string;
     /** Reports a mouse drag from a roaming face. */
     onroamdrag?: (message: RoamDrag, frame: HTMLIFrameElement) => void;
     /** Receives the answer value a control posted (`answer {value}`). */
@@ -100,6 +106,9 @@
     onkey,
     onimage,
     roamShortcuts = false,
+    roamDrag,
+    boundedHeight = false,
+    cardId,
     onroamdrag,
     onanswer,
     title = '',
@@ -143,6 +152,9 @@
         focus: focusAnswer,
         ...(answerOnly ? { answerOnly: true } : {}),
         ...(roamShortcuts ? { roamShortcuts } : {}),
+        ...(roamDrag === undefined ? {} : { roamDrag }),
+        ...(boundedHeight ? { bounded: true } : {}),
+        ...(cardId ? { cardId } : {}),
         ...(previewImages ? { previewImages: true } : {}),
       },
       '*',
@@ -167,7 +179,7 @@
   // One show per face: the first after `ready`, and one after every prop change. The effect reads every prop that `show`
   // carries, so a change to any of them resends the face instead of leaving the frame with a stale one.
   $effect(() => {
-    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, answerOnly, roamShortcuts, previewImages, ready, iframe];
+    void [preloadOnly, html, css, bodyClass, side, mediaBase, autoplay, avTags, ordinal, focusAnswer, answerOnly, roamShortcuts, roamDrag, boundedHeight, cardId, previewImages, ready, iframe];
     sendShow();
   });
 
@@ -231,7 +243,7 @@
         return;
       }
       case 'height':
-        if (typeof data.px === 'number' && Number.isFinite(data.px) && data.px >= 0 && data.px <= 100000) {
+        if (!boundedHeight && typeof data.px === 'number' && Number.isFinite(data.px) && data.px >= 0 && data.px <= 100000) {
           height = Math.round(data.px);
         }
         return;
@@ -290,7 +302,8 @@
   allow="autoplay"
   {title}
   {src}
-  style:height={`${height}px`}
+  style:height={boundedHeight ? '100%' : `${height}px`}
   data-card-frame=""
   data-side={side}
+  data-bounded-height={boundedHeight ? 'true' : undefined}
 ></iframe>
