@@ -24,15 +24,6 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos, ios]
-    env:
-      IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
-      IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-      IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
-      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,55 +49,27 @@ jobs:
           sed -i '' 's#https://registry.npmmirror.com/#https://registry.npmjs.org/#g' frontend/package-lock.json
           npm --prefix frontend ci --registry=https://registry.npmjs.org
       - name: Build macOS DMG
-        if: matrix.platform == 'macos'
         env:
           ENGRAM_PREVIEW_OUT: ${{ github.workspace }}/engram-preview
         run: ./tools/client/build-macos.sh
-      - name: Install iOS build tools
-        if: matrix.platform == 'ios'
-        run: |
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
-          cargo install tauri-cli --version 2.13.1 --locked
-      - name: Build iOS client
-        if: matrix.platform == 'ios'
-        env:
-          IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'debugging' }}
-        run: |
-          if [[ -n "$IOS_CERTIFICATE" && -n "$IOS_CERTIFICATE_PASSWORD" && -n "$IOS_MOBILE_PROVISION" && -n "$APPLE_DEVELOPMENT_TEAM" ]]; then
-            ./tools/client/build-ios.sh device
-            mkdir -p engram-preview
-            ipa=$(find src-tauri/gen/apple/build -name '*.ipa' -print -quit)
-            test -n "$ipa"
-            cp "$ipa" "engram-preview/Engram-$APP_VERSION-iOS.ipa"
-          else
-            echo '::notice::iOS signing secrets are absent; building simulator archive only.'
-            ./tools/client/build-ios.sh simulator
-          fi
       - uses: actions/upload-artifact@v4
-        if: matrix.platform == 'macos' || (matrix.platform == 'ios' && env.IOS_CERTIFICATE != '' && env.IOS_CERTIFICATE_PASSWORD != '' && env.IOS_MOBILE_PROVISION != '' && env.APPLE_DEVELOPMENT_TEAM != '')
         with:
-          name: client-${{ matrix.platform }}
-          path: engram-preview/Engram-${{ env.APP_VERSION }}-*
+          name: client-macos
+          path: engram-preview/Engram-${{ env.APP_VERSION }}-macOS-arm64.dmg
           if-no-files-found: error
   release:
     needs: build
-    if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: client-*
-          merge-multiple: true
+          name: client-macos
           path: packages
-      - name: Publish available installers
+      - name: Publish macOS installer
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          shopt -s nullglob
-          files=(packages/Engram-*)
-          ((${#files[@]} > 0)) || exit 1
-          gh release view "$APP_VERSION" --repo "$GITHUB_REPOSITORY" || gh release create "$APP_VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Engram $APP_VERSION" --notes 'Native client builds. macOS is ad-hoc signed; iOS installation requires the corresponding provisioning profile.'
-          for file in "${files[@]}"; do
-            gh release upload "$APP_VERSION" "$file" --repo "$GITHUB_REPOSITORY" --clobber
-          done
+          file="packages/Engram-$APP_VERSION-macOS-arm64.dmg"
+          test -f "$file"
+          gh release view "$APP_VERSION" --repo "$GITHUB_REPOSITORY" || gh release create "$APP_VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Engram $APP_VERSION" --notes 'macOS Apple Silicon installer. Ad-hoc signed.'
+          gh release upload "$APP_VERSION" "$file" --repo "$GITHUB_REPOSITORY" --clobber
