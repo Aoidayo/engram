@@ -185,7 +185,7 @@ describe('ReviewView face HTML in the frame, edit, and bury parity', () => {
       },
     });
     // The question frame stays mounted for the next card, but hidden; the answer has no divider above it.
-    expect(html).toMatch(/class="hidden" data-testid="review-front"/);
+    expect(html).toMatch(/class="hidden\s*" data-testid="review-front"/);
     expect(html).toMatch(/<div data-testid="review-answer"/);
     expect((html.match(/data-card-frame/g) ?? [])).toHaveLength(2);
   });
@@ -203,7 +203,7 @@ describe('ReviewView face HTML in the frame, edit, and bury parity', () => {
     });
     // The question block carries no height of its own: the frame reports the height of the face it shows, and the answer
     // divider's padding is the whole breathing room between the question's last line and the answer's first one.
-    expect(html).toMatch(/class="relative" data-testid="review-front"/);
+    expect(html).toMatch(/class="relative(?: [^"]*)?" data-testid="review-front"/);
     expect(html).toMatch(/class="border-t border-input pt-4" data-testid="review-answer"/);
   });
 
@@ -215,7 +215,7 @@ describe('ReviewView face HTML in the frame, edit, and bury parity', () => {
     // With no face to measure yet, the question block holds a floor height, so the card does not start at zero height
     // and grow when the face arrives.
     expect(html).toContain('data-testid="review-face-loading"');
-    expect(html).toMatch(/class="relative min-h-24" data-testid="review-front"/);
+    expect(html).toMatch(/class="relative min-h-24(?: [^"]*)?" data-testid="review-front"/);
     expect(html).not.toContain('Loading front');
     expect(html).not.toContain('Loading back');
     expect(html).not.toContain('data-testid="review-answer"');

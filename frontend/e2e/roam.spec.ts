@@ -1179,6 +1179,20 @@ test('edge and all drag modes turn cards along a fan arc without taking card bod
   await expect(preview).toHaveCount(0);
   await expect(active).toHaveCount(1);
 
+  // Dispatch trusted touch input, as the iOS simulator does when dragging a rail.
+  const cdp = await page.context().newCDPSession(page);
+  const leftRail = (await page.getByTestId('roam-drag-prev').boundingBox())!;
+  const x = Math.round(leftRail.x + leftRail.width / 2);
+  const y = Math.round(leftRail.y + leftRail.height / 2);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (const fraction of [0.25, 0.5, 0.75, 1]) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + longDistance * fraction, y }] });
+  }
+  await expect(hint).toHaveAttribute('data-armed', 'true');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(question).toHaveText('Drag second');
+  await cdp.detach();
+
   // Clicking Edit inside the draggable header still opens the card editor rather than dragging.
   await page.getByTestId('roam-edit').click();
   await expect(page.getByTestId('note-editor-form')).toBeVisible();

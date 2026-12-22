@@ -1,6 +1,6 @@
-# Engram native preview
+# Engram native clients
 
-The macOS preview embeds the existing Go HTTP application (including its
+The clients embed the existing Go HTTP application (including its
 compiled Svelte assets) in Tauri 2 over a C ABI. The Go runtime and the
 WebKit view live in the same application process; there is no Go sidecar
 and no required browser/runtime installation. This avoids maintaining a
@@ -14,14 +14,14 @@ frontend dependencies are required.
 ```sh
 npm --prefix frontend ci
 ./tools/client/build-macos.sh
-open "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/Engram Preview.app"
+open "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/engram-preview/Engram Preview.app"
 ```
 
-The app and DMG are written directly to the main checkout root, including
+The app and DMG are written to `engram-preview/` in the main checkout, including
 when building from a linked worktree. Set `ENGRAM_PREVIEW_OUT` to override
 this location. Source archives without Git metadata use the source root.
 
-The output DMG is an ad-hoc signed local preview, not a notarized release.
+Release DMGs use the stable `com.engram.client.preview` bundle identity so a newer version can replace the installed app and keep app data. The DMG includes an Applications shortcut. Builds use an ad-hoc signature by default; a Developer ID signature can be supplied via CODESIGN_IDENTITY. Gatekeeper may require manual approval for an unnotarized download. Replacing the same app bundle preserves its separate data directory.
 The application creates its own SQLite database and media directory in
 the platform app-data directory. It never reads the server's environment
 file, data directory or database. Use the existing first-run account setup
@@ -44,19 +44,16 @@ a production version needs a hardened, device-specific bootstrap scheme.
 | macOS | Tauri/WKWebView | Go C archive (implemented) |
 | Windows | Tauri/WebView2 | Go C ABI, platform library and toolchain |
 | Android | Tauri/Android WebView | Go mobile binding via Kotlin plugin |
-| iOS | Tauri/WKWebView | Go mobile binding via Swift plugin |
+| iOS | Tauri/WKWebView | Go C archive |
 
-Only macOS ARM64 has been built and tested. Before implementing mobile,
-extract the shared server assembly into an importable Go package and
-validate platform network policies, suspend/resume, native clipboard,
-iframe isolation and file pickers. The public HTTP service stays separate.
+The iOS client uses the same in-process Go entry points, with its own app sandbox.
+Mobile acceptance still needs suspend/resume, clipboard, iframe isolation and file picker coverage. The public HTTP service stays separate.
 The loopback transport is a compatibility layer, not a required long-term
 mobile transport.
 
 Not included: automatic FSRS parameter optimizer
-binary, native notifications, OS-specific mobile layout, update signing,
-notarization or other target builds. Ordinary scheduling uses the same
-existing Go core. The preview intentionally does not bundle another copy
+binary, native notifications or other target builds. Ordinary scheduling uses the same
+existing Go core. The client intentionally does not bundle another copy
 of the frontend or a browser engine. Further size reductions require
 measuring the embedded fonts, rendering assets and server-only modules.
 
@@ -114,3 +111,16 @@ so review sync requires a fresh download from an updated server. New notes,
 deletions, changed schemas, new media, undo and conflict resolution UI are pending.
 The preview reads complete note and review snapshots and limits JSON responses to
 64 MiB each. Sync is per record and can make partial progress before an interruption.
+
+## iOS client
+
+On Apple Silicon with Xcode, Tauri CLI 2, XcodeGen, CocoaPods and an installed
+simulator runtime, run:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+npm --prefix frontend ci
+./tools/client/build-ios.sh simulator
+```
+
+The command builds an unsigned simulator archive. Numeric tags (for example `0.1.0`) trigger the client release workflow. A signed IPA requires `IOS_CERTIFICATE`, `IOS_CERTIFICATE_PASSWORD`, `IOS_MOBILE_PROVISION`, and `APPLE_DEVELOPMENT_TEAM` repository secrets. Without them, CI builds only the simulator archive for iOS. Development-signed IPAs are limited to registered devices and the profile expiration date. Both Mac and iPhone builds use the stable `com.engram.client.preview` identifier; incrementing bundle versions lets users install updates over existing copies without losing app data. See the [iOS checklist](../../docs/codex/ios/todo.md) for verification status.

@@ -1,6 +1,8 @@
 export type RoamDrag = { phase: 'start' | 'move' | 'end' | 'cancel'; delta: number };
 
 export interface RoamDragOptions {
+  /** Enable touch only on surfaces that reserve a horizontal gesture. */
+  allowTouch?: boolean;
   /** Whether a pointer down on this element may start a drag. */
   allowStart?: (target: Element, event: PointerEvent) => boolean;
 }
@@ -26,7 +28,7 @@ export function trackRoamDrag(root: HTMLElement, enabled: () => boolean, report:
   function resetClick() { suppressClick = false; }
 
   function down(event: PointerEvent) {
-    if (!enabled() || !event.isTrusted || event.defaultPrevented || event.pointerType !== 'mouse' || event.button !== 0 ||
+    if (pointer || !enabled() || !event.isTrusted || event.defaultPrevented || !event.isPrimary || (event.pointerType !== 'mouse' && !(options.allowTouch && event.pointerType === 'touch')) || event.button !== 0 ||
       event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -47,7 +49,7 @@ export function trackRoamDrag(root: HTMLElement, enabled: () => boolean, report:
 
   function move(event: PointerEvent) {
     if (!pointer || !event.isTrusted || event.pointerId !== pointer.id) return;
-    if (!enabled() || !(event.buttons & 1)) { finish('cancel'); return; }
+    if (!enabled() || (event.pointerType === 'mouse' && !(event.buttons & 1))) { finish('cancel'); return; }
     const dx = event.screenX - pointer.x;
     const dy = event.screenY - pointer.y;
     if (!pointer.active) {

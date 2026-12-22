@@ -5,9 +5,9 @@ export const ROAM_SWIPE_PERCENTAGES = Array.from({ length: 13 }, (_, index) => 1
 export const DEFAULT_ROAM_TILT = 0;
 export const ROAM_TILT_DEGREES = Array.from({ length: 9 }, (_, index) => index);
 /** Visual transition preset used by roam drag, buttons and keyboard navigation. */
-export type RoamAnimationPreset = 'fan' | 'slide' | 'zoom' | 'paper' | 'stack' | 'depth' | 'page';
+export type RoamAnimationPreset = 'fan' | 'slide' | 'zoom' | 'paper' | 'stack' | 'depth' | 'page' | 'none';
 export const DEFAULT_ROAM_ANIMATION_PRESET: RoamAnimationPreset = 'fan';
-export const ROAM_ANIMATION_PRESETS: readonly RoamAnimationPreset[] = ['fan', 'slide', 'zoom', 'paper', 'stack', 'depth', 'page'];
+export const ROAM_ANIMATION_PRESETS: readonly RoamAnimationPreset[] = ['fan', 'slide', 'zoom', 'paper', 'stack', 'depth', 'page', 'none'];
 /** Where the mouse may start a roam page-turn drag. */
 export type RoamDragArea = 'edge' | 'all';
 export const DEFAULT_ROAM_DRAG_AREA: RoamDragArea = 'edge';

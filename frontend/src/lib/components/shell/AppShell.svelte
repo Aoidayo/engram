@@ -74,6 +74,38 @@
 
   let drawerOpen = $state(false);
   let focusRoute = $state<ReadingFocusRoute | null>(null);
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const ios = window as Window & { __ENGRAM_IOS__?: boolean };
+    if (!ios.__ENGRAM_IOS__ || layout !== 'sidebar' || hideChrome || drawerOpen) return;
+    let origin: { x: number; y: number } | undefined;
+    const start = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      const target = event.target;
+      origin = event.touches.length === 1 && touch && touch.clientX <= 32 &&
+        target instanceof Element && !target.closest('input,textarea,select,button,a,[contenteditable],iframe,[role="dialog"]')
+        ? { x: touch.clientX, y: touch.clientY } : undefined;
+    };
+    const finish = (event: TouchEvent) => {
+      if (!origin) return;
+      const touch = event.changedTouches[0];
+      if (!touch) { origin = undefined; return; }
+      const dx = touch.clientX - origin.x;
+      const dy = touch.clientY - origin.y;
+      origin = undefined;
+      if (dx >= 64 && dx >= 2 * Math.abs(dy) && window.innerWidth < 1024) drawerOpen = true;
+    };
+    const cancel = () => { origin = undefined; };
+    window.addEventListener('touchstart', start, { passive: true });
+    window.addEventListener('touchend', finish, { passive: true });
+    window.addEventListener('touchcancel', cancel);
+    return () => {
+      window.removeEventListener('touchstart', start);
+      window.removeEventListener('touchend', finish);
+      window.removeEventListener('touchcancel', cancel);
+    };
+  });
+
   const hideChrome = $derived(routeName === focusRoute);
   // A drawer opened in a narrow window must not stay overlaid on top of the desktop sidebar after widening the window.
   $effect(() => {
@@ -170,12 +202,16 @@
             </BitsDialog.Trigger>
             <BitsDialog.Portal>
               <BitsDialog.Overlay
-                class="fixed inset-0 z-50 bg-overlay data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
+                class={cn('fixed inset-0 z-50 bg-overlay', 'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0')}
               />
               <BitsDialog.Content
-                class="fixed inset-y-0 left-0 z-50 w-60 max-w-[85vw] border-r border-sidebar-border bg-sidebar shadow-xl duration-200 data-[state=open]:animate-in data-[state=open]:slide-in-from-left data-[state=closed]:animate-out data-[state=closed]:slide-out-to-left"
+                onOpenAutoFocus={(event) => {
+                  event.preventDefault();
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="sidebar-drawer-title"]')?.focus());
+                }}
+                class={cn('fixed inset-y-0 left-0 z-50 w-60 max-w-[85vw] border-r border-sidebar-border bg-sidebar shadow-xl', 'duration-200 data-[state=open]:animate-in data-[state=open]:slide-in-from-left data-[state=closed]:animate-out data-[state=closed]:slide-out-to-left')}
               >
-                <BitsDialog.Title class="sr-only">{$t('sidebar.label')}</BitsDialog.Title>
+                <BitsDialog.Title class="sr-only" tabindex={-1} data-testid="sidebar-drawer-title">{$t('sidebar.label')}</BitsDialog.Title>
                 <AppSidebar inDrawer {overlayTitlebar} {version} />
               </BitsDialog.Content>
             </BitsDialog.Portal>

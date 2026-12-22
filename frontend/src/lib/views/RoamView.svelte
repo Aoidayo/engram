@@ -120,6 +120,7 @@
   const FAN_RADIUS_RATIO = 2.6;
   const allDragAreas = storedRoamDragArea() === 'all';
   const animationPreset = storedRoamAnimationPreset();
+  const noAnimation = animationPreset === 'none';
   let dragSource: HTMLElement | undefined;
   let pendingIndex = 0;
   let pendingKeepPrevious = false;
@@ -907,11 +908,13 @@
   function sheetMotion(dx: number, radius: number, extraAngle: number, width: number, height: number): { x: number; y: number; angle: number; scale: number } {
     const progress = Math.min(1, Math.abs(dx) / Math.max(width * DRAG_LIMIT_RATIO, 1));
     const direction = Math.sign(dx) || 1;
-    const angle = animationPreset === 'fan' ? sheetAngle(dx, radius) + extraAngle
+    const angle = animationPreset === 'none' || animationPreset === 'slide' || animationPreset === 'zoom' || animationPreset === 'depth' ? 0
+      : animationPreset === 'fan' ? sheetAngle(dx, radius) + extraAngle
       : animationPreset === 'stack' ? direction * 5 * progress
       : animationPreset === 'page' ? direction * 2 * progress
       : 0;
-    const scale = animationPreset === 'zoom' || animationPreset === 'depth'
+    const scale = noAnimation ? 1
+      : animationPreset === 'zoom' || animationPreset === 'depth'
       ? Math.max(0.92, 1 - progress * 0.08)
       : animationPreset === 'stack' ? 1 - progress * 0.04
       : animationPreset === 'slide' ? 1 : fitSheetScale(width, height, angle);
@@ -1000,7 +1003,7 @@
   }
 
   function animateSnapBack(surface: HTMLElement): void {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || activeMotionTransform === 'none') {
+    if (noAnimation || window.matchMedia('(prefers-reduced-motion: reduce)').matches || activeMotionTransform === 'none') {
       clearDrag();
       return;
     }
@@ -1069,7 +1072,7 @@
 
   async function completeSwipe(token: number): Promise<boolean> {
     const surface = cardSurface;
-    if (swipe?.committed && surface && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (swipe?.committed && surface && !noAnimation && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       const direction = swipe.direction;
       const active = sheetElement(surface, 'active');
       const preview = sheetElement(surface, 'preview');
@@ -1103,6 +1106,7 @@
     const surface = cardSurface;
     if (!surface) return;
     const gesture = trackRoamDrag(surface, canDrag, message => handleDrag(message, surface), {
+      allowTouch: true,
       allowStart: (target) => target.closest(
         allDragAreas ? '[data-roam-drag-handle], [data-roam-drag-zone="header"]' : '[data-roam-drag-handle]',
       ) !== null,
@@ -1114,7 +1118,7 @@
     // The already-rendered face is visible after the DOM update. Motion never delays activation.
     await tick();
     const surface = cardSurface;
-    if (disposed || token !== requestToken || !surface || typeof surface.animate !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (disposed || token !== requestToken || !surface || noAnimation || typeof surface.animate !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     cancelCardMotion();
     const distance = Math.min(120, surface.clientWidth * 0.2) * direction;
     const rotation = surface.clientHeight > window.innerHeight ? 0 : storedRoamTilt() * direction;
@@ -1379,7 +1383,7 @@
 
 {#snippet cardHeading(faceCard: DeckPreviewCard | undefined, active: boolean, showingBack: boolean)}
   <div
-    class="-mx-5 -mt-5 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-5 pt-5 pb-3 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 {active && allDragAreas ? 'cursor-grab select-none' : ''}"
+    class="-mx-5 -mt-5 mb-3 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-5 pt-5 pb-3 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 {active && allDragAreas ? 'cursor-grab touch-pan-y select-none' : ''}"
     data-roam-drag-zone={active && allDragAreas ? 'header' : undefined}
     data-testid={active ? 'roam-drag-header' : undefined}
   >
@@ -1445,10 +1449,8 @@
   {#if focusMode}
     <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-reading-stage px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <Layers class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <h1 class="truncate text-sm font-semibold text-foreground" title={selectedDeck?.name}>{selectedDeck?.name ?? $t('nav.roam')}</h1>
-      </div>
+      <h1 class="sr-only">{$t('nav.roam')}</h1>
+      <div class="flex-1" aria-hidden="true"></div>
       {#if retainedProgress || progressLabel}
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
@@ -1637,7 +1639,7 @@
             aria-label={$t(allDragAreas ? 'roam.drag.previous_handle' : 'roam.drag.previous_handle_edge')}
             disabled={cursor === 0}
             onclick={() => move(-1)}
-            class="group/handle absolute z-30 flex cursor-grab items-center justify-center disabled:pointer-events-none {allDragAreas ? '-left-6 top-12 bottom-0 w-5 sm:-left-9 sm:top-14 sm:w-8' : '-left-9 top-1/2 h-28 w-7 -translate-y-1/2 sm:-left-11 sm:w-9'} {swipe ? 'pointer-events-none opacity-50' : cursor === 0 ? 'opacity-25' : 'opacity-100'}">
+            class="group/handle absolute z-30 flex cursor-grab touch-pan-y items-center justify-center disabled:pointer-events-none {allDragAreas ? '-left-6 top-12 bottom-0 w-5 sm:-left-9 sm:top-14 sm:w-8' : '-left-9 top-1/2 h-28 w-7 -translate-y-1/2 sm:-left-11 sm:w-9'} {swipe ? 'pointer-events-none opacity-50' : cursor === 0 ? 'opacity-25' : 'opacity-100'}">
             <span class="flex h-28 w-5 flex-col items-center justify-center gap-1.5 rounded-full border border-border bg-reading-card/95 text-muted-foreground shadow-sm transition-[width,color,box-shadow] group-hover/handle:w-6 group-hover/handle:text-foreground group-hover/handle:shadow-md sm:w-6 sm:group-hover/handle:w-7">
               <span class="h-5 w-px rounded-full bg-current opacity-25" aria-hidden="true"></span>
               <ChevronLeft class="size-4" aria-hidden="true" />
@@ -1651,7 +1653,7 @@
             aria-label={$t(allDragAreas ? 'roam.drag.next_handle' : 'roam.drag.next_handle_edge')}
             disabled={cursor >= (total ?? 0) - 1}
             onclick={() => move(1)}
-            class="group/handle absolute z-30 flex cursor-grab items-center justify-center disabled:pointer-events-none {allDragAreas ? '-right-6 top-12 bottom-0 w-5 sm:-right-9 sm:top-14 sm:w-8' : '-right-9 top-1/2 h-28 w-7 -translate-y-1/2 sm:-right-11 sm:w-9'} {swipe ? 'pointer-events-none opacity-50' : cursor >= (total ?? 0) - 1 ? 'opacity-25' : 'opacity-100'}">
+            class="group/handle absolute z-30 flex cursor-grab touch-pan-y items-center justify-center disabled:pointer-events-none {allDragAreas ? '-right-6 top-12 bottom-0 w-5 sm:-right-9 sm:top-14 sm:w-8' : '-right-9 top-1/2 h-28 w-7 -translate-y-1/2 sm:-right-11 sm:w-9'} {swipe ? 'pointer-events-none opacity-50' : cursor >= (total ?? 0) - 1 ? 'opacity-25' : 'opacity-100'}">
             <span class="flex h-28 w-5 flex-col items-center justify-center gap-1.5 rounded-full border border-border bg-reading-card/95 text-muted-foreground shadow-sm transition-[width,color,box-shadow] group-hover/handle:w-6 group-hover/handle:text-foreground group-hover/handle:shadow-md sm:w-6 sm:group-hover/handle:w-7">
               <span class="h-5 w-px rounded-full bg-current opacity-25" aria-hidden="true"></span>
               <ChevronRight class="size-4" aria-hidden="true" />

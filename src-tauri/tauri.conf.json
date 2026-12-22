@@ -12,10 +12,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "app",
-      "dmg"
-    ],
+    "targets": ["app", "dmg"],
+    "macOS": { "minimumSystemVersion": "13.0" },
+    "iOS": { "bundleVersion": "1", "minimumSystemVersion": "15.0" },
     "icon": [
       "icons/icon.png"
     ]

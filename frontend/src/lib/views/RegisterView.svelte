@@ -173,6 +173,9 @@
             name="username"
             type="text"
             autocomplete="username"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck={false}
             required
             bind:value={username}
             disabled={loading}

@@ -56,7 +56,7 @@ const DESKTOP_INIT_SCRIPT: &str = r##"
 })();
 "##;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod core {
     use std::{ffi::CString, path::Path};
     extern "C" {
@@ -142,7 +142,11 @@ mod fullscreen_animation {
                 class,
                 custom_windows,
                 std::mem::transmute::<
-                    unsafe extern "C-unwind" fn(&AnyObject, Sel, &NSWindow) -> *mut NSArray<NSWindow>,
+                    unsafe extern "C-unwind" fn(
+                        &AnyObject,
+                        Sel,
+                        &NSWindow,
+                    ) -> *mut NSArray<NSWindow>,
                     Imp,
                 >(windows_to_exit),
                 c"@@:@".as_ptr(),
@@ -275,7 +279,76 @@ pub fn run() {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "ios")]
+#[tauri::mobile_entry_point]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?.join("local");
+            let port = core::start(&dir)?;
+            let url: tauri::Url = format!("http://127.0.0.1:{port}/decks").parse()?;
+            let allowed = url.origin();
+            let window = WebviewWindowBuilder::new(app, "session", WebviewUrl::External(url))
+                .background_color(Color(9, 9, 11, 255))
+                .initialization_script(r#"
+                    window.__ENGRAM_DESKTOP__ = true;
+                    window.__ENGRAM_IOS__ = true;
+                    window.__ENGRAM_SET_NATIVE_BACKGROUND__ = function(dark) {
+                        document.title = dark ? 'Engram — dark' : 'Engram — light';
+                    };
+                "#)
+                .initialization_script_for_all_frames(r#"
+                    document.addEventListener('DOMContentLoaded', function() {
+                        var style = document.createElement('style');
+                        style.textContent = 'input, select, textarea { font-size: max(16px, 1em); }';
+                        document.head.appendChild(style);
+                    });
+                "#)
+                .on_document_title_changed(|window, title| {
+                    if title != "Engram — dark" && title != "Engram — light" { return; }
+                    let dark = title == "Engram — dark";
+                    let _ = window.with_webview(move |webview| unsafe {
+                        use objc2_ui_kit::{UIColor, UIUserInterfaceStyle, UIView};
+                        let view = &*webview.inner().cast::<UIView>();
+                        let (r, g, b) = if dark { (9.0, 9.0, 11.0) } else { (248.0, 250.0, 252.0) };
+                        let color = UIColor::colorWithRed_green_blue_alpha(r / 255.0, g / 255.0, b / 255.0, 1.0);
+                        if let Some(parent) = view.superview() { parent.setBackgroundColor(Some(&color)); }
+                        if let Some(native) = view.window() {
+                            native.setBackgroundColor(Some(&color));
+                            native.setOverrideUserInterfaceStyle(if dark { UIUserInterfaceStyle::Dark } else { UIUserInterfaceStyle::Light });
+                        }
+                    });
+                })
+                .on_navigation(move |target| {
+                    target.origin() == allowed || target.as_str() == "about:blank"
+                })
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                .build()?;
+            window.with_webview(|webview| unsafe {
+                use objc2_ui_kit::UIView;
+                let view = &*webview.inner().cast::<UIView>();
+                if let Some(parent) = view.superview() {
+                    let safe = view.window().map(|window| window.safeAreaLayoutGuide())
+                        .unwrap_or_else(|| parent.safeAreaLayoutGuide());
+                    view.setTranslatesAutoresizingMaskIntoConstraints(false);
+                    view.topAnchor().constraintEqualToAnchor(&safe.topAnchor()).setActive(true);
+                    view.bottomAnchor().constraintEqualToAnchor(&safe.bottomAnchor()).setActive(true);
+                    view.leadingAnchor().constraintEqualToAnchor(&safe.leadingAnchor()).setActive(true);
+                    view.trailingAnchor().constraintEqualToAnchor(&safe.trailingAnchor()).setActive(true);
+                }
+            })?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Unable to start Engram")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                core::stop();
+            }
+        });
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn run() {
     // Other targets will use the same launch contract with platform-specific Go bindings.
     unimplemented!("Native core bindings for this target are not implemented yet");
