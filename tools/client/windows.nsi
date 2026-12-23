@@ -5,6 +5,7 @@ RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Engram"
 Icon "..\..\src-tauri\icons\icon.ico"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Engram"
+Page directory
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
