@@ -237,6 +237,7 @@ export const en: LocaleCatalog = {
   'settings.roam.animation.none': 'No animation',
   'settings.roam.animation_hint': 'Choose the preset used by roam dragging, buttons and keyboard navigation. No animation switches cards immediately.',
   'settings.roam.drag_area': 'Drag area',
+  'settings.roam.drag_area.none': 'No dragging',
   'settings.roam.drag_area.edge': 'Edge mode',
   'settings.roam.drag_area.all': 'All mode',
   'settings.roam.drag_area_hint': 'Edge mode: turn pages from the left and right handles. All mode: also drag the top header and the full side rails. Text selection and controls in the body always work normally.',
