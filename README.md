@@ -14,16 +14,19 @@ I added a bunch of small features to it for my daily use, and over time, it beca
 - **Windows / macOS Clients:** The Windows client is built with Wails, while the macOS client uses Tauri with Rust.
 - **Synchronization:** Basic bidirectional sync is supported, but conflict resolution has not been implemented yet.
 
-### Preview
+###
+
+
+The Windows version client is recommended, after all, Windows is where real life happens—not that I'm saying macOS is bad at window management or file management, of course.
 
 **Browse Mode**
 
 ![](screenshots/custom-1.png)
 
 
-**Synchronization**
+**Synchronization & Dark Version**
 
-![](screenshots/custom-2.png)
+![](screenshots/image-20261223-143009.png)
 
 
 **Drag-and-Drop Sorting**
