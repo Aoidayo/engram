@@ -35,6 +35,10 @@
     if (typeof window.__ENGRAM_SET_NATIVE_BACKGROUND__ === "function") {
       window.__ENGRAM_SET_NATIVE_BACKGROUND__(isDark);
     }
+    if (window.wails) {
+      if (isDark) window.runtime?.WindowSetDarkTheme?.();
+      else window.runtime?.WindowSetLightTheme?.();
+    }
   }
 
   // apply right away from the preference, to avoid a flash

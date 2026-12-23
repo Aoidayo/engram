@@ -155,4 +155,21 @@ describe('theme module', () => {
     expect(toggleTheme()).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
   });
+
+  it('switches the Wails title bar with the page', () => {
+    const native = window as Window & { wails?: object; runtime?: object };
+    const WindowSetDarkTheme = vi.fn();
+    const WindowSetLightTheme = vi.fn();
+    native.wails = {};
+    native.runtime = { WindowSetDarkTheme, WindowSetLightTheme };
+    try {
+      applyTheme(false);
+      expect(toggleTheme()).toBe(true);
+      expect(WindowSetLightTheme).toHaveBeenCalledOnce();
+      expect(WindowSetDarkTheme).toHaveBeenCalledOnce();
+    } finally {
+      delete native.wails;
+      delete native.runtime;
+    }
+  });
 });

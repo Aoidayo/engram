@@ -94,6 +94,14 @@ export function applyTheme(dark: boolean): void {
     .__ENGRAM_SET_NATIVE_BACKGROUND__;
   try {
     syncNative?.(dark);
+    const native = window as Window & {
+      wails?: unknown;
+      runtime?: { WindowSetDarkTheme?: () => void; WindowSetLightTheme?: () => void };
+    };
+    if (native.wails) {
+      if (dark) native.runtime?.WindowSetDarkTheme?.();
+      else native.runtime?.WindowSetLightTheme?.();
+    }
   } catch {
     // The web build has no native layer; the page theme has already been applied above.
   }
