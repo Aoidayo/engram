@@ -60,13 +60,12 @@ func runNativeClient() bool {
 		Title:       "Engram",
 		Width:       1280,
 		Height:      900,
-		MinWidth:    960,
+		MinWidth:    480,
 		MinHeight:   700,
 		AssetServer: &assetserver.Options{Handler: storage.handler(proxy)},
 		Windows: &windowsoptions.Options{
 			WebviewUserDataPath: storage.webviewDir,
 			Theme:               windowsoptions.SystemDefault,
-			DisableWindowIcon:   true,
 		},
 		OnShutdown: func(_ context.Context) { stopClient() },
 	}); err != nil {
