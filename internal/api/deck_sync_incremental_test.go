@@ -26,6 +26,7 @@ type syncProxy struct {
 	mu             sync.Mutex
 	handler        http.Handler
 	dropPush       bool
+	dropResolution bool
 	corruptMedia   bool
 	fullProgress   int
 	subsetProgress int
@@ -60,6 +61,16 @@ func (p *syncProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 		if drop {
 			// Apply the operation on the server, then lose the response.
+			p.handler.ServeHTTP(httptest.NewRecorder(), r)
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/conflicts/resolve") {
+		p.mu.Lock()
+		drop := p.dropResolution
+		p.dropResolution = false
+		p.mu.Unlock()
+		if drop {
 			p.handler.ServeHTTP(httptest.NewRecorder(), r)
 			panic(http.ErrAbortHandler)
 		}

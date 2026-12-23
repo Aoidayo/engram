@@ -220,6 +220,8 @@ func (a *API) Register(r gin.IRouter) {
 	v1.POST("/sync/decks/:id/changes", a.authn.RequireScope(store.ScopeWrite), a.syncPushChanges)
 	v1.GET("/sync/conflicts", a.authn.RequireScope(store.ScopeRead), a.listSyncConflicts)
 	v1.POST("/sync/conflicts/:conflict_id/resolve", a.authn.RequireScope(store.ScopeWrite), a.resolveSyncConflict)
+	v1.GET("/sync/decks/:id/conflicts/:entity/:entity_id", a.authn.RequireScope(store.ScopeRead), a.getDeckConflictState)
+	v1.POST("/sync/decks/:id/conflicts/resolve", a.authn.RequireScope(store.ScopeWrite), a.resolveDeckConflict)
 	v1.PUT("/sync/decks/:id/ack", a.authn.RequireScope(store.ScopeWrite), a.syncAcknowledge)
 	v1.PUT("/sync/reviews", a.authn.RequireScope(store.ScopeReview), a.syncReview)
 	v1.PUT("/sync/notes/:id", a.authn.RequireScope(store.ScopeWrite), a.syncNote)

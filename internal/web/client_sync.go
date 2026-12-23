@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
+	"git.nite07.com/nite/engram/internal/api"
 	"git.nite07.com/nite/engram/internal/auth"
 	"git.nite07.com/nite/engram/internal/decksync"
+	"git.nite07.com/nite/engram/internal/store"
 )
 
 // EnableClientSync is registered only by the private loopback server before it starts serving.
@@ -43,6 +46,7 @@ func (s *Server) EnableClientSync(client decksync.Client, profileDir string) err
 			Device                   bool
 			Action                   string
 			Selected                 []string
+			Resolution               decksync.ConflictResolution
 		}
 		if c.ShouldBindJSON(&q) != nil {
 			c.AbortWithStatus(http.StatusBadRequest)
@@ -78,6 +82,28 @@ func (s *Server) EnableClientSync(client decksync.Client, profileDir string) err
 			return
 		}
 		defer lock.Unlock()
+		if q.Action == "conflicts" || q.Action == "resolve_conflict" {
+			conn, err := clientConflictConnection(vault, u.PublicID, q.Deck)
+			if err != nil {
+				writeClientConflictError(c, err)
+				return
+			}
+			if q.Action == "conflicts" {
+				rows, err := client.ListConflicts(ctx, conn)
+				if err != nil {
+					writeClientConflictError(c, err)
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"conflicts": rows})
+				return
+			}
+			if err := client.ResolveConflict(ctx, conn, q.Resolution); err != nil {
+				writeClientConflictError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"resolved": true})
+			return
+		}
 		if q.Action == "login" {
 			var result syncReply
 			key, e := decksync.DeviceKey(ctx, q.Address, q.AllowHTTP, q.Username, q.Password, q.Code, func(key string) error {
@@ -138,6 +164,47 @@ type syncReply struct {
 	LocalChanges map[string]bool `json:"local_changes,omitempty"`
 }
 type vaultFunc func(string, int, []byte) ([]byte, error)
+
+func clientConflictConnection(vault vaultFunc, user, deck string) (decksync.Request, error) {
+	raw, err := vault(user, 0, nil)
+	if err != nil {
+		return decksync.Request{}, err
+	}
+	if len(raw) == 0 {
+		return decksync.Request{}, decksync.ErrReplicaUnavailable
+	}
+	var profile savedProfile
+	if err := json.Unmarshal(raw, &profile); err != nil {
+		return decksync.Request{}, err
+	}
+	conn := profile.Connection
+	conn.LocalUser, conn.Deck = user, deck
+	return conn, nil
+}
+
+func writeClientConflictError(c *gin.Context, err error) {
+	status, code := http.StatusBadGateway, api.CodeInternal
+	var remote *decksync.RemoteError
+	switch {
+	case errors.Is(err, store.ErrCardRemovalUnconfirmed), errors.As(err, &remote) && remote.Code == api.CodeCardRemovalUnconfirmed:
+		status, code = http.StatusConflict, api.CodeCardRemovalUnconfirmed
+	case errors.Is(err, store.ErrNoteTypeInUse), errors.As(err, &remote) && remote.Code == api.CodeNoteTypeInUse:
+		status, code = http.StatusConflict, api.CodeNoteTypeInUse
+	case errors.Is(err, store.ErrNoteTypePurgeUnconfirmed), errors.As(err, &remote) && remote.Code == api.CodeNoteTypePurgeUnconfirmed:
+		status, code = http.StatusConflict, api.CodeNoteTypePurgeUnconfirmed
+	case errors.Is(err, store.ErrVersionConflict), errors.As(err, &remote) && remote.Status == http.StatusConflict:
+		status, code = http.StatusConflict, api.CodeVersionConflict
+	case errors.Is(err, store.ErrSyncInputInvalid), errors.As(err, &remote) && remote.Status == http.StatusBadRequest:
+		status, code = http.StatusBadRequest, api.CodeInvalidRequest
+	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, decksync.ErrReplicaUnavailable), errors.As(err, &remote) && remote.Status == http.StatusNotFound:
+		status, code = http.StatusNotFound, api.CodeNotFound
+	case errors.As(err, &remote) && remote.Status == http.StatusForbidden:
+		status, code = http.StatusForbidden, api.CodeForbidden
+	case errors.As(err, &remote) && remote.Status == http.StatusUnauthorized:
+		status, code = http.StatusUnauthorized, api.CodeUnauthorized
+	}
+	apiAuthError(c, status, code, api.ErrorMessage(c.Request.Context(), code))
+}
 
 // Compare against the newest acknowledged local checkpoint for each replica.
 func compareLocalSyncVersions(ctx context.Context, client decksync.Client, user string, reports []decksync.DeckReport) map[string]bool {

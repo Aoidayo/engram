@@ -29,7 +29,10 @@ type remoteNoteType struct {
 	Version int
 	Config  notetype.Config
 }
-type base struct{ Local, Schema, Type, Hash, Revision string }
+type base struct {
+	Local, Schema, Type, Hash, Revision string
+	Deleted                             bool `json:"deleted,omitempty"`
+}
 type content struct {
 	Fields map[string]any `json:"fields"`
 	Tags   []string       `json:"tags"`
@@ -179,7 +182,7 @@ func bind(ctx context.Context, tx *gorm.DB, deck uint64, notes []note, types map
 		if e != nil {
 			return e
 		}
-		bases[n.ID] = base{l.PublicID, digest([]any{nt.PublicID, cfg, rc}), n.Type, digest(canonical), n.Revision}
+		bases[n.ID] = base{Local: l.PublicID, Schema: digest([]any{nt.PublicID, cfg, rc}), Type: n.Type, Hash: digest(canonical), Revision: n.Revision}
 	}
 	raw, e := json.Marshal(bases)
 	b.Baseline = string(raw)

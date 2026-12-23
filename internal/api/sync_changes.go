@@ -25,6 +25,7 @@ type syncChangeJSON struct {
 	Operation   string          `json:"operation"`
 	Payload     json.RawMessage `json:"payload"`
 	OperationID string          `json:"operation_id,omitempty"`
+	Resolution  bool            `json:"resolution,omitempty"`
 }
 
 func (a *API) syncCursorScope(deckID, userID uint64, stream string) syncCursorScope {
@@ -113,6 +114,7 @@ func (a *API) syncPullChanges(c *gin.Context) {
 			Entity: row.Entity, EntityID: row.EntityID, Version: row.Version,
 			BaseVersion: row.BaseVersion, Operation: row.Op,
 			Payload: json.RawMessage(row.PayloadJSON), OperationID: row.OperationID,
+			Resolution: row.DeviceID == store.SyncResolutionDeviceID,
 		})
 	}
 	next, err := a.syncToken(scope, page.NextSeq)

@@ -82,7 +82,7 @@ CGO_ENABLED=1 go test ./internal/api -run 'TestSQLiteConcurrentSyncRequests|Test
 ## 第三阶段 · 冲突与复习
 
 - [ ] C1 字段基线及三方合并，保留 Markdown 与 HTML 对应关系。
-- [ ] C2 持久化冲突列表、对比和带版本确认的解决界面。
+- [x] C2 持久化冲突列表、三栏对比和带版本确认的解决界面。
 - [ ] C3 复习事件去重、撤销、跨时区顺序及多设备 FSRS 重放验证。
 
 ## 第四阶段 · 四端交付

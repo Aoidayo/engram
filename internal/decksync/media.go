@@ -161,7 +161,7 @@ func (c Client) syncMedia(ctx context.Context, r remote, db *gorm.DB, userID uin
 			if seconds < 1 {
 				seconds = 60
 			}
-			return &RemoteError{resp.StatusCode, min(seconds, 86400)}
+			return &RemoteError{Status: resp.StatusCode, RetryAfter: min(seconds, 86400)}
 		}
 	}
 	return nil

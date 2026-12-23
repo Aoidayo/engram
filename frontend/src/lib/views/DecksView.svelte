@@ -12,6 +12,7 @@
   import { authStore } from '../auth';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
   import ClientSync from '../components/ClientSync.svelte';
+  import SyncConflicts from '../components/SyncConflicts.svelte';
   import { autoState, deckReports, isDesktopClient, localSyncChanges, manualSyncTargets, replicaDecks, runManualSync } from '../client-sync';
   import Dialog from '../components/ui/Dialog.svelte';
   import Button from '../components/ui/Button.svelte';
@@ -35,6 +36,7 @@
   let error = $state<ApiClientError | Error | null>(null);
   let decks = $state<Deck[]>([]);
   let localDecksLoaded = $state(false);
+  let conflictTarget = $state<{ deck?: string }>();
   const localDeckIDs = $derived(localDecksLoaded ? new Set(decks.map((deck) => deck.id)) : undefined);
   const replicaByLocalID = $derived(new Map($replicaDecks.map(deck => [deck.local_id, deck])));
   const showSyncActions = $derived(decks.some(deck => replicaByLocalID.has(deck.id)));
@@ -477,6 +479,10 @@
       {/if}
       {#if isDesktopClient()}
         <ClientSync refresh={fetchDecks} {localDeckIDs} />
+      {:else}
+        <Button variant="outline" size="lg" testId="server-sync-conflicts" onclick={() => { conflictTarget = {}; }}>
+          {$t('sync_conflict.title')}
+        </Button>
       {/if}
       <!-- Deck package import entry; "import" in the sidebar is the same page, this is the nearby entry point. -->
       <Button variant="outline" size="lg" href="/import" testId="decks-import-open">
@@ -666,6 +672,10 @@
                         </dd>
                       {/each}
                     </dl>
+                    <Button size="sm" variant="outline" class="mt-3" testId={`deck-sync-conflicts-${deck.id}`}
+                      onclick={() => { conflictTarget = { deck: replica.id }; }}>
+                      {$t('sync_conflict.title')}
+                    </Button>
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>
@@ -783,6 +793,11 @@
     </button>
   </SelectionBar>
 </Page>
+
+{#if conflictTarget}
+  <SyncConflicts deck={conflictTarget.deck} onclose={() => { conflictTarget = undefined; }}
+    onresolved={() => { window.dispatchEvent(new Event('engram:replica-updated')); }} />
+{/if}
 
 <!-- Bulk export settings: options match single-deck export, all selected decks are packed into one zip with the same option set -->
 <Dialog

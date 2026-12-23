@@ -29,6 +29,8 @@ const (
 
 	// SyncServerDeviceID identifies changes that did not originate from a paired client.
 	SyncServerDeviceID = "server"
+	// SyncResolutionDeviceID identifies the stream event that publishes a completed resolution.
+	SyncResolutionDeviceID = "server:conflict-resolution"
 
 	SyncChangeDefaultPageSize = 100
 	SyncChangeMaxPageSize     = 200
@@ -94,23 +96,24 @@ func (SyncState) TableName() string { return "sync_state" }
 
 // SyncConflict preserves both sides when a conditional client update cannot be applied.
 type SyncConflict struct {
-	ID            uint64     `gorm:"primaryKey" json:"id"`
-	UserID        uint64     `gorm:"not null;index:idx_sync_conflicts_lookup,priority:1" json:"user_id"`
-	DeckID        uint64     `gorm:"not null;index:idx_sync_conflicts_lookup,priority:2" json:"deck_id"`
-	Stream        string     `gorm:"not null;size:16;index:idx_sync_conflicts_lookup,priority:3" json:"stream"`
-	Entity        string     `gorm:"not null;size:32;index:idx_sync_conflicts_lookup,priority:4" json:"entity"`
-	EntityID      string     `gorm:"not null;size:128;index:idx_sync_conflicts_lookup,priority:5" json:"entity_id"`
-	BaseVersion   string     `gorm:"not null;default:'';size:128" json:"base_version"`
-	LocalVersion  string     `gorm:"not null;size:128" json:"local_version"`
-	LocalPayload  string     `gorm:"type:text;not null" json:"local_payload"`
-	BasePayload   string     `gorm:"type:text;not null;default:''" json:"base_payload,omitempty"`
-	RemoteVersion string     `gorm:"not null;size:128" json:"remote_version"`
-	RemotePayload string     `gorm:"type:text;not null" json:"remote_payload"`
-	ResolvedAt    *time.Time `gorm:"index:idx_sync_conflicts_resolved_at" json:"resolved_at,omitempty"`
-	DeviceID      string     `gorm:"not null;default:'';size:128;index:idx_sync_conflicts_operation,priority:1" json:"device_id"`
-	OperationID   string     `gorm:"not null;default:'';size:36;index:idx_sync_conflicts_operation,priority:2" json:"operation_id"`
-	CreatedAt     time.Time  `gorm:"not null" json:"created_at"`
-	UpdatedAt     time.Time  `gorm:"not null" json:"updated_at"`
+	ID             uint64     `gorm:"primaryKey" json:"id"`
+	UserID         uint64     `gorm:"not null;index:idx_sync_conflicts_lookup,priority:1" json:"user_id"`
+	DeckID         uint64     `gorm:"not null;index:idx_sync_conflicts_lookup,priority:2" json:"deck_id"`
+	Stream         string     `gorm:"not null;size:16;index:idx_sync_conflicts_lookup,priority:3" json:"stream"`
+	Entity         string     `gorm:"not null;size:32;index:idx_sync_conflicts_lookup,priority:4" json:"entity"`
+	EntityID       string     `gorm:"not null;size:128;index:idx_sync_conflicts_lookup,priority:5" json:"entity_id"`
+	BaseVersion    string     `gorm:"not null;default:'';size:128" json:"base_version"`
+	LocalVersion   string     `gorm:"not null;size:128" json:"local_version"`
+	LocalPayload   string     `gorm:"type:text;not null" json:"local_payload"`
+	BasePayload    string     `gorm:"type:text;not null;default:''" json:"base_payload,omitempty"`
+	RemoteVersion  string     `gorm:"not null;size:128" json:"remote_version"`
+	RemotePayload  string     `gorm:"type:text;not null" json:"remote_payload"`
+	ResolvedAt     *time.Time `gorm:"index:idx_sync_conflicts_resolved_at" json:"resolved_at,omitempty"`
+	ResolutionJSON string     `gorm:"type:text" json:"-"`
+	DeviceID       string     `gorm:"not null;default:'';size:128;index:idx_sync_conflicts_operation,priority:1" json:"device_id"`
+	OperationID    string     `gorm:"not null;default:'';size:36;index:idx_sync_conflicts_operation,priority:2" json:"operation_id"`
+	CreatedAt      time.Time  `gorm:"not null" json:"created_at"`
+	UpdatedAt      time.Time  `gorm:"not null" json:"updated_at"`
 }
 
 func (SyncConflict) TableName() string { return "sync_conflicts" }

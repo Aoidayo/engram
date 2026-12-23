@@ -47,17 +47,18 @@ func (syncTypeMap) TableName() string { return "client_sync_type_maps" }
 // syncConflict records one entity whose local and remote versions diverged.
 // The local entity is kept untouched while the conflict remains unresolved.
 type syncConflict struct {
-	BindingKey    string `gorm:"primaryKey"`
-	Entity        string `gorm:"primaryKey;size:32"`
-	EntityID      string `gorm:"primaryKey;size:128"`
-	LocalID       string
-	BaseVersion   string
-	LocalVersion  string
-	LocalPayload  string `gorm:"type:text"`
-	RemoteVersion string
-	RemotePayload string `gorm:"type:text"`
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	BindingKey        string `gorm:"primaryKey"`
+	Entity            string `gorm:"primaryKey;size:32"`
+	EntityID          string `gorm:"primaryKey;size:128"`
+	LocalID           string
+	BaseVersion       string
+	LocalVersion      string
+	LocalPayload      string `gorm:"type:text"`
+	RemoteVersion     string
+	RemotePayload     string `gorm:"type:text"`
+	ResolvedOperation string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 func (syncConflict) TableName() string { return "client_sync_conflicts" }
@@ -69,6 +70,8 @@ type syncChange struct {
 	BaseVersion string          `json:"base_version"`
 	Operation   string          `json:"operation"`
 	Payload     json.RawMessage `json:"payload"`
+	OperationID string          `json:"operation_id"`
+	Resolution  bool            `json:"resolution"`
 }
 
 type syncChangePage struct {
@@ -462,7 +465,7 @@ func conflictKey(entity, entityID string) string { return entity + "\x00" + enti
 
 func loadSyncConflicts(db *gorm.DB, key string) (map[string]syncConflict, error) {
 	var rows []syncConflict
-	if err := db.Where("binding_key = ?", key).Find(&rows).Error; err != nil {
+	if err := db.Where("binding_key = ? AND COALESCE(resolved_operation, '') = ''", key).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make(map[string]syncConflict, len(rows))
@@ -481,14 +484,14 @@ func saveLocalConflict(tx *gorm.DB, conflict syncConflict) error {
 		Columns: []clause.Column{{Name: "binding_key"}, {Name: "entity"}, {Name: "entity_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"local_id", "base_version", "local_version", "local_payload",
-			"remote_version", "remote_payload", "updated_at",
+			"remote_version", "remote_payload", "resolved_operation", "updated_at",
 		}),
 	}).Create(&conflict).Error
 }
 
 func countSyncConflicts(db *gorm.DB, key string) (int64, error) {
 	var count int64
-	err := db.Model(&syncConflict{}).Where("binding_key = ?", key).Count(&count).Error
+	err := db.Model(&syncConflict{}).Where("binding_key = ? AND COALESCE(resolved_operation, '') = ''", key).Count(&count).Error
 	return count, err
 }
 
@@ -587,6 +590,9 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 		}
 		n, ok := liveLocal[b.Local]
 		if !ok {
+			if b.Deleted {
+				continue
+			}
 			hash := incrementalPayloadHash(syncNotePayload{Tags: []string{}})
 			opID := deterministicOperationID(link.Key, entityID, b.Revision, hash+"\x00delete")
 			pending = append(pending, pendingSyncOperation{
@@ -623,11 +629,15 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 			continue
 		}
 		raw, _ := json.Marshal(payload)
-		opID := deterministicOperationID(link.Key, entityID, b.Revision, hash)
+		version := b.Revision
+		if b.Deleted {
+			version = ""
+		}
+		opID := deterministicOperationID(link.Key, entityID, version, hash)
 		pending = append(pending, pendingSyncOperation{
 			operation: syncPushOperation{
 				OperationID: opID, Entity: store.SyncEntityNote, EntityID: entityID,
-				Version: b.Revision, Operation: store.SyncOpUpsert, Payload: raw,
+				Version: version, Operation: store.SyncOpUpsert, Payload: raw,
 			},
 			entityID: entityID, payload: payload, hash: hash,
 		})
@@ -668,7 +678,10 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 			switch result.Status {
 			case "applied", "duplicate":
 				if item.operation.Operation == store.SyncOpDelete {
-					delete(bases, item.entityID)
+					b := bases[item.entityID]
+					// The deletion echo still needs to acknowledge this tombstone on pull.
+					b.Deleted, b.Revision = true, ""
+					bases[item.entityID] = b
 				} else {
 					b := bases[item.entityID]
 					if b.Local == "" {
@@ -677,6 +690,7 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 					b.Type = item.payload.NoteTypeID
 					b.Hash = item.hash
 					b.Revision = result.Version
+					b.Deleted = false
 					bases[item.entityID] = b
 				}
 				out.Pushed++
@@ -706,7 +720,9 @@ func (c Client) pushIncremental(ctx context.Context, r remote, db *gorm.DB, user
 				if result.Code == "not_found" && item.operation.Version != "" {
 					if item.operation.Operation == store.SyncOpDelete {
 						// Both sides already agree that the entity is gone.
-						delete(bases, item.entityID)
+						b := bases[item.entityID]
+						b.Deleted, b.Revision = true, ""
+						bases[item.entityID] = b
 						out.Pushed++
 						out.Pending--
 						changed = true
@@ -814,6 +830,21 @@ func (c Client) applyRemoteNoteTypeChange(ctx context.Context, tx *gorm.DB, deck
 			return nil
 		}
 		localType, err := store.NewNoteTypeStore(tx).ByID(ctx, row.LocalID)
+		if row.Deleted && errors.Is(err, gorm.ErrRecordNotFound) {
+			// The server restored a deleted type. Recreate its local mapping before applying dependent notes.
+			nt := store.NoteType{DeckID: deck.ID, Name: payload.Name}
+			if err := store.NewNoteTypeStore(tx).Create(ctx, &nt, payload.Config); err != nil {
+				return err
+			}
+			delete(*byLocal, row.LocalID)
+			row = syncTypeMap{BindingKey: bindingKey, RemoteID: change.EntityID, LocalID: nt.ID, ConfigJSON: string(configRaw),
+				LocalConfigJSON: nt.ConfigJSON, LocalName: nt.Name, LocalVersion: nt.Version, RemoteVersion: change.Version}
+			if err := tx.Save(&row).Error; err != nil {
+				return err
+			}
+			(*byRemote)[row.RemoteID], (*byLocal)[row.LocalID] = row, row
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -928,7 +959,7 @@ func (c Client) applyRemoteNoteUpsert(ctx context.Context, tx *gorm.DB, deck *st
 	}
 	ns := store.NewNoteStore(tx)
 	var existing store.Note
-	err = tx.Where("public_id = ? AND deck_id = ?", localPublicID, deck.ID).Take(&existing).Error
+	err = tx.Unscoped().Where("public_id = ? AND deck_id = ?", localPublicID, deck.ID).Take(&existing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		note := store.Note{
 			PublicID: localPublicID, DeckID: deck.ID, NoteTypeID: &localType.ID,
@@ -941,6 +972,11 @@ func (c Client) applyRemoteNoteUpsert(ctx context.Context, tx *gorm.DB, deck *st
 	} else if err != nil {
 		return err
 	} else {
+		if existing.DeletedAt.Valid {
+			if err := ns.RestoreInTx(ctx, tx, existing.ID); err != nil {
+				return err
+			}
+		}
 		note := store.Note{
 			ID: existing.ID, PublicID: existing.PublicID, DeckID: deck.ID, NoteTypeID: &localType.ID,
 			TagsJSON: store.TagsJSON(payload.Tags), SourceURL: sourceURL, ExtraJSON: extraJSON,
@@ -954,6 +990,7 @@ func (c Client) applyRemoteNoteUpsert(ctx context.Context, tx *gorm.DB, deck *st
 	b.Type = payload.NoteTypeID
 	b.Hash = incrementalPayloadHash(payload)
 	b.Revision = change.Version
+	b.Deleted = false
 	bases[change.EntityID] = b
 	return nil
 }
@@ -969,7 +1006,11 @@ func (c Client) applyRemoteNoteDelete(ctx context.Context, tx *gorm.DB, deck *st
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	delete(bases, change.EntityID)
+	if b, known := bases[change.EntityID]; known || err == nil {
+		b.Local, b.Deleted, b.Revision = localPublicID, true, change.Version
+		b.Hash = ""
+		bases[change.EntityID] = b
+	}
 	return nil
 }
 
@@ -1016,7 +1057,9 @@ func (c Client) applyRemoteNoteChange(ctx context.Context, tx *gorm.DB, deck *st
 		if conflicts[conflictKey(store.SyncEntityNoteType, remotePayload.NoteTypeID)].EntityID != "" {
 			typeBlocked = true
 		}
-		if !typeBlocked && hasBase && incrementalPayloadHash(remotePayload) == b.Hash {
+		if hasBase && incrementalPayloadHash(remotePayload) == b.Hash {
+			// A type edit can advance a note's revision without changing its content.
+			// Updating the baseline revision here requires no field remapping.
 			b.Revision = change.Version
 			bases[change.EntityID] = b
 			return false, nil
@@ -1024,7 +1067,12 @@ func (c Client) applyRemoteNoteChange(ctx context.Context, tx *gorm.DB, deck *st
 	}
 	localChanged := typeBlocked
 	if hasBase {
-		if !liveExists {
+		if b.Deleted {
+			if !liveExists && change.Operation == store.SyncOpDelete && b.Revision != "" {
+				return false, nil
+			}
+			localChanged = localChanged || liveExists
+		} else if !liveExists {
 			localChanged = true
 		} else if b.Hash == "" || computed == nil {
 			localChanged = true
@@ -1094,6 +1142,14 @@ func (c Client) pullIncremental(ctx context.Context, r remote, db *gorm.DB, remo
 	if err != nil {
 		return err
 	}
+	var resolved []syncConflict
+	if err := db.Where("binding_key = ? AND resolved_operation <> ''", link.Key).Find(&resolved).Error; err != nil {
+		return err
+	}
+	markers := make(map[string]syncConflict, len(resolved))
+	for _, row := range resolved {
+		markers[conflictKey(row.Entity, row.EntityID)] = row
+	}
 	for {
 		page, err := r.pullChanges("/decks/"+remoteDeckID, cursorRow.Cursor, 100)
 		if err != nil {
@@ -1116,7 +1172,32 @@ func (c Client) pullIncremental(ctx context.Context, r remote, db *gorm.DB, remo
 			}
 			for _, change := range page.Changes {
 				key := conflictKey(change.Entity, change.EntityID)
+				if marker, ok := markers[key]; ok {
+					if marker.ResolvedOperation == change.OperationID {
+						if err := tx.Where("binding_key = ? AND entity = ? AND entity_id = ? AND resolved_operation = ?",
+							link.Key, marker.Entity, marker.EntityID, marker.ResolvedOperation).Delete(&syncConflict{}).Error; err != nil {
+							return err
+						}
+						delete(markers, key)
+					}
+					continue
+				}
 				if conflict, ok := conflicts[key]; ok {
+					if change.Resolution {
+						applied, err := c.applyServerDecision(ctx, r, tx, remoteDeckID, &localDeck, conflict, change, bases)
+						if err != nil {
+							return err
+						}
+						if applied {
+							delete(conflicts, key)
+							byRemoteType, byLocalType, err = loadSyncTypeMaps(tx, link.Key)
+							if err != nil {
+								return err
+							}
+							out.Pulled++
+							continue
+						}
+					}
 					conflict.RemoteVersion = change.Version
 					conflict.RemotePayload = syncChangePayloadText(change)
 					conflict.UpdatedAt = time.Now().UTC()

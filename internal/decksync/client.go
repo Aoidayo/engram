@@ -94,7 +94,10 @@ func (c Client) LocalSyncVersions(ctx context.Context, user string) (map[string]
 	return versions, nil
 }
 
-type RemoteError struct{ Status, RetryAfter int }
+type RemoteError struct {
+	Status, RetryAfter int
+	Code               string
+}
 
 func (e *RemoteError) Error() string { return fmt.Sprintf("remote status %d", e.Status) }
 func stopBatch(err error) bool {
@@ -148,12 +151,16 @@ func (r remote) callMethod(method, path string, body any, rev string) (*http.Res
 		return nil, err
 	}
 	if res.StatusCode != 200 {
+		var body struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&body)
 		res.Body.Close()
 		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
 		if seconds < 1 {
 			seconds = 60
 		}
-		return nil, &RemoteError{res.StatusCode, min(seconds, 86400)}
+		return nil, &RemoteError{Status: res.StatusCode, RetryAfter: min(seconds, 86400), Code: body.Error.Code}
 	}
 	return res, nil
 }
