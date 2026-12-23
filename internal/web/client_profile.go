@@ -1,4 +1,4 @@
-//go:build engramclient && cgo
+//go:build engramclient || wailsclient
 
 package web
 

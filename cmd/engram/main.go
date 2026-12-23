@@ -88,6 +88,9 @@ func vcsStamp(info *debug.BuildInfo) (revision string, modified bool) {
 }
 
 func main() {
+	if runNativeClient() {
+		return
+	}
 	if err := run(context.Background(), os.Args[1:]); err != nil {
 		slog.Error("fatal", "error", err)
 		os.Exit(1)

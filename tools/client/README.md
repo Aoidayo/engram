@@ -29,6 +29,30 @@ npm --prefix frontend ci
 .\tools\client\build-windows.ps1 -Package
 ```
 
+## Wails client storage
+
+The Wails Windows client stores its database, media, local client configuration
+and sync profiles together under `%APPDATA%\Engram\local` by default. The
+directory can be overridden for one launch with either form below. A
+command-line argument takes precedence over the environment variable.
+
+```powershell
+.\Engram.exe --data-dir D:\EngramData
+$env:ENGRAM_CLIENT_DATA_DIR = 'D:\EngramData'
+```
+
+The Settings page can also change the directory for an ordinary launch. The
+client records the request under `%APPDATA%\Engram`, closes the database, copies
+the complete data directory to the new empty directory, records the new
+location, and restarts. The previous directory remains available as a backup.
+The settings control is disabled when a command-line argument or environment
+variable selects the directory.
+
+WebView2 browser data is stored separately under
+`%LOCALAPPDATA%\Engram\WebView2`. This location does not depend on the
+executable filename, so renaming the client does not create another WebView2
+profile directory.
+
 The app and DMG are written to `engram-preview/` in the main checkout, including
 when building from a linked worktree. Set `ENGRAM_PREVIEW_OUT` to override
 this location. Source archives without Git metadata use the source root.

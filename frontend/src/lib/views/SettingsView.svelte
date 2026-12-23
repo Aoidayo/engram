@@ -41,6 +41,7 @@
   import Button from '../components/ui/Button.svelte';
   import HelpTip from '../components/ui/HelpTip.svelte';
   import { toast } from '../components/ui/toast';
+  import ClientStorageSection from '../components/settings/ClientStorageSection.svelte';
 
   interface Props {
     initialLoading?: boolean;
@@ -346,6 +347,7 @@
       </form>
     </SettingsSection>
 
+    <ClientStorageSection />
 
     <SettingsSection title={$t('settings.roam.heading')} description={$t('settings.roam.swipe_hint')} testId="settings-roam">
       <div class="grid max-w-2xl gap-5 sm:grid-cols-2">

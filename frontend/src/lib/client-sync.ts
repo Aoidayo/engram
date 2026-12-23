@@ -15,8 +15,11 @@ export const localSyncChanges = writable<Record<string, boolean>>({});
 export const deckReports = writable<DeckSyncReport[]>([]);
 export const replicaDecks = writable<RemoteDeck[]>([]);
 export const manualSyncTargets = writable<string[]>([]);
+export function isWailsClient() {
+  return typeof window !== 'undefined' && 'wails' in window;
+}
 export function isDesktopClient() {
-  return typeof window !== 'undefined' && ('__ENGRAM_DESKTOP__' in window || 'wails' in window);
+  return typeof window !== 'undefined' && ('__ENGRAM_DESKTOP__' in window || isWailsClient());
 }
 export const desktop = isDesktopClient();
 export function syncRequest(payload: object, signal?: AbortSignal) {

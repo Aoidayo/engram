@@ -1,0 +1,2 @@
+#define IDI_APP_ICON 3
+IDI_APP_ICON ICON "../../src-tauri/icons/icon.ico"
