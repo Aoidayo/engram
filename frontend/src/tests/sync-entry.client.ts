@@ -228,6 +228,10 @@ describe('desktop sync entry', () => {
     const english = target.querySelector<HTMLButtonElement>('[data-testid="deck-manual-sync-local-english"]')!;
     const status = target.querySelector<HTMLButtonElement>('[data-testid="deck-sync-status-local-english"]')!;
     const details = () => document.querySelector('[data-testid="deck-sync-details-local-english"]');
+    const deckLink = (id: string) => target.querySelector(`[data-testid="deck-card-${id}"] a[href="/decks/${id}"]`)!;
+    expect(deckLink('local-english').classList.contains('after:inset-0')).toBe(false);
+    expect(deckLink('local-board').classList.contains('after:inset-0')).toBe(false);
+    expect(deckLink('local-only').classList.contains('after:inset-0')).toBe(false);
     expect(status.textContent).toContain('同步失败');
     expect(status.textContent).not.toContain('授权失效或权限不足');
     expect(status.querySelector('time')?.dateTime).toBe('2026-12-22T09:30:00Z');

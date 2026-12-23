@@ -578,7 +578,8 @@
           />
           <div class="flex min-w-0 flex-1 flex-col">
             <div class="flex min-w-0 items-center gap-2">
-              <a href="/decks/{encodeURIComponent(deck.id)}" class={listClasses.rowLink}>{deck.name}</a>
+              <!-- Keep pointer hits near the sync popover from falling through to a stretched deck link. -->
+              <a href="/decks/{encodeURIComponent(deck.id)}" class={'min-w-0 truncate rounded-sm font-medium text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring'}>{deck.name}</a>
               {#if deckActionKind(deck.role) === 'leave'}
                 <Badge testId={`deck-shared-badge-${deck.id}`}>{$t('decks.shared_badge')}</Badge>
               {/if}
