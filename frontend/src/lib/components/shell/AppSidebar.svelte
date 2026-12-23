@@ -171,7 +171,7 @@
 
   <!-- Only the navigation body scrolls when the window is short: the brand stays at the top and the account menu stays at the bottom. -->
   <div
-    class={cn('flex min-h-0 w-full flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden', collapsed && 'items-center')}
+    class={cn('flex min-h-0 w-full flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', collapsed && 'items-center')}
     data-testid="app-sidebar-scroll"
   >
     <section aria-label={$t('nav.roam')} class="flex w-full shrink-0 flex-col gap-0.5" data-testid="sidebar-roam">

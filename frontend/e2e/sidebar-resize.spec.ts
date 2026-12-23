@@ -14,6 +14,7 @@ test('sidebar rows keep their height when the window gets shorter', async ({ pag
   await page.setViewportSize({ width: 1200, height: 600 });
   await expect.poll(() => scroll.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
   await expect.poll(async () => (await settings.boundingBox())!.height).toBe(height);
+  await expect(scroll).toHaveCSS('scrollbar-width', 'none');
   await settings.scrollIntoViewIfNeeded();
   await expect(settings).toBeInViewport();
 });

@@ -198,6 +198,24 @@
   html.dark ::-webkit-scrollbar-thumb:hover {
     background: #52525b;
   }
+
+  /* Keep the page thumb visually inset while retaining a wider drag target. */
+  html::-webkit-scrollbar {
+    width: 10px;
+  }
+  html::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    html {
+      scrollbar-width: thin;
+      scrollbar-color: #d4d4d8 transparent;
+    }
+    html.dark {
+      scrollbar-color: #52525b transparent;
+    }
+  }
 }
 
 /* Page transition (View Transitions API, see navigate in the router): only a short fade,
