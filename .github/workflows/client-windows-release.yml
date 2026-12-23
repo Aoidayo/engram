@@ -61,6 +61,12 @@ jobs:
         shell: pwsh
         run: |
           npm install -g npm@12.2.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Rebuilds check out older tags whose lockfiles still pin mirror URLs.
+          $lock = 'frontend/package-lock.json'
+          $content = Get-Content -LiteralPath $lock -Raw
+          $content.Replace('https://registry.npmmirror.com/', 'https://registry.npmjs.org/') |
+            Set-Content -LiteralPath $lock -Encoding utf8NoBOM -NoNewline
           npm --prefix frontend ci --registry=https://registry.npmjs.org
 
       - name: Install NSIS
