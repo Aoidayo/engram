@@ -1509,7 +1509,7 @@ export const zhCN: LocaleCatalog = {
   // ---- Deck progress: studied and remaining cards across the whole deck ----
   'decks.progress': '已学 {studied} · 剩余 {remaining}',
   'decks.progress_hint': '已学：你学过的卡片；剩余：你还没学过的新卡，不含已暂停的卡片。',
-  'list.col.progress': '进度',
+  'list.col.progress': '卡片数',
   // ---- Deck pause: a deck the user paused for themselves ----
   'decks.paused_badge': '已暂停',
   'decks.pause.action': '暂停卡组',

@@ -661,12 +661,9 @@
           </span>
           <!-- The same bar as the home list; it sits above the row link so its hover tooltip with the exact numbers can open. -->
           <div class="{listClasses.rowAction} hidden w-40 items-center lg:flex {deck.paused ? 'opacity-50' : ''}">
-            <DeckProgressBar
-              studied={queueCounts[deck.id]?.studied_count ?? 0}
-              remaining={queueCounts[deck.id]?.remaining_count ?? 0}
-              testId={`deck-progress-${deck.id}`}
-              class="w-28"
-            />
+            <span class="text-sm tabular-nums text-foreground/80" data-testid={`deck-card-count-${deck.id}`}>
+              {(queueCounts[deck.id]?.new_count ?? 0) + (queueCounts[deck.id]?.review_count ?? 0)}
+            </span>
           </div>
           <span class="hidden w-24 text-[13px] tabular-nums text-muted-foreground lg:block {deck.paused ? 'opacity-50' : ''}" title={$t('home.deck_limits')}>
             {deck.new_per_day} / {deck.reviews_per_day}

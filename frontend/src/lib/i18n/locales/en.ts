@@ -1510,7 +1510,7 @@ export const en: LocaleCatalog = {
   // ---- Deck progress: studied and remaining cards across the whole deck ----
   'decks.progress': 'Studied {studied} · Left {remaining}',
   'decks.progress_hint': 'Studied: cards you have studied. Left: new cards you have not studied yet, excluding suspended cards.',
-  'list.col.progress': 'Progress',
+  'list.col.progress': 'Card count',
   // ---- Deck pause: a deck the user paused for themselves ----
   'decks.paused_badge': 'Paused',
   'decks.pause.action': 'Pause deck',
