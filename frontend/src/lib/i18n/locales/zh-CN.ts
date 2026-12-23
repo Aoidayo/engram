@@ -237,6 +237,7 @@ export const zhCN: LocaleCatalog = {
   'settings.roam.animation.none': '无动画',
   'settings.roam.animation_hint': '选择漫游页拖动、按钮和键盘切换时使用的动画预设；无动画会直接切换卡片。',
   'settings.roam.drag_area': '拖动区域',
+  'settings.roam.drag_area.none': '不拖动',
   'settings.roam.drag_area.edge': '边缘模式',
   'settings.roam.drag_area.all': '全部模式',
   'settings.roam.drag_area_hint': '边缘模式：拖动左右边缘的把手翻页；全部模式：还可拖动顶部标题栏和整段左右边缘。中间正文始终正常选中和交互。',

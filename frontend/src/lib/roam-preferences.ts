@@ -9,7 +9,7 @@ export type RoamAnimationPreset = 'fan' | 'slide' | 'zoom' | 'paper' | 'stack' |
 export const DEFAULT_ROAM_ANIMATION_PRESET: RoamAnimationPreset = 'fan';
 export const ROAM_ANIMATION_PRESETS: readonly RoamAnimationPreset[] = ['fan', 'slide', 'zoom', 'paper', 'stack', 'depth', 'page', 'none'];
 /** Where the mouse may start a roam page-turn drag. */
-export type RoamDragArea = 'edge' | 'all';
+export type RoamDragArea = 'none' | 'edge' | 'all';
 export const DEFAULT_ROAM_DRAG_AREA: RoamDragArea = 'edge';
 const swipeKey = 'engram-roam-swipe-percent';
 const tiltKey = 'engram-roam-tilt';
@@ -62,12 +62,13 @@ export function setRoamTilt(value: number): void {
 export function storedRoamDragArea(): RoamDragArea {
   // The earlier whole-card value keeps the user's global-drag intent, but now means the
   // three outer regions (header + side rails) rather than the selectable body.
-  const value = readPreference<string>(dragAreaKey, ['edge', 'all', 'card'], DEFAULT_ROAM_DRAG_AREA);
+  const value = readPreference<string>(dragAreaKey, ['none', 'edge', 'all', 'card'], DEFAULT_ROAM_DRAG_AREA);
+  if (value === 'none') return 'none';
   return value === 'all' || value === 'card' ? 'all' : 'edge';
 }
 
 export function setRoamDragArea(value: RoamDragArea): void {
-  writePreference(dragAreaKey, ['edge', 'all'], value);
+  writePreference(dragAreaKey, ['none', 'edge', 'all'], value);
 }
 
 export function storedRoamAnimationPreset(): RoamAnimationPreset {

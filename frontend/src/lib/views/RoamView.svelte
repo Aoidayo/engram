@@ -118,7 +118,9 @@
   let cardAnimations: Animation[] = [];
   const DRAG_LIMIT_RATIO = 0.78;
   const FAN_RADIUS_RATIO = 2.6;
-  const allDragAreas = storedRoamDragArea() === 'all';
+  const dragArea = storedRoamDragArea();
+  const allDragAreas = dragArea === 'all';
+  const dragEnabled = dragArea !== 'none';
   const animationPreset = storedRoamAnimationPreset();
   const noAnimation = animationPreset === 'none';
   let dragSource: HTMLElement | undefined;
@@ -1634,7 +1636,7 @@
             {/if}
           </div>
         {/each}
-        {#if card && cardShown && !cardLoading}
+        {#if dragEnabled && card && cardShown && !cardLoading}
           <button type="button" data-roam-drag-handle="previous" data-testid="roam-drag-prev"
             aria-label={$t(allDragAreas ? 'roam.drag.previous_handle' : 'roam.drag.previous_handle_edge')}
             disabled={cursor === 0}

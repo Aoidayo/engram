@@ -82,6 +82,7 @@
   const roamTiltChoices = ROAM_TILT_DEGREES.map(value => ({ value: String(value), label: `${value}°` }));
   let roamDragArea = $state<RoamDragArea>(storedRoamDragArea());
   const roamDragAreaChoices = $derived([
+    { value: 'none', label: $t('settings.roam.drag_area.none') },
     { value: 'edge', label: $t('settings.roam.drag_area.edge') },
     { value: 'all', label: $t('settings.roam.drag_area.all') },
   ]);
