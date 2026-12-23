@@ -241,3 +241,16 @@ func writeStorageFixture(t *testing.T, root, relative string, content []byte) {
 		t.Fatal(err)
 	}
 }
+
+func TestWailsPreviousLibrary(t *testing.T) {
+	root := t.TempDir()
+	legacy := filepath.Join(root, "com.engram.client.preview", "local")
+	writeStorageFixture(t, legacy, "engram.db", []byte("existing"))
+	for _, want := range []string{legacy, filepath.Join(root, "Engram", "local")} {
+		writeStorageFixture(t, want, "engram.db", []byte("existing"))
+		got, err := resolveWailsClientStorageFrom(nil, nil, root, t.TempDir())
+		if err != nil || got.dataDir != want {
+			t.Fatalf("storage=%+v err=%v want=%s", got, err, want)
+		}
+	}
+}

@@ -77,7 +77,7 @@ const DESKTOP_INIT_SCRIPT: &str = r##"
 })();
 "##;
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod core {
     use std::{ffi::CString, path::Path};
     extern "C" {
@@ -94,47 +94,6 @@ mod core {
     }
 }
 
-#[cfg(target_os = "windows")]
-const WINDOWS_INIT_SCRIPT: &str = r##"
-(function () {
-  if (window !== window.top) return;
-  window.__ENGRAM_DESKTOP__ = true;
-  var DARK_CANVAS = "#09090b";
-  var LIGHT_CANVAS = "#f8fafc";
-  function setNativeBackground(dark) {
-    var internals = window.__TAURI_INTERNALS__;
-    if (!internals || typeof internals.invoke !== "function") return Promise.resolve();
-    var value = dark ? DARK_CANVAS : LIGHT_CANVAS;
-    try {
-      return Promise.allSettled([
-        internals.invoke("plugin:window|set_background_color", { label: "session", value: value }),
-        internals.invoke("plugin:webview|set_webview_background_color", { label: "session", value: value })
-      ]);
-    } catch (error) {
-      return Promise.resolve();
-    }
-  }
-  window.__ENGRAM_SET_NATIVE_BACKGROUND__ = setNativeBackground;
-  window.__ENGRAM_SHOW_READY__ = function () {
-    var dark = document.documentElement.classList.contains("dark");
-    setNativeBackground(dark).then(function () {
-      var revealed = false;
-      function reveal() {
-        if (revealed) return;
-        revealed = true;
-        window.__TAURI_INTERNALS__.invoke("plugin:window|show", { label: "session" }).catch(function () {});
-      }
-      window.requestAnimationFrame(function () { window.requestAnimationFrame(reveal); });
-      window.setTimeout(reveal, 120);
-    });
-  };
-  try {
-    var stored = localStorage.getItem("engram-theme");
-    var dark = stored === "dark" || (stored !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    setNativeBackground(dark);
-  } catch (error) {}
-})();
-"##;
 
 #[cfg(target_os = "macos")]
 mod fullscreen_animation {
@@ -425,54 +384,7 @@ pub fn run() {
         });
 }
 
-#[cfg(target_os = "windows")]
-pub fn run() {
-    let app = tauri::Builder::default()
-        .setup(|app| {
-            let dir = app.path().app_data_dir()?.join("local");
-            let port = core::start(&dir)?;
-            let url: tauri::Url = format!("http://127.0.0.1:{port}/decks").parse()?;
-            let allowed = url.origin();
-            let startup_origin = allowed.clone();
-            let initial_load = std::sync::atomic::AtomicBool::new(true);
-            let window = WebviewWindowBuilder::new(app, "session", WebviewUrl::External(url))
-                .title("Engram")
-                .visible(false)
-                .inner_size(1200.0, 850.0)
-                .min_inner_size(420.0, 700.0)
-                .background_color(Color(248, 250, 252, 255))
-                .disable_drag_drop_handler()
-                .initialization_script(WINDOWS_INIT_SCRIPT)
-                .on_page_load(move |window, payload| {
-                    use std::sync::atomic::Ordering;
-                    use tauri::webview::PageLoadEvent;
-                    if payload.event() == PageLoadEvent::Finished
-                        && payload.url().origin() == startup_origin
-                        && initial_load.swap(false, Ordering::Relaxed)
-                    {
-                        if window.eval("window.__ENGRAM_SHOW_READY__()").is_err() {
-                            let _ = window.show();
-                        }
-                    }
-                })
-                .on_navigation(move |target| {
-                    target.origin() == allowed || target.as_str() == "about:blank"
-                })
-                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-                .build()?;
-            let _ = window;
-            Ok(())
-        })
-        .build(tauri::generate_context!())
-        .expect("Unable to start Engram");
-    app.run(|_, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            core::stop();
-        }
-    });
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn run() {
     panic!("Native core bindings for this target are not implemented yet");
 }

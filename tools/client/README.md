@@ -1,16 +1,12 @@
 # Engram native clients
 
 The clients embed the existing Go HTTP application (including its
-compiled Svelte assets) in Tauri 2 over a C ABI. The Go runtime and the
-platform webview live in the same application process; there is no Go sidecar
-and no required browser/runtime installation. This avoids maintaining a
-second implementation of note types, rendering and review scheduling.
+compiled Svelte assets). Windows runs Wails with WebView2. macOS and iOS
+use Tauri 2 over a C ABI.
 
 ## Build and run
 
-The macOS build requires Apple Silicon and Xcode command-line tools. The Windows
-build requires Go, Rust/cargo, Node, a GCC-compatible CGO toolchain and the
-frontend dependencies.
+The macOS build requires Apple Silicon and Xcode command-line tools. Windows requires Go, Node, WebView2 and MinGW windres. Install NSIS 3 for packaging.
 
 ```sh
 npm --prefix frontend ci
@@ -18,10 +14,10 @@ npm --prefix frontend ci
 open "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/engram-preview/Engram Preview.app"
 ```
 
-Windows builds use the same in-process Go core and Tauri shell. Run the PowerShell script from
-the repository on a Windows host with Go, Node, Rust, the GNU Rust target and a GCC-compatible
-CGO toolchain installed. The optional `-Package` switch creates an NSIS installer through the
-Tauri CLI.
+The Windows script builds the Wails executable in `tmp/client-windows/amd64`.
+With `-Package` it also produces a per-user NSIS installer under `installer/`.
+When the default data directory is absent and no override is set, Wails reuses
+the previous Tauri library if its database exists.
 
 ```powershell
 npm --prefix frontend ci
@@ -78,7 +74,7 @@ a production version needs a hardened, device-specific bootstrap scheme.
 | Platform | Shell | Planned core binding |
 | --- | --- | --- |
 | macOS | Tauri/WKWebView | Go C archive (implemented) |
-| Windows | Tauri/WebView2 | Go C archive linked by the GNU Rust target |
+| Windows | Wails/WebView2 | In-process Go server |
 | Android | Tauri/Android WebView | Go mobile binding via Kotlin plugin |
 | iOS | Tauri/WKWebView | Go C archive |
 

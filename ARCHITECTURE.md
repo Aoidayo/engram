@@ -23,11 +23,10 @@ fix this file in the same change that notices the disagreement.
   explicit versioned migration in `internal/store/migrate.go`.
 - **One subprocess.** FSRS parameter optimisation runs the Rust adapter in `tools/optimizer` as a
   child process, started by `internal/jobs`. The optimiser algorithm never enters the Go code.
-- **Native clients.** `src-tauri` provides the macOS, Windows and iOS shells. Desktop shells start
-  the Go HTTP server in-process through the `engramclient` C archive, bind it to an IPv4 loopback
-  port in the platform app-data directory, and load the existing SPA in WebKit or WebView2. The
-  Windows shell uses the GNU Rust target to link the Go archive and keeps the standard native
-  title bar. macOS-specific title-bar and fullscreen handling stays behind macOS cfg gates.
+- **Native clients.** macOS and iOS use Tauri with the Go `engramclient` C archive.
+  Windows uses the `wailsclient` build of `cmd/engram`. Wails serves WebView2 through
+  a reverse proxy to the in-process loopback server. The Windows storage handler
+  queues directory changes and copies the library after the database closes.
 
 ## 2. Repository layout
 

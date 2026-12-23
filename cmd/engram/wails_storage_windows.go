@@ -107,6 +107,16 @@ func resolveWailsClientStorageFrom(args []string, lookupEnv func(string) (string
 	if exists {
 		storage.dataDir = location.DataDir
 		storage.source = clientDataDirSourceFile
+	} else if _, err := os.Stat(defaultDir); errors.Is(err, os.ErrNotExist) {
+		// Reuse an existing Tauri library in place until the user selects a new directory.
+		legacy := filepath.Join(configRoot, "com.engram.client.preview", "local")
+		if _, err := os.Stat(filepath.Join(legacy, "engram.db")); err == nil {
+			storage.dataDir = legacy
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("check previous Windows library: %w", err)
+		}
+	} else if err != nil {
+		return nil, fmt.Errorf("check Windows library: %w", err)
 	}
 	return storage, nil
 }
