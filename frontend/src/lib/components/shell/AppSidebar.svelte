@@ -96,7 +96,7 @@
 
   const itemClass = (active: boolean) =>
     cn(
-      'group flex h-10 items-center gap-2.5 rounded-md text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+      'group flex h-10 shrink-0 items-center gap-2.5 rounded-md text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
       collapsed ? 'w-10 justify-center' : 'px-2.5',
       active ? 'bg-selected font-medium text-foreground' : 'text-foreground/75 hover:bg-muted hover:text-foreground active:bg-selected'
     );
@@ -117,9 +117,9 @@
 
 {#snippet groupLabel(text: string)}
   {#if collapsed}
-    <div class="mx-auto my-2 h-px w-6 bg-sidebar-border" aria-hidden="true"></div>
+    <div class="mx-auto my-2 h-px w-6 shrink-0 bg-sidebar-border" aria-hidden="true"></div>
   {:else}
-    <div class="px-2.5 pb-2 pt-6 text-xs text-muted-foreground">{text}</div>
+    <div class="shrink-0 px-2.5 pb-2 pt-6 text-xs text-muted-foreground">{text}</div>
   {/if}
 {/snippet}
 
@@ -141,7 +141,7 @@
   {/if}
   <div
     class={cn(
-      'mb-2 flex h-9 items-center',
+      'mb-2 flex h-9 shrink-0 items-center',
       collapsed ? 'justify-center' : 'justify-between pl-1.5',
       overlayTitlebar && !collapsed && 'h-[3.25rem]'
     )}
@@ -174,14 +174,14 @@
     class={cn('flex min-h-0 w-full flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden', collapsed && 'items-center')}
     data-testid="app-sidebar-scroll"
   >
-    <section aria-label={$t('nav.roam')} class="flex w-full flex-col gap-0.5" data-testid="sidebar-roam">
+    <section aria-label={$t('nav.roam')} class="flex w-full shrink-0 flex-col gap-0.5" data-testid="sidebar-roam">
       {@render groupLabel($t('nav.roam'))}
       {#each roamItems as item (item.href)}
         {@render navLink(item)}
       {/each}
     </section>
 
-    <section aria-label={$t('sidebar.group.study')} class="flex w-full flex-col gap-0.5" data-testid="sidebar-study">
+    <section aria-label={$t('sidebar.group.study')} class="flex w-full shrink-0 flex-col gap-0.5" data-testid="sidebar-study">
       {@render groupLabel($t('sidebar.group.study'))}
       {#each studyItems as item (item.href)}
         {@render navLink(item)}
@@ -204,7 +204,7 @@
     {/each}
   </div>
 
-  <div class={cn('mt-2 border-t border-sidebar-border pt-2', collapsed ? 'w-10' : 'w-full')}>
+  <div class={cn('mt-2 shrink-0 border-t border-sidebar-border pt-2', collapsed ? 'w-10' : 'w-full')}>
     <UserMenu {collapsed} {version} />
   </div>
 
