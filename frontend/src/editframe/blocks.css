@@ -241,6 +241,7 @@ html.block-edit-frame, html.block-edit-frame body { overflow: hidden; }
 
 .block-code {
   position: relative;
+  overflow: visible;
   margin: 8px 0;
   border: 1px solid #8884;
   border-radius: 8px;
@@ -264,10 +265,11 @@ html.block-edit-frame, html.block-edit-frame body { overflow: hidden; }
   font: 12px system-ui, sans-serif;
 }
 .block-code-picker {
-  position: absolute;
-  top: calc(100% + 4px);
+  position: fixed;
+  top: 0;
+  left: 0;
   inset-inline-start: 7px;
-  z-index: 6;
+  z-index: 20;
   width: min(248px, calc(100% - 14px));
   box-sizing: border-box;
   padding: 6px;

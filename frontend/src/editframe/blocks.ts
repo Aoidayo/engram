@@ -121,10 +121,14 @@ function startSession(recycled = false) {
         let languageOptions: HTMLButtonElement[] = [];
         list.setAttribute('aria-label', tr('language'));
         picker.append(list);
-        toolbar.append(picker);
+        // Keep the picker outside the editor node tree so editor overflow and
+        // iframe layout cannot clip the menu. It is positioned against the
+        // language button when opened.
+        owner.view.dom.ownerDocument.body.append(picker);
         dom.append(toolbar, pre);
         function close() {
           picker.hidden = true;
+          owner.view.dom.style.paddingBottom = '';
           search.setAttribute('aria-expanded', 'false');
           search.removeAttribute('aria-activedescendant');
           language.setAttribute('aria-expanded', 'false');
@@ -184,14 +188,29 @@ function startSession(recycled = false) {
           language.setAttribute('aria-expanded', 'true');
           search.value = '';
           renderOptions();
+          const anchor = language.getBoundingClientRect();
+          picker.style.left = `${Math.max(8, Math.min(anchor.left, window.innerWidth - 256))}px`;
+          picker.style.top = `${anchor.bottom + 4}px`;
+          picker.style.bottom = 'auto';
+          requestAnimationFrame(() => {
+            const bounds = picker.getBoundingClientRect();
+            owner.view.dom.style.paddingBottom = `${Math.ceil(bounds.height + 16)}px`;
+            picker.style.top = `${anchor.bottom + 4}px`;
+            height();
+          });
           search.focus({ preventScroll: true });
         };
+        const outsidePointer = (event: PointerEvent) => {
+          if (!picker.hidden && !picker.contains(event.target as Node) && !toolbar.contains(event.target as Node)) close();
+        };
+        owner.view.dom.ownerDocument.addEventListener('pointerdown', outsidePointer);
         let composing = false;
         search.addEventListener('compositionstart', () => { composing = true; });
         search.addEventListener('compositionend', () => { composing = false; renderOptions(); });
         search.oninput = () => { if (!composing) renderOptions(); };
         toolbar.addEventListener('focusout', (event) => {
-          if (!toolbar.contains(event.relatedTarget as Node | null)) close();
+          const next = event.relatedTarget as Node | null;
+          if (!toolbar.contains(next) && !picker.contains(next)) close();
         });
         toolbar.onkeydown = (event) => {
           if (composing || event.isComposing || event.keyCode === 229) return;
@@ -488,41 +507,8 @@ function startSession(recycled = false) {
   }
   function tab(back: boolean) {
     if (editor.isActive('table')) return false;
-    const chain = editor.chain();
-    if (editor.isActive('listItem') || editor.isActive('taskItem')) {
-      const kind = editor.isActive('taskItem') ? 'taskItem' : 'listItem';
-      if (back) chain.liftListItem(kind).run();
-      else chain.sinkListItem(kind).run();
-      return true;
-    }
-    const { from, to, $from } = editor.state.selection;
-    if (editor.isActive('codeBlock')) {
-      const text = $from.parent.textContent;
-      const start = text.lastIndexOf('\n', $from.parentOffset - 1) + 1;
-      if (!back && from === to) editor.commands.insertContent('  ');
-      else {
-        const tr = editor.state.tr;
-        for (let n = start; n <= to - $from.start();) {
-          const pos = tr.mapping.map($from.start() + n);
-          if (back) tr.delete(pos, pos + (text.slice(n).match(/^(?: {1,2}|\t)/)?.[0].length || 0));
-          else tr.insertText('  ', pos);
-          const next = text.indexOf('\n', n);
-          if (next < 0) break;
-          n = next + 1;
-        }
-        editor.view.dispatch(tr);
-      }
-      return true;
-    }
-    const tr = editor.state.tr;
-    editor.state.doc.nodesBetween(from, to, (node, pos) => {
-      if (['paragraph', 'heading'].includes(node.type.name))
-        tr.setNodeMarkup(pos, undefined, {
-          ...node.attrs,
-          indent: Math.min(12, Math.max(0, (node.attrs.indent || 0) + (back ? -1 : 1))),
-        });
-    });
-    editor.view.dispatch(tr);
+    if (back) return false;
+    editor.commands.insertContent('    ');
     return true;
   }
   let loaded = false;
