@@ -66,6 +66,7 @@ func runNativeClient() bool {
 		Windows: &windowsoptions.Options{
 			WebviewUserDataPath: storage.webviewDir,
 			Theme:               windowsoptions.SystemDefault,
+			DisableWindowIcon:   true,
 		},
 		OnShutdown: func(_ context.Context) { stopClient() },
 	}); err != nil {
