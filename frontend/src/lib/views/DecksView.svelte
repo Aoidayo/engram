@@ -1,9 +1,15 @@
+<script module lang="ts">
+  let cachedSizeOwner: string | undefined;
+  let cachedDownloadSizes: Record<string, number> = {};
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Popover } from 'bits-ui';
   import { localeStore, t } from '../i18n';
   import { formatMegabytes } from '../format';
   import { apiClient, ApiClientError } from '../api';
+  import { authStore } from '../auth';
   import type { BulkDecksResponse, Deck, DeckQueueCount, DeckShareInvite } from '../api';
   import ClientSync from '../components/ClientSync.svelte';
   import { autoState, deckReports, isDesktopClient, localSyncChanges, manualSyncTargets, replicaDecks, runManualSync } from '../client-sync';
@@ -64,16 +70,20 @@
   let downloadSizes = $state<Record<string, number>>({});
   let sizeRequest: AbortController | undefined;
 
-  async function fetchDownloadSizes(current: Deck[], request: AbortController): Promise<void> {
+  async function fetchDownloadSizes(current: Deck[], request: AbortController, owner: string | undefined): Promise<void> {
+    const sizes = { ...downloadSizes };
     for (const deck of current) {
       if (request.signal.aborted) return;
       try {
         const { gzip_bytes, media_bytes } = await apiClient.getDeckDownloadSize(deck.id, request.signal);
-        if (!request.signal.aborted) downloadSizes[deck.id] = gzip_bytes + media_bytes;
+        sizes[deck.id] = gzip_bytes + media_bytes;
       } catch {
         // A size calculation failure must not block opening the deck.
       }
     }
+    if (request.signal.aborted || owner !== $authStore.user?.id) return;
+    downloadSizes = sizes;
+    if (owner !== undefined) cachedDownloadSizes = sizes;
   }
 
   // New deck dialog state
@@ -130,6 +140,11 @@
     sizeRequest?.abort();
     const request = new AbortController();
     sizeRequest = request;
+    const owner = $authStore.user?.id;
+    if (cachedSizeOwner !== owner) {
+      cachedSizeOwner = owner;
+      cachedDownloadSizes = {};
+    }
     downloadSizes = {};
     loading = true;
     error = null;
@@ -137,11 +152,13 @@
       const res = await apiClient.getDecks();
       if (request.signal.aborted) return;
       decks = res.decks;
+      downloadSizes = Object.fromEntries(res.decks.flatMap(({ id }) =>
+        Object.hasOwn(cachedDownloadSizes, id) ? [[id, cachedDownloadSizes[id]]] : []));
       localDecksLoaded = true;
       const counts = await apiClient.getDeckQueueCounts();
       if (request.signal.aborted) return;
       queueCounts = Object.fromEntries(counts.decks.map((count) => [count.deck_id, count]));
-      if (!request.signal.aborted) void fetchDownloadSizes(res.decks, request);
+      void fetchDownloadSizes(res.decks, request, owner);
     } catch (err) {
       if (!request.signal.aborted) error = err instanceof Error ? err : new Error(String(err));
     } finally {

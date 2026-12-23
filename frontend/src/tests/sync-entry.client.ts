@@ -3,6 +3,8 @@ import { mount, unmount, flushSync } from 'svelte';
 import AppSidebar from '../lib/components/shell/AppSidebar.svelte';
 import DecksView from '../lib/views/DecksView.svelte';
 import { apiClient } from '../lib/api';
+import { authStore } from '../lib/auth';
+import { get } from 'svelte/store';
 import { autoState, deckReports, isDesktopClient, localSyncChanges, replicaDecks } from '../lib/client-sync';
 import { setLocale } from '../lib/i18n';
 import { matchRoute, navigate, routeStore } from '../lib/router';
@@ -67,6 +69,38 @@ describe('desktop sync entry', () => {
     await flush();
     return target;
   }
+
+  it('shows download sizes together and keeps them visible during a revisit', async () => {
+    const auth = get(authStore);
+    authStore.set({ ...auth, authenticated: true, user: { id: 'size-owner' } as NonNullable<typeof auth.user> });
+    try {
+      const decks = ['size-first', 'size-second'].map(id => ({
+        id, name: id, description: '', new_per_day: 20, reviews_per_day: 200,
+        preset_id: 'preset', created_at: '', role: 'owner' as const,
+      }));
+      const target = await mountDecks('/decks', decks);
+      const size = (root: HTMLElement, id: string) => root.querySelector('[data-testid="deck-download-size-' + id + '"]')?.textContent?.trim();
+      expect(size(target, 'size-first')).toContain('MB');
+      await unmount(instance!);
+      instance = null;
+
+      vi.spyOn(apiClient, 'getDecks').mockResolvedValue({ decks });
+      const pending = Promise.withResolvers<{ gzip_bytes: number; media_bytes: number }>();
+      vi.spyOn(apiClient, 'getDeckDownloadSize').mockResolvedValueOnce({ gzip_bytes: 1000000, media_bytes: 0 }).mockReturnValueOnce(pending.promise);
+      const revisit = document.createElement('div');
+      document.body.appendChild(revisit);
+      instance = mount(DecksView, { target: revisit });
+      await flush();
+      expect(size(revisit, 'size-first')).toBe('0.00 MB');
+      expect(size(revisit, 'size-second')).toBe('0.00 MB');
+      pending.resolve({ gzip_bytes: 1000000, media_bytes: 0 });
+      await flush();
+      expect(size(revisit, 'size-first')).toBe('1.00 MB');
+      expect(size(revisit, 'size-second')).toBe('1.00 MB');
+    } finally {
+      authStore.set(auth);
+    }
+  });
 
   it('keeps the sidebar sync entry on the deck list', async () => {
     routeStore.set(matchRoute('/decks'));
