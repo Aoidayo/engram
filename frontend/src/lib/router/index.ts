@@ -191,7 +191,9 @@ function commitRoute(match: RouteMatch, scrollTop: boolean): void {
       window.scrollTo(0, 0);
     }
   };
-  if (!canAnimateRoute()) {
+  // The sync dialog dims the whole window. A separate sidebar snapshot would
+  // sit above its backdrop until the route transition finishes.
+  if ((match.path === '/decks' && match.query.sync === '1') || !canAnimateRoute()) {
     apply();
     return;
   }

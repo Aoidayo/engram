@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { initRouter } from '../lib/router';
 
 /**
@@ -34,5 +34,18 @@ describe('router link proxy', () => {
   it('leaves a server endpoint to the browser', () => {
     const event = clickLink('/auth/oidc/start');
     expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('opens deck sync without a sidebar snapshot above its backdrop', () => {
+    const transition = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    Object.defineProperty(document, 'startViewTransition', { configurable: true, value: transition });
+    try {
+      expect(clickLink('/decks?sync=1').defaultPrevented).toBe(true);
+      expect(transition).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(document, 'startViewTransition', original);
+      else Reflect.deleteProperty(document, 'startViewTransition');
+    }
   });
 });
