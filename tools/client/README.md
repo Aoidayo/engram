@@ -16,6 +16,10 @@ open "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/engr
 
 The Windows script builds the Wails executable in `tmp/client-windows/amd64`.
 With `-Package` it also produces a per-user NSIS installer under `installer/`.
+The installer offers a directory page. An update reuses the registered
+installation directory by default. It replaces `Engram.exe` and
+`Uninstall.exe`, leaves other files in that directory intact, and does not
+remove application data stored outside the installation directory.
 When the default data directory is absent and no override is set, Wails reuses
 the previous Tauri library if its database exists.
 
