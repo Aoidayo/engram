@@ -96,9 +96,9 @@
 
   const itemClass = (active: boolean) =>
     cn(
-      'group flex h-8.5 items-center gap-2.5 rounded-md text-sm transition-colors',
+      'group flex h-10 items-center gap-2.5 rounded-md text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
       collapsed ? 'w-10 justify-center' : 'px-2.5',
-      active ? 'bg-selected font-medium text-foreground' : 'text-foreground/75 hover:bg-muted hover:text-foreground'
+      active ? 'bg-selected font-medium text-foreground' : 'text-foreground/75 hover:bg-muted hover:text-foreground active:bg-selected'
     );
 </script>
 
@@ -119,7 +119,7 @@
   {#if collapsed}
     <div class="mx-auto my-2 h-px w-6 bg-sidebar-border" aria-hidden="true"></div>
   {:else}
-    <div class="px-2.5 pb-1 pt-4 text-xs text-muted-foreground">{text}</div>
+    <div class="px-2.5 pb-2 pt-6 text-xs text-muted-foreground">{text}</div>
   {/if}
 {/snippet}
 
@@ -155,7 +155,7 @@
       <button
         type="button"
         onclick={onToggleCollapse}
-        class="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
+        class="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
         aria-label={collapsed ? $t('sidebar.expand') : $t('sidebar.collapse')}
         title={collapsed ? $t('sidebar.expand') : $t('sidebar.collapse')}
         data-testid="sidebar-collapse-toggle"
@@ -171,7 +171,7 @@
 
   <!-- Only the navigation body scrolls when the window is short: the brand stays at the top and the account menu stays at the bottom. -->
   <div
-    class={cn('flex min-h-0 w-full flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden', collapsed && 'items-center')}
+    class={cn('flex min-h-0 w-full flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden', collapsed && 'items-center')}
     data-testid="app-sidebar-scroll"
   >
     <section aria-label={$t('nav.roam')} class="flex w-full flex-col gap-0.5" data-testid="sidebar-roam">
@@ -190,37 +190,6 @@
 
     {@render groupLabel($t('sidebar.group.library'))}
     {@render navLink(decksItem)}
-    {#if !collapsed && decks.length > 0}
-      <!-- Short windows drop the deck shortcuts so the primary navigation (including sync and settings) stays fully visible. -->
-      <div
-        class="ml-[1.0625rem] hidden [@media(min-height:800px)]:flex flex-col gap-0.5 border-l border-sidebar-border pl-2"
-        data-testid="sidebar-decks"
-      >
-        {#each decks as deck (deck.id)}
-          {@const active = currentDeckId === deck.id}
-          <a
-            href="/decks/{encodeURIComponent(deck.id)}"
-            class={cn(
-              'flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors',
-              active ? 'bg-selected font-medium text-foreground' : 'text-foreground/70 hover:bg-muted hover:text-foreground'
-            )}
-            aria-current={active ? 'page' : undefined}
-          >
-            <span class="truncate">{deck.name}</span>
-            {#if deck.due}
-              <span class="ml-auto text-xs tabular-nums text-muted-foreground" aria-hidden="true">{deck.due}</span>
-              <span class="sr-only">{$t('sidebar.due_count', { count: deck.due })}</span>
-            {/if}
-          </a>
-        {/each}
-        <a
-          href="/decks"
-          class="flex h-8 items-center rounded-md px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          {$t('sidebar.all_decks')}
-        </a>
-      </div>
-    {/if}
     {#each libraryItems as item (item.href)}
       {@render navLink(item)}
     {/each}
