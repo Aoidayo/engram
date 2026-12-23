@@ -3,7 +3,6 @@
 package main
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -33,47 +32,37 @@ func TestWailsProxyKeepsForeignOrigin(t *testing.T) {
 	}
 }
 
-func TestWailsProxyInjectsRuntimeIntoNativeFrames(t *testing.T) {
-	response := httptest.NewRecorder()
-	response.Header().Set("Content-Type", "text/html; charset=utf-8")
-	response.WriteHeader(http.StatusOK)
-	_, _ = response.Write([]byte("<!doctype html><html><head><title>Frame</title></head><body></body></html>"))
-	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/card-frame/dev", nil)
-	result := response.Result()
-	result.Request = request
-
-	if err := injectWailsRuntimeIntoFrames(result); err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(result.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	html := string(body)
-	ipc := strings.Index(html, `<script src="/wails/ipc.js"></script>`)
-	runtime := strings.Index(html, `<script src="/wails/runtime.js"></script>`)
-	if ipc < 0 || runtime < 0 || ipc >= runtime {
-		t.Fatalf("native frame is missing the Wails runtime bridge: %s", html)
+func TestWailsFrameRedirectsToLocalCore(t *testing.T) {
+	target := &url.URL{Scheme: "http", Host: "localhost:41234"}
+	handler := wailsFrameRedirects(target, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/card-frame/dev", http.StatusTemporaryRedirect},
+		{"/edit-frame/b1-demo?blocks=1", http.StatusTemporaryRedirect},
+		{"/decks", http.StatusNoContent},
+		{"/api/v1/notes", http.StatusNoContent},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, wailsOrigin+tc.path, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("%s: status %d, want %d", tc.path, rec.Code, tc.want)
+		}
+		if tc.want == http.StatusTemporaryRedirect && rec.Header().Get("Location") != target.String()+tc.path {
+			t.Fatalf("%s: unexpected Location %q", tc.path, rec.Header().Get("Location"))
+		}
 	}
 }
 
-func TestWailsProxyLeavesOrdinaryHTMLAlone(t *testing.T) {
-	response := httptest.NewRecorder()
-	response.Header().Set("Content-Type", "text/html; charset=utf-8")
-	response.WriteHeader(http.StatusOK)
-	_, _ = response.Write([]byte("<!doctype html><html><head></head><body></body></html>"))
-	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/", nil)
-	result := response.Result()
-	result.Request = request
-
-	if err := injectWailsRuntimeIntoFrames(result); err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(result.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(body), "/wails/runtime.js") {
-		t.Fatalf("ordinary HTML received the frame runtime: %s", body)
+func TestWailsPolicyOnlyAllowsLoopbackInFrameSource(t *testing.T) {
+	target := &url.URL{Scheme: "http", Host: "localhost:41234"}
+	header := http.Header{"Content-Security-Policy": {"script-src 'self'; frame-src 'self'; connect-src 'self';"}}
+	rewriteWailsContentSecurityPolicy(header, target)
+	policy := header.Get("Content-Security-Policy")
+	if !strings.Contains(policy, "frame-src 'self' "+target.String()+";") || strings.Count(policy, target.String()) != 1 {
+		t.Fatalf("unexpected shell policy: %s", policy)
 	}
 }

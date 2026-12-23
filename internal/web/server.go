@@ -146,8 +146,9 @@ type Server struct {
 	secrets *store.SecretCodec
 	// frameMediaKeyMu/frameMediaKey cache the HMAC key of the frame media tokens after the first (lazily created) read,
 	// so issuing a token on every card render does not hit the settings table. The mutex serialises first-use creation.
-	frameMediaKeyMu sync.Mutex
-	frameMediaKey   []byte
+	frameMediaKeyMu    sync.Mutex
+	frameMediaKey      []byte
+	desktopFrameParent string
 	// mediaSizeMu/mediaSize is the sampled cache of media usage for the health page: it avoids a full recursive scan on every request.
 	mediaSizeMu sync.Mutex
 	mediaSize   *mediaSizeSample

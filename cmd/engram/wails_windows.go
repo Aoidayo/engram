@@ -4,9 +4,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -23,6 +21,8 @@ import (
 	windowsoptions "github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
+const wailsOrigin = "http://wails.localhost"
+
 func runNativeClient() bool {
 	storage, err := resolveWailsClientStorage()
 	if err != nil {
@@ -31,7 +31,7 @@ func runNativeClient() bool {
 	if _, err := storage.applyPendingChange(); err != nil {
 		panic(fmt.Errorf("apply pending client storage change: %w", err))
 	}
-	port, stop, err := startClient(storage.dataDir)
+	port, stop, err := startClientWithFrameParent(storage.dataDir, wailsOrigin)
 	if err != nil {
 		panic(fmt.Errorf("start local Engram core: %w", err))
 	}
@@ -51,18 +51,17 @@ func runNativeClient() bool {
 		rewriteWailsOrigin(request.Header, target)
 		request.Host = target.Host
 	}
-	proxy.ModifyResponse = rewriteWailsContentSecurityPolicy
-	// Card and editor frames are sandboxed documents. They communicate with the
-	// parent through postMessage and do not use Wails bindings. Injecting the
-	// Wails bridge into these documents can abort their module startup inside
-	// WebView2, leaving the face permanently in the loading state.
+	proxy.ModifyResponse = func(response *http.Response) error {
+		rewriteWailsContentSecurityPolicy(response.Header, target)
+		return nil
+	}
 	if err := wails.Run(&options.App{
 		Title:       "Engram",
 		Width:       1280,
 		Height:      900,
 		MinWidth:    480,
 		MinHeight:   700,
-		AssetServer: &assetserver.Options{Handler: storage.handler(proxy)},
+		AssetServer: &assetserver.Options{Handler: storage.handler(wailsFrameRedirects(target, proxy))},
 		Windows: &windowsoptions.Options{
 			WebviewUserDataPath: storage.webviewDir,
 			Theme:               windowsoptions.SystemDefault,
@@ -91,49 +90,36 @@ func runNativeClient() bool {
 	return true
 }
 
-// The core derives its CSP origin from the reverse-proxy Host header. Wails
-// exposes the response as wails.localhost, so a frame CSP generated with the
-// loopback origin would block every module script in WebView2.
-func rewriteWailsContentSecurityPolicy(response *http.Response) error {
-	policy := response.Header.Get("Content-Security-Policy")
+// The shell runs on Wails' virtual origin. Only its frame-src directive needs
+// to retain access to the loopback server.
+func rewriteWailsContentSecurityPolicy(header http.Header, target *url.URL) {
+	policy := header.Get("Content-Security-Policy")
 	if policy == "" {
-		return nil
+		return
 	}
-	response.Header.Set("Content-Security-Policy", regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+`).ReplaceAllString(policy, "http://wails.localhost"))
-	return nil
+	policy = regexp.MustCompile(`http://127\.0\.0\.1:[0-9]+`).ReplaceAllString(policy, wailsOrigin)
+	policy = strings.Replace(policy, "frame-src 'self';", "frame-src 'self' "+target.String()+";", 1)
+	header.Set("Content-Security-Policy", policy)
 }
 
 func rewriteWailsOrigin(header http.Header, target *url.URL) {
-	if header.Get("Origin") == "http://wails.localhost" {
+	if header.Get("Origin") == wailsOrigin {
 		header.Set("Origin", target.Scheme+"://"+target.Host)
 	}
 }
 
-func injectWailsRuntimeIntoFrames(response *http.Response) error {
-	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/html") {
-		return nil
-	}
-	if !strings.HasPrefix(response.Request.URL.Path, "/card-frame/") && !strings.HasPrefix(response.Request.URL.Path, "/edit-frame/") {
-		return nil
-	}
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return fmt.Errorf("read native frame response: %w", err)
-	}
-	if strings.Contains(string(body), "/wails/runtime.js") {
-		response.Body = io.NopCloser(strings.NewReader(string(body)))
-		response.ContentLength = int64(len(body))
-		response.Header.Set("Content-Length", fmt.Sprint(len(body)))
-		return nil
-	}
-	const insertion = `<script src="/wails/ipc.js"></script><script src="/wails/runtime.js"></script>`
-	html := strings.Replace(string(body), "<head>", "<head>"+insertion, 1)
-	if html == string(body) {
-		return errors.New("native frame document has no head element")
-	}
-	response.Body = io.NopCloser(strings.NewReader(html))
-	response.ContentLength = int64(len(html))
-	response.Header.Set("Content-Length", fmt.Sprint(len(html)))
-	response.Header.Del("Content-Encoding")
-	return nil
+func wailsFrameRedirects(target *url.URL, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if r.Method != http.MethodGet || !(strings.HasPrefix(path, "/card-frame/") || strings.HasPrefix(path, "/edit-frame/")) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The Wails resource filter misses subresources requested by isolated frames.
+		// On the loopback origin WebView2 fetches these resources directly.
+		destination := url.URL{Scheme: target.Scheme, Host: target.Host, Path: path, RawQuery: r.URL.RawQuery}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Redirect(w, r, destination.String(), http.StatusTemporaryRedirect)
+	})
 }

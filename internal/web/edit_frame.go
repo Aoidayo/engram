@@ -52,7 +52,7 @@ func (s *Server) editFrame(c *gin.Context) {
 
 	origin := s.requestBaseURL(c)
 	h := c.Writer.Header()
-	h.Set(cspHeader, editFrameCSP(origin))
+	h.Set(cspHeader, s.desktopFrameCSP(editFrameCSP(origin)))
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Del("X-Frame-Options")
 

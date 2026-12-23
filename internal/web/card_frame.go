@@ -55,6 +55,19 @@ func cardFrameCSP(origin string) string {
 	return frameCSP(origin, origin+" 'unsafe-inline' 'unsafe-eval'")
 }
 
+// SetDesktopFrameParent allows the desktop shell to embed the loopback server's
+// sandboxed frame documents. The client calls it before serving HTTP.
+func (s *Server) SetDesktopFrameParent(origin string) {
+	s.desktopFrameParent = origin
+}
+
+func (s *Server) desktopFrameCSP(policy string) string {
+	if s.desktopFrameParent == "" {
+		return policy
+	}
+	return policy + " " + s.desktopFrameParent
+}
+
 // cardFrame serves the card frame document.
 //
 // The global security middleware has already written the site headers before this handler runs, so the frame overrides them here:
@@ -77,7 +90,7 @@ func (s *Server) cardFrame(c *gin.Context) {
 
 	origin := s.requestBaseURL(c)
 	h := c.Writer.Header()
-	h.Set(cspHeader, cardFrameCSP(origin))
+	h.Set(cspHeader, s.desktopFrameCSP(cardFrameCSP(origin)))
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Del("X-Frame-Options")
 

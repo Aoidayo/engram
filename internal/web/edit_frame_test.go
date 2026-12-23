@@ -104,3 +104,18 @@ func TestBlockFrameCacheVersion(t *testing.T) {
 		}
 	}
 }
+func TestDesktopFramePolicyOnlyExtendsAncestors(t *testing.T) {
+	var server Server
+	policies := []string{cardFrameCSP("http://localhost:8080"), editFrameCSP("http://localhost:8080")}
+	for _, policy := range policies {
+		if got := server.desktopFrameCSP(policy); got != policy {
+			t.Fatalf("web frame policy changed: %s", got)
+		}
+	}
+	server.SetDesktopFrameParent("http://desktop.localhost")
+	for _, policy := range policies {
+		if got, want := server.desktopFrameCSP(policy), policy+" http://desktop.localhost"; got != want {
+			t.Fatalf("desktop frame policy = %q, want %q", got, want)
+		}
+	}
+}

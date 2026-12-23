@@ -75,6 +75,10 @@ func readClientConfig(dir string) (clientConfig, net.Listener, error) {
 }
 
 func startClient(dir string) (int, func(), error) {
+	return startClientWithFrameParent(dir, "")
+}
+
+func startClientWithFrameParent(dir, frameParent string) (int, func(), error) {
 	if !filepath.IsAbs(dir) {
 		return 0, nil, errors.New("client data path must be absolute")
 	}
@@ -140,6 +144,7 @@ func startClient(dir string) (int, func(), error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	srv.SetDesktopFrameParent(frameParent)
 	if err = srv.EnableClientSync(decksync.Client{DB: db, Media: filepath.Join(dir, "media")}, dir); err != nil {
 		return 0, nil, err
 	}

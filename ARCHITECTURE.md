@@ -139,6 +139,10 @@ table lists the internal packages; the `frontend` package `internal/web` embeds 
   reference-state and name filters, and `POST /api/v1/decks/:id/media/names` (editor role, CSRF)
   registers the canonical deck name for the chosen bytes, so the frame shows the medium before the
   note is saved instead of uploading the bytes again.
+- **Windows desktop frames.** The Wails shell sends card and editor frame navigations to the app's
+  own loopback HTTP server. WebView2 can fetch subresources from that origin even when it runs the
+  sandboxed frames in a separate process. The shell's `frame-src` permits that loopback origin.
+  Only the two frame documents allow the Wails shell as an ancestor, and their sandbox remains in effect.
 - **Frame media.** `GET /fm/<token>/<name>` (`internal/web/frame_media.go`) serves media to the
   sandboxed frame, which has no session cookie. The token is an HMAC over `(user_id, deck_id,
   expiry)`; its key lives in the encrypted settings channel under `frame_media_key` and is
