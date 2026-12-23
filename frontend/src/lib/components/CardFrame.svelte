@@ -176,6 +176,19 @@
     win.postMessage({ type: 'theme', dark: document.documentElement.classList.contains('dark') }, '*');
   }
 
+  // WebView2 can finish the tiny frame document before the parent effect has
+  // installed its message listener. The load event provides a reliable boot
+  // path in that case, while the ready message still handles normal loads.
+  function onFrameLoad(): void {
+    const reloaded = ready;
+    ready = true;
+    if (reloaded) sendShow();
+    else {
+      sendShow();
+      sendTheme();
+    }
+  }
+
   // One show per face: the first after `ready`, and one after every prop change. The effect reads every prop that `show`
   // carries, so a change to any of them resends the face instead of leaving the frame with a stale one.
   $effect(() => {
@@ -306,4 +319,5 @@
   data-card-frame=""
   data-side={side}
   data-bounded-height={boundedHeight ? 'true' : undefined}
+  onload={onFrameLoad}
 ></iframe>
