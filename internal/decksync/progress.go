@@ -100,6 +100,59 @@ func ProgressForSubset(db *gorm.DB, deck, user uint64, noteIDs, cardIDs []string
 }
 
 func progressKey(note string, ord int) string { return fmt.Sprintf("%s/%d", note, ord) }
+
+// restoreReviewedCard reuses a removed card's database identity on download so its
+// existing reviews remain attached without rewriting the append-only review log.
+func restoreReviewedCard(tx *gorm.DB, user uint64, l *Progress, p Progress) error {
+	if len(p.Reviews) == 0 {
+		return nil
+	}
+	ids := make([]string, len(p.Reviews))
+	for i, review := range p.Reviews {
+		ids[i] = review.PublicID
+	}
+	var oldID uint64
+	// Bound the number of SQL parameters for cards with a long review history.
+	for start := 0; start < len(ids); start += 500 {
+		var owners []store.Review
+		if err := tx.Select("card_id", "user_id").Distinct().Where("public_id IN ?", ids[start:min(start+500, len(ids))]).Find(&owners).Error; err != nil {
+			return fmt.Errorf("find existing review owners: %w", err)
+		}
+		for _, owner := range owners {
+			if owner.UserID != user || (oldID != 0 && oldID != owner.CardID) {
+				return fmt.Errorf("review history belongs to another card or user: %w", store.ErrVersionConflict)
+			}
+			oldID = owner.CardID
+		}
+	}
+	if oldID == 0 {
+		return nil
+	}
+	var history []store.Review
+	if err := tx.Where("card_id = ?", oldID).Order("id").Find(&history).Error; err != nil {
+		return fmt.Errorf("load previous card reviews: %w", err)
+	}
+	if len(history) > len(ids) || len(l.Reviews) != 0 || l.State.State != "" {
+		return fmt.Errorf("cannot restore a card with divergent progress: %w", store.ErrVersionConflict)
+	}
+	for i, review := range history {
+		if review.UserID != user || review.PublicID != ids[i] {
+			return fmt.Errorf("previous card history is not a prefix of the server history: %w", store.ErrVersionConflict)
+		}
+	}
+	result := tx.Model(&store.Card{}).Where("id = ?", l.localID).
+		Where("NOT EXISTS (SELECT 1 FROM cards WHERE id = ?)", oldID).
+		Update("id", oldID)
+	if result.Error != nil {
+		return fmt.Errorf("restore previous card identity: %w", result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("previous card identity is still in use: %w", store.ErrVersionConflict)
+	}
+	l.localID, l.Reviews = oldID, history
+	return nil
+}
+
 func applyProgress(db *gorm.DB, user uint64, l, p Progress) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var cur store.CardState
@@ -206,6 +259,11 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 			continue
 		}
 		delete(targets, k)
+		if initial {
+			if err := restoreReviewedCard(db, user, &l, p); err != nil {
+				return err
+			}
+		}
 		common := 0
 		for common < len(p.Reviews) && common < len(l.Reviews) && p.Reviews[common].PublicID == l.Reviews[common].PublicID {
 			common++

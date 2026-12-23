@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -195,6 +196,178 @@ func noteField(t *testing.T, db *gorm.DB, publicID, fieldName string) string {
 	}
 	t.Fatalf("field %q not found", fieldName)
 	return ""
+}
+
+func TestLocalReplicaDeletionClearsReviews(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		localClient, bulk bool
+	}{
+		{name: "single", localClient: true},
+		{name: "bulk", localClient: true, bulk: true},
+		{name: "central store preserves reviews"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newIncrementalFixture(t)
+			var remoteCard store.Card
+			if err := f.server.db.Take(&remoteCard).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.server.api.SubmitReview(store.WithSyncChanges(ctx, store.SyncServerDeviceID), f.user, nil, SubmitReviewInput{CardID: remoteCard.PublicID, Rating: 3}); err != nil {
+				t.Fatal(err)
+			}
+			f.mustSync(t)
+			var review store.Review
+			if err := f.local.db.Take(&review).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.local.db.Create(&decksync.Answer{Event: review.PublicID, Payload: "null", Rating: 3}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.localClient {
+				f.local.api.decks = store.NewLocalClientDeckStore(f.local.db)
+			}
+			ordinary := seedDeck(t, f.local.db, review.UserID)
+			note := seedBasicNote(t, f.local, ordinary.ID, "ordinary", "answer", nil)
+			var ordinaryCard store.Card
+			if err := f.local.db.Take(&ordinaryCard, "note_id = ?", note.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			ordinaryReview := review
+			ordinaryReview.ID, ordinaryReview.PublicID, ordinaryReview.CardID = 0, "", ordinaryCard.ID
+			if err := f.local.db.Create(&ordinaryReview).Error; err != nil {
+				t.Fatal(err)
+			}
+			key := seedKey(t, f.local.keys, review.UserID, []string{store.ScopeWrite}, nil)
+			assertProgress := func(want int64) {
+				t.Helper()
+				if n := countRows(t, f.local, &store.Review{}, "public_id = ?", review.PublicID); n != want {
+					t.Fatalf("replica reviews = %d, want %d", n, want)
+				}
+				if n := countRows(t, f.local, &decksync.Answer{}, "event = ?", review.PublicID); n != want {
+					t.Fatalf("replica saved answers = %d, want %d", n, want)
+				}
+			}
+			if tc.bulk {
+				body := fmt.Sprintf(`{"action":"delete","deck_ids":[%q,%q]`, f.localDeck, ordinary.PublicID)
+				if status, raw := postBulkDecks(t, f.local, key.Plaintext, body+`,"dry_run":true}`); status != http.StatusOK {
+					t.Fatalf("dry run: %d %s", status, raw)
+				}
+				assertProgress(1)
+				if status, raw := postBulkDecks(t, f.local, key.Plaintext, body+"}"); status != http.StatusOK {
+					t.Fatalf("bulk delete: %d %s", status, raw)
+				}
+			} else {
+				for _, id := range []string{f.localDeck, ordinary.PublicID} {
+					if status, raw := doJSON(t, f.local.router(), http.MethodDelete, "/api/v1/decks/"+id, key.Plaintext, ""); status != http.StatusOK {
+						t.Fatalf("delete: %d %s", status, raw)
+					}
+				}
+			}
+			want := int64(1)
+			if tc.localClient {
+				want = 0
+			}
+			assertProgress(want)
+			if n := countRows(t, f.local, &store.Review{}, "public_id = ?", ordinaryReview.PublicID); n != 1 {
+				t.Fatalf("ordinary deck reviews = %d, want 1", n)
+			}
+			if n := countRows(t, f.server, &store.Review{}, "public_id = ?", review.PublicID); n != 1 {
+				t.Fatalf("server reviews = %d, want 1", n)
+			}
+			if tc.localClient {
+				f.mustSync(t)
+				if n := countRows(t, f.local, &store.Review{}, "public_id = ?", review.PublicID); n != 1 {
+					t.Fatalf("restored reviews = %d, want 1", n)
+				}
+			}
+		})
+	}
+}
+
+func TestIncrementalClientRedownloadRestoresReviews(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		name := "deleted replica"
+		if live {
+			name = "review still belongs to a live card"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newIncrementalFixture(t)
+			var remoteCard, oldCard store.Card
+			if err := f.server.db.Take(&remoteCard).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.local.db.Take(&oldCard).Error; err != nil {
+				t.Fatal(err)
+			}
+			grade := func(version int) {
+				t.Helper()
+				if _, err := f.server.api.SubmitReview(store.WithSyncChanges(ctx, store.SyncServerDeviceID), f.user, nil, SubmitReviewInput{CardID: remoteCard.PublicID, Rating: 3, ExpectedVersion: version}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			grade(0)
+			f.mustSync(t)
+			var first store.Review
+			if err := f.local.db.Take(&first).Error; err != nil {
+				t.Fatal(err)
+			}
+			var replica store.Deck
+			if err := f.local.db.Take(&replica, "public_id = ?", f.localDeck).Error; err != nil {
+				t.Fatal(err)
+			}
+			if live {
+				// A second address makes a separate binding to the same server.
+				alias := httptest.NewServer(f.proxy)
+				t.Cleanup(alias.Close)
+				f.request.Address = alias.URL
+			} else if err := store.NewDeckStore(f.local.db).Delete(ctx, replica.OwnerUserID, replica.ID); err != nil {
+				t.Fatal(err)
+			}
+			grade(1)
+			result, err := f.sync(t)
+			if live {
+				if !errors.Is(err, store.ErrVersionConflict) {
+					t.Fatalf("redownload with live card: %+v, %v", result, err)
+				}
+			} else if err != nil || result.Status != "downloaded" || result.Conflicts != 0 {
+				t.Fatalf("redownload: %+v, %v", result, err)
+			}
+			var decks, cards int64
+			if err := f.local.db.Model(&store.Deck{}).Count(&decks).Error; err != nil || decks != 1 {
+				t.Fatalf("local decks = %d, %v", decks, err)
+			}
+			if err := f.local.db.Model(&store.Card{}).Count(&cards).Error; err != nil || cards != 1 {
+				t.Fatalf("local cards = %d, %v", cards, err)
+			}
+			var history []store.Review
+			want := 2
+			if live {
+				want = 1
+			}
+			if err := f.local.db.Order("id").Find(&history).Error; err != nil || len(history) != want {
+				t.Fatalf("local reviews = %d, want %d (%v)", len(history), want, err)
+			}
+			if !reflect.DeepEqual(history[0], first) || history[want-1].CardID != oldCard.ID {
+				t.Fatal("download changed an existing review or lost its card association")
+			}
+			if !live {
+				var restored store.Card
+				if err := f.local.db.Take(&restored, oldCard.ID).Error; err != nil {
+					t.Fatalf("restored card missing: %v", err)
+				}
+				var state store.CardState
+				if err := f.local.db.Take(&state, "card_id = ? AND user_id = ?", oldCard.ID, replica.OwnerUserID).Error; err != nil || state.Version != 2 {
+					t.Fatalf("restored state = %+v, %v", state, err)
+				}
+				if again := f.mustSync(t); again.Conflicts+again.Pulled+again.Pushed != 0 {
+					t.Fatalf("sync after redownload: %+v", again)
+				}
+			}
+		})
+	}
 }
 
 func TestIncrementalClientPushRetryAndRemotePropagation(t *testing.T) {

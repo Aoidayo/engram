@@ -244,6 +244,8 @@ table lists the internal packages; the `frontend` package `internal/web` embeds 
   (`ErrNoteTypeInUse`). A type whose notes are all soft-deleted is deleted only when the request
   carries `confirm_purge=true`: that hard-deletes those notes, their cards, `card_states` and
   `media_notes` rows through the deck deletion's own note cascade, while the `reviews` rows stay.
+  The private client deletes the owner's local reviews and saved answers in the same transaction
+  when the user deletes a bound sync replica.
 - **Notes and note types.** `notes` carries `note_type_id`, `fields_json`, `markdown_fields_json`,
   `source_url` and `extra_json`. There is no kind column; every read and write path works through
   the note type.

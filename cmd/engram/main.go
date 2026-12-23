@@ -329,12 +329,16 @@ func newWebServerWithSync(ctx context.Context, cfg *config.Config, db *gorm.DB, 
 	if err != nil {
 		return nil, err
 	}
+	decks := store.NewDeckStore(db)
+	if !syncChanges {
+		decks = store.NewLocalClientDeckStore(db)
+	}
 	apiSrv, err := api.New(api.Deps{
 		DB:      db,
 		Logger:  logger,
 		Keys:    store.NewAPIKeyStore(db),
 		Users:   users,
-		Decks:   store.NewDeckStore(db),
+		Decks:   decks,
 		Notes:   store.NewNoteStore(db),
 		Presets: store.NewPresetStore(db),
 		Cards:   store.NewCardStore(db),
@@ -390,7 +394,7 @@ func newWebServerWithSync(ctx context.Context, cfg *config.Config, db *gorm.DB, 
 		Users:        users,
 		UserLocale:   web.SessionUserLocale,
 		Invites:      store.NewInviteStore(db),
-		Decks:        store.NewDeckStore(db),
+		Decks:        decks,
 		Notes:        store.NewNoteStore(db),
 		Cards:        store.NewCardStore(db),
 		Presets:      store.NewPresetStore(db),

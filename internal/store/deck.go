@@ -82,11 +82,17 @@ func requireDeckOwner(d *Deck, actorUserID uint64) error {
 
 // DeckStore wraps GORM access to the decks table and concentrates every permission check at one entry point.
 type DeckStore struct {
-	db *gorm.DB
+	db          *gorm.DB
+	localClient bool
 }
 
 // NewDeckStore constructs the deck store.
 func NewDeckStore(db *gorm.DB) *DeckStore { return &DeckStore{db: db} }
+
+// NewLocalClientDeckStore enables cleanup of private progress on replica deletion.
+func NewLocalClientDeckStore(db *gorm.DB) *DeckStore {
+	return &DeckStore{db: db, localClient: true}
+}
 
 // validateDeckName validates a deck name with rules exactly matching the deck package manifest: non-empty, valid UTF-8,
 // free of C0 control characters (U+0000–U+001F), at most maxDeckNameChars long (counted by rune).
@@ -264,7 +270,7 @@ func (s *DeckStore) Delete(ctx context.Context, actorUserID, deckID uint64) erro
 		return err
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return deleteDeckTx(tx, deckID)
+		return s.deleteDeckTx(tx, deckID)
 	})
 }
 
@@ -294,7 +300,7 @@ func (s *DeckStore) DeleteMany(ctx context.Context, ids []uint64, dryRun bool) (
 		orderedIDs := slices.Clone(ids)
 		slices.Sort(orderedIDs)
 		for _, id := range orderedIDs {
-			if err := deleteDeckTx(tx, id); err != nil {
+			if err := s.deleteDeckTx(tx, id); err != nil {
 				return fmt.Errorf("delete deck %d: %w", id, err)
 			}
 		}
@@ -304,6 +310,31 @@ func (s *DeckStore) DeleteMany(ctx context.Context, ids []uint64, dryRun bool) (
 		return 0, err
 	}
 	return affected, nil
+}
+
+func (s *DeckStore) deleteDeckTx(tx *gorm.DB, deckID uint64) error {
+	if s.localClient {
+		if _, err := lockDeckForWrite(tx, deckID); err != nil {
+			return err
+		}
+		// A fresh client has no binding table until its first sync request.
+		if tx.Migrator().HasTable("client_deck_bindings") {
+			reviews := tx.Model(&Review{}).Select("reviews.public_id").
+				Joins("JOIN cards ON cards.id = reviews.card_id").
+				Joins("JOIN notes ON notes.id = cards.note_id").
+				Joins("JOIN decks ON decks.id = notes.deck_id").
+				Where("decks.id = ? AND reviews.user_id = decks.owner_user_id", deckID).
+				Where("EXISTS (SELECT 1 FROM client_deck_bindings WHERE local_id = decks.public_id)")
+			// Pending answers contain the raw responses for the reviews being removed.
+			if err := tx.Table("client_review_answers").Where("event IN (?)", reviews).Delete(nil).Error; err != nil {
+				return fmt.Errorf("delete local replica review answers: %w", err)
+			}
+			if err := tx.Where("public_id IN (?)", reviews).Delete(&Review{}).Error; err != nil {
+				return fmt.Errorf("delete local replica reviews: %w", err)
+			}
+		}
+	}
+	return deleteDeckTx(tx, deckID)
 }
 
 // deleteNotesTx hard-deletes the notes selected by noteQuery together with the rows that depend on them.
