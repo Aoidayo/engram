@@ -66,21 +66,6 @@ func runNativeClient() bool {
 		Windows: &windowsoptions.Options{
 			WebviewUserDataPath: storage.webviewDir,
 			Theme:               windowsoptions.SystemDefault,
-			// Explicit caption colours prevent the Windows accent from overriding the app theme.
-			CustomTheme: &windowsoptions.ThemeSettings{
-				DarkModeTitleBar:           windowsoptions.RGB(9, 9, 11),
-				DarkModeTitleBarInactive:   windowsoptions.RGB(9, 9, 11),
-				DarkModeTitleText:          windowsoptions.RGB(250, 250, 250),
-				DarkModeTitleTextInactive:  windowsoptions.RGB(161, 161, 170),
-				DarkModeBorder:             windowsoptions.RGB(39, 39, 42),
-				DarkModeBorderInactive:     windowsoptions.RGB(39, 39, 42),
-				LightModeTitleBar:          windowsoptions.RGB(248, 250, 252),
-				LightModeTitleBarInactive:  windowsoptions.RGB(248, 250, 252),
-				LightModeTitleText:         windowsoptions.RGB(15, 23, 42),
-				LightModeTitleTextInactive: windowsoptions.RGB(100, 116, 139),
-				LightModeBorder:            windowsoptions.RGB(226, 232, 240),
-				LightModeBorderInactive:    windowsoptions.RGB(226, 232, 240),
-			},
 		},
 		OnShutdown: func(_ context.Context) { stopClient() },
 	}); err != nil {
