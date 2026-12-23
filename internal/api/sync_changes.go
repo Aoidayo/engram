@@ -252,10 +252,16 @@ func (a *API) saveNoteSyncConflict(ctx context.Context, tx *gorm.DB, userID uint
 		}
 		remotePayload, remoteVersion = payload, version
 	}
+	basePayload := ""
+	if strings.TrimSpace(baseVersion) != "" {
+		if raw, err := a.syncStore.PayloadAtVersion(ctx, tx, deck.ID, store.SyncStreamContent, 0, store.SyncEntityNote, entityID, baseVersion); err == nil {
+			basePayload = raw
+		}
+	}
 	_, err := a.syncStore.SaveConflict(ctx, tx, store.SyncConflictInput{
 		UserID: userID, DeckID: deck.ID, Stream: store.SyncStreamContent,
 		Entity: store.SyncEntityNote, EntityID: entityID, BaseVersion: baseVersion,
-		LocalVersion: baseVersion, LocalPayload: localPayload,
+		LocalVersion: baseVersion, LocalPayload: localPayload, BasePayload: basePayload,
 		RemoteVersion: remoteVersion, RemotePayload: remotePayload,
 		DeviceID: deviceID, OperationID: operationID,
 	})
@@ -383,6 +389,26 @@ func (a *API) applySyncNoteOperation(ctx context.Context, tx *gorm.DB, user *sto
 					if latest.NoteTypeID != nil {
 						if loadErr := tx.WithContext(ctx).First(&latestType, "id = ?", *latest.NoteTypeID).Error; loadErr != nil {
 							return results, loadErr
+						}
+					}
+					if baseRaw, baseErr := a.syncStore.PayloadAtVersion(ctx, tx, deck.ID, store.SyncStreamContent, 0, store.SyncEntityNote, operation.EntityID, operation.Version); baseErr == nil {
+						if base, e1 := decodeMergePayload(baseRaw); e1 == nil {
+							if remoteRaw, _, e2 := store.NoteSyncSnapshot(&latest, &latestType); e2 == nil {
+								if remote, e3 := decodeMergePayload(remoteRaw); e3 == nil {
+									if merged, conflicts := mergeNotePayload(base, payload, remote); len(conflicts) == 0 {
+										mergedFields := noteWriteFields(merged)
+										mergedSource, mergedExtra := noteWriteColumns(merged)
+										mergedNote := store.Note{ID: latest.ID, PublicID: latest.PublicID, DeckID: deck.ID, NoteTypeID: latest.NoteTypeID, TagsJSON: store.TagsJSON(merged.Tags), SourceURL: mergedSource, ExtraJSON: mergedExtra}
+										if _, mergeErr := ns.UpdateInTx(syncCtx, tx, &mergedNote, mergedFields); mergeErr == nil {
+											change, changeErr := a.syncStore.FindOperation(ctx, tx, deviceID, operation.OperationID)
+											if changeErr == nil {
+												results.Status, results.Version = "merged", change.Version
+												return results, nil
+											}
+										}
+									}
+								}
+							}
 						}
 					}
 					if saveErr := a.saveNoteSyncConflict(ctx, tx, user.ID, deck, operation.EntityID, operation.Version, canonical,

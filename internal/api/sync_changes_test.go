@@ -166,6 +166,7 @@ func TestIncrementalSyncPullPushRetryConflictDeleteAndAck(t *testing.T) {
 	}
 	if len(conflicts) != 1 || conflicts[0].BaseVersion != createVersion ||
 		conflicts[0].RemoteVersion != currentVersion ||
+		!strings.Contains(conflicts[0].BasePayload, "client value") ||
 		!strings.Contains(conflicts[0].LocalPayload, "offline edit") ||
 		!strings.Contains(conflicts[0].RemotePayload, "server edit") ||
 		conflicts[0].OperationID != staleOp.OperationID {
@@ -239,6 +240,56 @@ func TestIncrementalSyncPullPushRetryConflictDeleteAndAck(t *testing.T) {
 	}
 	if state.AckSeq != 3 {
 		t.Fatalf("ack sequence = %d, want 3", state.AckSeq)
+	}
+}
+
+func TestIncrementalSyncAutoMergesDisjointNoteFields(t *testing.T) {
+	env := newTestEnv(t, 200, 200)
+	user := seedUser(t, env.db, "sync_auto_merge", store.RoleUser)
+	deck := seedDeck(t, env.db, user.ID)
+	key := seedKey(t, env.keys, user.ID, []string{store.ScopeRead, store.ScopeWrite}, nil)
+	nt := createStockNoteType(t, env.db, deck.ID, "basic")
+	cfg, err := nt.Config()
+	if err != nil {
+		t.Fatalf("decode note type: %v", err)
+	}
+	entityID := uuid.NewString()
+	fields := map[string]string{cfg.Fields[0].ID: "client front", cfg.Fields[1].ID: "client back"}
+	createPayload, _ := json.Marshal(map[string]any{"note_type_id": nt.PublicID, "fields": fields, "tags": []string{"base"}})
+	createOp := syncPushOperation{OperationID: uuid.NewString(), Entity: store.SyncEntityNote, EntityID: entityID, Operation: store.SyncOpUpsert, Payload: createPayload}
+	created := pushSync(t, env.router(), deck.PublicID, key.Plaintext, []syncPushOperation{createOp})
+	if created.Results[0].Status != "applied" {
+		t.Fatalf("create result = %+v", created.Results)
+	}
+	patch := fmt.Sprintf(`{"note_type":%q,"fields":{"%s":"server front","%s":"client back"},"tags":["server"]}`, nt.PublicID, cfg.Fields[0].ID, cfg.Fields[1].ID)
+	status, raw := doJSON(t, env.router(), http.MethodPatch, "/api/v1/notes/"+entityID, key.Plaintext, patch)
+	if status != http.StatusOK {
+		t.Fatalf("patch status=%d body=%s", status, raw)
+	}
+	staleFields := map[string]string{cfg.Fields[0].ID: "client front", cfg.Fields[1].ID: "offline back"}
+	stalePayload, _ := json.Marshal(map[string]any{"note_type_id": nt.PublicID, "fields": staleFields, "tags": []string{"offline"}})
+	stale := syncPushOperation{OperationID: uuid.NewString(), Entity: store.SyncEntityNote, EntityID: entityID, Version: created.Results[0].Version, Operation: store.SyncOpUpsert, Payload: stalePayload}
+	merged := pushSync(t, env.router(), deck.PublicID, key.Plaintext, []syncPushOperation{stale})
+	if merged.Results[0].Status != "merged" || merged.Results[0].Version == "" {
+		t.Fatalf("merge result = %+v", merged.Results)
+	}
+	var note store.Note
+	if err := env.db.Where("public_id = ?", entityID).Take(&note).Error; err != nil {
+		t.Fatalf("load merged note: %v", err)
+	}
+	values := store.NoteFieldValues(note.FieldsJSON)
+	if values[cfg.Fields[0].ID] != "server front" || values[cfg.Fields[1].ID] != "offline back" {
+		t.Fatalf("merged fields=%v", values)
+	}
+	if got := store.TagsOrEmpty(note.TagsJSON); len(got) != 3 || got[0] != "base" || got[1] != "offline" || got[2] != "server" {
+		t.Fatalf("merged tags=%v", got)
+	}
+	var conflicts int64
+	if err := env.db.Model(&store.SyncConflict{}).Where("entity_id = ?", entityID).Count(&conflicts).Error; err != nil {
+		t.Fatalf("count conflicts: %v", err)
+	}
+	if conflicts != 0 {
+		t.Fatalf("auto merge stored %d conflicts", conflicts)
 	}
 }
 

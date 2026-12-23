@@ -94,7 +94,7 @@ func (SyncState) TableName() string { return "sync_state" }
 
 // SyncConflict preserves both sides when a conditional client update cannot be applied.
 type SyncConflict struct {
-	ID            uint64     `gorm:"primaryKey" json:"-"`
+	ID            uint64     `gorm:"primaryKey" json:"id"`
 	UserID        uint64     `gorm:"not null;index:idx_sync_conflicts_lookup,priority:1" json:"user_id"`
 	DeckID        uint64     `gorm:"not null;index:idx_sync_conflicts_lookup,priority:2" json:"deck_id"`
 	Stream        string     `gorm:"not null;size:16;index:idx_sync_conflicts_lookup,priority:3" json:"stream"`
@@ -103,6 +103,7 @@ type SyncConflict struct {
 	BaseVersion   string     `gorm:"not null;default:'';size:128" json:"base_version"`
 	LocalVersion  string     `gorm:"not null;size:128" json:"local_version"`
 	LocalPayload  string     `gorm:"type:text;not null" json:"local_payload"`
+	BasePayload   string     `gorm:"type:text;not null;default:''" json:"base_payload,omitempty"`
 	RemoteVersion string     `gorm:"not null;size:128" json:"remote_version"`
 	RemotePayload string     `gorm:"type:text;not null" json:"remote_payload"`
 	ResolvedAt    *time.Time `gorm:"index:idx_sync_conflicts_resolved_at" json:"resolved_at,omitempty"`
@@ -374,6 +375,7 @@ type SyncConflictInput struct {
 	BaseVersion   string
 	LocalVersion  string
 	LocalPayload  string
+	BasePayload   string
 	RemoteVersion string
 	RemotePayload string
 	DeviceID      string
@@ -395,6 +397,16 @@ func (s *SyncStore) FindOperationConflict(ctx context.Context, tx *gorm.DB, devi
 		return nil, err
 	}
 	return &conflict, nil
+}
+
+// PayloadAtVersion returns the last durable payload for one entity revision.
+func (s *SyncStore) PayloadAtVersion(ctx context.Context, tx *gorm.DB, deckID uint64, stream string, userID uint64, entity, entityID, version string) (string, error) {
+	var row SyncChange
+	err := tx.WithContext(ctx).Where("deck_id = ? AND stream = ? AND user_id = ? AND entity = ? AND entity_id = ? AND version = ?", deckID, stream, userID, entity, entityID, version).Order("seq DESC").First(&row).Error
+	if err != nil {
+		return "", err
+	}
+	return row.PayloadJSON, nil
 }
 
 // SyncConflictMatches reports whether a retry describes the same rejected operation
@@ -426,6 +438,13 @@ func (s *SyncStore) SaveConflict(ctx context.Context, tx *gorm.DB, in SyncConfli
 	if err != nil {
 		return nil, err
 	}
+	basePayload := ""
+	if strings.TrimSpace(in.BasePayload) != "" {
+		basePayload, err = normalizeSyncPayload(SyncOpUpsert, in.BasePayload)
+		if err != nil {
+			return nil, err
+		}
+	}
 	remotePayload, err := normalizeSyncPayload(SyncOpUpsert, in.RemotePayload)
 	if err != nil {
 		return nil, err
@@ -435,6 +454,7 @@ func (s *SyncStore) SaveConflict(ctx context.Context, tx *gorm.DB, in SyncConfli
 		UserID: in.UserID, DeckID: in.DeckID, Stream: in.Stream,
 		Entity: in.Entity, EntityID: in.EntityID, BaseVersion: in.BaseVersion,
 		LocalVersion: in.LocalVersion, LocalPayload: localPayload,
+		BasePayload:   basePayload,
 		RemoteVersion: in.RemoteVersion, RemotePayload: remotePayload,
 		DeviceID: strings.TrimSpace(in.DeviceID), OperationID: strings.TrimSpace(in.OperationID),
 		CreatedAt: now, UpdatedAt: now,

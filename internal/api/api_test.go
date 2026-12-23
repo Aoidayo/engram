@@ -36,6 +36,11 @@ func newTestEnv(t *testing.T, readLimit, writeLimit int) *testEnv {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	return newTestEnvWithDB(t, db, readLimit, writeLimit)
 }
 
