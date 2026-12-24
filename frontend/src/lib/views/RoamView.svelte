@@ -6,7 +6,7 @@
   import { apiClient } from '../api';
   import { desktop } from '../client-sync';
   import { authStore } from '../auth';
-  import { qaSections } from '../deck-qa';
+  import { qaSections, qaTagSections } from '../deck-qa';
   import { readTagOrder, tagOrderStorageKey } from '../tag-order';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
@@ -18,7 +18,7 @@
   import { roamShortcut, roamShortcutForEvent, type RoamShortcut } from '../roam-shortcuts';
   import { trackRoamDrag, type RoamDrag } from '../roam-drag';
   import {
-    parseRoamOrder, setRoamOrder, storedRoamOrder, type RoamOrder as Order,
+    parseRoamOrder, setRoamOrder, storedRoamOrder, storedRoamDirectoryMode, type RoamOrder as Order,
     storedRoamAnimationPreset, storedRoamDragArea, storedRoamSwipePercent, storedRoamTilt,
   } from '../roam-preferences';
   import { withParam, withReturn } from '../return-to';
@@ -87,6 +87,13 @@
   let imagePreview = $state<CardImage | null>(null);
   let questionsLoading = $state(false);
   let questionsFailed = $state(false);
+  const compactDirectory = storedRoamDirectoryMode(desktop) === 'compact';
+  let searchStarts = $state([0]);
+  let searchResults = $state<{ offset: number; text: string }[]>([]);
+  let searchNext = $state<number | null>(null);
+  let searchLoading = $state(false);
+  let searchFailed = $state(false);
+  let searchRetry = $state(0);
   let questionSections = $state<QuestionSection[]>([]);
   let questionSearchOpen = $state(false);
   let questionQuery = $state('');
@@ -99,7 +106,7 @@
     for (const section of questionSections) {
       const branch: QuestionBranch = {
         ...section,
-        rows: questionKeyword
+        rows: !compactDirectory && questionKeyword
           ? section.rows.filter(row => row.summary.toLowerCase().includes(questionKeyword))
           : section.rows,
         children: [],
@@ -108,7 +115,7 @@
       (parent?.children ?? roots).push(branch);
       ancestors[section.depth] = branch;
     }
-    return questionKeyword ? pruneQuestionTree(roots) : roots;
+    return !compactDirectory && questionKeyword ? pruneQuestionTree(roots) : roots;
   });
   let jumpNumber = $state<number | undefined>();
   let questionsRequest: AbortController | undefined;
@@ -724,6 +731,12 @@
     }
   }
 
+  function firstQuestionInBranch(branch: QuestionBranch): number {
+    let first = branch.rows[0]?.index ?? Infinity;
+    for (const child of branch.children) first = Math.min(first, firstQuestionInBranch(child));
+    return first;
+  }
+
   function pruneQuestionTree(branches: QuestionBranch[]): QuestionBranch[] {
     return branches.flatMap(branch => {
       const children = pruneQuestionTree(branch.children);
@@ -746,6 +759,7 @@
     if (!canOpenQuestions) return;
     questionSearchOpen = false;
     questionQuery = '';
+    searchStarts = [0];
     questionsOpen = true;
     jumpNumber = cursor + 1;
     if (!questionSections.length) void loadQuestions();
@@ -754,11 +768,65 @@
   async function toggleQuestionSearch(): Promise<void> {
     questionSearchOpen = !questionSearchOpen;
     questionQuery = '';
+    searchStarts = [0];
     if (questionSearchOpen) {
       await tick();
       questionSearchInput?.focus();
     }
   }
+
+  async function readCompactDirectory(deck: string, mode: Order, tags: string[], signal: AbortSignal) {
+    const [outline, defaultTags] = await Promise.all([
+      apiClient.deckPreviewOutline(deck, contentOrder(mode), tags, signal),
+      apiClient.getDeckTags(deck, signal).then(({ tags }) => tags.map(({ tag }) => tag)).catch(() => []),
+    ]);
+    signal.throwIfAborted();
+    const saved = readTagOrder(tagOrderStorageKey(get(authStore).user?.id, deck));
+    const cards = Array.from({ length: outline.tags.length }, (_, index) => {
+      const offset = mode === 'directory' ? index : position(index, outline.tags.length, mode)!;
+      return { index, offset, tags: outline.tags[offset] ?? [] };
+    });
+    const offsets: number[] = [];
+    const sections = qaTagSections(cards, [...new Set([...saved, ...defaultTags])], card => card.tags)
+      .map(({ id, label, depth, cards }) => ({
+        id, label, depth,
+        rows: cards.flatMap(({ index, offset }, cardIndex) => {
+          const target = mode === 'directory' ? offsets.push(offset) - 1 : index;
+          return cardIndex === 0 ? [{ index: target, summary: '' }] : [];
+        }),
+      }));
+    return { sections, offsets, cards: undefined };
+  }
+
+  $effect(() => {
+    const start = searchStarts.at(-1) ?? 0;
+    const query = questionKeyword;
+    const deck = deckId;
+    const tags = selectedTags;
+    const mode = order;
+    void searchRetry;
+    if (!compactDirectory || !questionsOpen || !questionSearchOpen || !deck || !query) return;
+    const request = new AbortController();
+    searchLoading = true;
+    searchFailed = false;
+    searchNext = null;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await apiClient.deckPreviewQuestions(deck, contentOrder(mode), tags, query, start, request.signal);
+        if (request.signal.aborted) return;
+        searchResults = result.questions;
+        searchNext = result.next;
+      } catch {
+        if (!request.signal.aborted) searchFailed = true;
+      } finally {
+        if (!request.signal.aborted) searchLoading = false;
+      }
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  });
 
   async function readQuestionDirectory(deck: string, mode: Order, tags: string[], expectedCount: number | null, signal: AbortSignal) {
     const downloaded = downloadedPages;
@@ -818,7 +886,9 @@
     questionsLoading = true;
     questionsFailed = false;
     try {
-      const result = await readQuestionDirectory(deckId, order, selectedTags, total, signal);
+      const result = compactDirectory
+        ? await readCompactDirectory(deckId, order, selectedTags, signal)
+        : await readQuestionDirectory(deckId, order, selectedTags, total, signal);
       if (!signal.aborted) questionSections = result.sections;
     } catch {
       if (!signal.aborted) questionsFailed = true;
@@ -906,7 +976,9 @@
         const request = new AbortController();
         directoryRequest = request;
         try {
-          const result = await readQuestionDirectory(deck, mode, tags, total, request.signal);
+          const result = compactDirectory
+            ? await readCompactDirectory(deck, mode, tags, request.signal)
+            : await readQuestionDirectory(deck, mode, tags, total, request.signal);
           if (token !== requestToken) return;
           directoryCards = result.cards;
           directoryOffsets = result.offsets;
@@ -916,10 +988,10 @@
         }
       }
       // Shuffle needs the total before mapping its position; a one-card probe provides it cheaply.
-      const first = total === null && !directoryCards
+      const first = total === null && mode !== 'directory'
         ? (prefetched ? await prefetched : null) ?? await readSingle(deck, mode, tags, mode === 'random' ? 0 : requestedIndex)
         : null;
-      const count = directoryCards?.length ?? total ?? first?.total ?? 0;
+      const count = (mode === 'directory' ? directoryOffsets?.length : undefined) ?? total ?? first?.total ?? 0;
       if (token !== requestToken) return;
       total = count;
       if (count === 0) {
@@ -1542,6 +1614,35 @@
   });
 </script>
 
+{#snippet questionRow(index: number, summary: string)}
+  <li>
+    <button type="button"
+      class="w-full rounded-md px-2 py-1 text-left text-[13px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted aria-[current=true]:font-semibold aria-[current=true]:text-foreground"
+      data-testid={`roam-question-${index + 1}`} disabled={cardLoading || index < 0} aria-current={index === cursor ? 'true' : undefined}
+      onclick={() => jumpToQuestion(index)}>
+      <span class="line-clamp-2 wrap-anywhere" title={summary || undefined} data-testid="roam-question-summary">{summary || $t('roam.questions.no_text')}</span>
+    </button>
+  </li>
+{/snippet}
+
+{#snippet compactBranches(branches: QuestionBranch[])}
+  {#each branches as branch (branch.id)}
+    {@const target = firstQuestionInBranch(branch)}
+    <li>
+      <button type="button" data-testid="roam-question-category" disabled={cardLoading}
+        class="w-full rounded-md px-2 py-1 text-left text-[13px] font-medium wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+        onclick={() => jumpToQuestion(target)}>
+        {branch.label || $t('deck.qa.untagged')}
+      </button>
+      {#if branch.children.length}
+        <ul class="ms-3 mt-1 space-y-0.5 border-s border-border/75 ps-2">
+          {@render compactBranches(branch.children)}
+        </ul>
+      {/if}
+    </li>
+  {/each}
+{/snippet}
+
 {#snippet questionBranches(branches: QuestionBranch[])}
   {#each branches as branch (branch.id)}
     {@const expanded = !!questionKeyword || !collapsedQuestionBranches.has(branch.id)}
@@ -1568,15 +1669,7 @@
       {#if expanded}
         <ul class="ms-3 mt-1 space-y-0.5 border-s border-border/75 ps-2">
           {#each branch.rows as row (row.index)}
-            {@const summary = row.summary.slice(0, 240)}
-            <li>
-              <button type="button"
-                class="w-full rounded-md px-2 py-1 text-left text-[13px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted aria-[current=true]:font-semibold aria-[current=true]:text-foreground"
-                data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
-                onclick={() => jumpToQuestion(row.index)}>
-                <span class="line-clamp-2 wrap-anywhere" title={summary || undefined} data-testid="roam-question-summary">{summary || $t('roam.questions.no_text')}</span>
-              </button>
-            </li>
+            {@render questionRow(row.index, row.summary.slice(0, 240))}
           {/each}
           {@render questionBranches(branch.children)}
         </ul>
@@ -1607,10 +1700,45 @@
             <input id="roam-question-search" type="search" class="field-input h-8 w-full text-xs"
               aria-label={$t('roam.questions.search')} placeholder={$t('roam.questions.search')}
               bind:this={questionSearchInput} bind:value={questionQuery}
-              oninput={() => { if (questionList) questionList.scrollTop = 0; }} />
+              oninput={() => {
+                searchStarts = [0];
+                if (questionList) questionList.scrollTop = 0;
+              }} />
           </div>
         {/if}
-        {#if questionsLoading}
+        {#if compactDirectory && questionKeyword}
+          {#if searchLoading}
+            <div class="p-3"><Skeleton testId="roam-questions-search-loading" label={$t('common.loading')} lines={5} /></div>
+          {:else if searchFailed}
+            <div class="p-3">
+              <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
+              <Button size="sm" variant="outline" onclick={() => searchRetry++}>{$t('common.retry')}</Button>
+            </div>
+          {:else if !searchResults.length}
+            <p class="px-3 py-4 text-sm text-muted-foreground" role="status">{$t('roam.questions.search_empty')}</p>
+          {:else}
+            <ul bind:this={questionList} aria-label={$t('roam.questions.search')} class="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain px-2.5 py-2.5">
+              {#each searchResults as result (result.offset)}
+                {@render questionRow(indexOfOffset(result.offset, total ?? 0, order), result.text)}
+              {/each}
+            </ul>
+          {/if}
+          {#if searchStarts.length > 1 || searchNext !== null}
+            <div class="flex shrink-0 items-center justify-between border-t border-border/70 px-3 py-1.5">
+              <Button size="icon" variant="ghost" class="size-7" label={$t('notes.prev_page')}
+                testId="roam-question-prev-page" disabled={searchLoading || searchStarts.length === 1}
+                onclick={() => { searchStarts = searchStarts.slice(0, -1); }}>
+                <ChevronLeft class="size-4" aria-hidden="true" />
+              </Button>
+              <span class="text-xs tabular-nums text-muted-foreground">{formatNumber(searchStarts.length, $localeStore)}</span>
+              <Button size="icon" variant="ghost" class="size-7" label={$t('notes.next_page')}
+                testId="roam-question-next-page" disabled={searchLoading || searchNext === null}
+                onclick={() => { if (searchNext !== null) searchStarts = [...searchStarts, searchNext]; }}>
+                <ChevronRight class="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          {/if}
+        {:else if questionsLoading}
           <div class="p-3"><Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} /></div>
         {:else if questionsFailed}
           <div class="p-3">
@@ -1621,7 +1749,11 @@
           <p class="px-3 py-4 text-sm text-muted-foreground" role="status">{$t('roam.questions.search_empty')}</p>
         {:else}
           <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-1.5 overflow-y-auto overscroll-contain px-2.5 py-2.5">
-            {@render questionBranches(questionTree)}
+            {#if compactDirectory}
+              {@render compactBranches(questionTree)}
+            {:else}
+              {@render questionBranches(questionTree)}
+            {/if}
           </ul>
         {/if}
         <form class="flex shrink-0 items-center gap-2 border-t border-border/70 px-3.5 py-2" onsubmit={(event) => {

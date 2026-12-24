@@ -128,6 +128,20 @@ func (s *CardStore) ListByDeck(ctx context.Context, deckID uint64, opts CardList
 	return cards, total, nil
 }
 
+// PreviewTagOutline returns tags in the same order as preview cards without loading card faces.
+func (s *CardStore) PreviewTagOutline(ctx context.Context, deckID uint64, opts CardListOptions) ([][]string, error) {
+	var tagsJSON []string
+	query := WhereNoteTagsAny(s.deckCardOrderQuery(ctx, deckID, opts.Sort), opts.Tags)
+	if err := query.Order(cardOrderClause(opts.Sort, true)).Pluck("notes.tags_json", &tagsJSON).Error; err != nil {
+		return nil, fmt.Errorf("list preview tags for deck %d: %w", deckID, err)
+	}
+	tags := make([][]string, 0, len(tagsJSON))
+	for _, raw := range tagsJSON {
+		tags = append(tags, TagsOrEmpty(raw))
+	}
+	return tags, nil
+}
+
 // CountByVisibleDeck counts browseable cards by deck without filtering on per-user study state.
 // Empty decks have no entry; their callers can use the map's zero value.
 func (s *CardStore) CountByVisibleDeck(ctx context.Context, userID uint64) (map[uint64]int64, error) {

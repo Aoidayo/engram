@@ -2460,4 +2460,7 @@ export const zhCN: LocaleCatalog = {
   'roam.order.directory': '目录顺序',
   'roam.questions.search': '搜索题目',
   'roam.questions.search_empty': '没有匹配的题目。',
+  'settings.roam.directory': '目录模式',
+  'settings.roam.directory.detailed': '详细模式',
+  'settings.roam.directory.compact': '简略模式',
 };

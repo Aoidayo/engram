@@ -2,8 +2,8 @@ import type { DeckPreviewCard } from './api';
 import { htmlToText } from './format';
 
 export type QaItem = { card: DeckPreviewCard; question: string };
-export type QaSection = { id: string; label: string; depth: number; cards: QaItem[] };
-type Branch = { path: string; label: string; cards: QaItem[]; children: Map<string, Branch> };
+export type QaSection<T = QaItem> = { id: string; label: string; depth: number; cards: T[] };
+type Branch<T> = { path: string; label: string; cards: T[]; children: Map<string, Branch<T>> };
 
 function mainTag(tags: readonly string[]): string[] {
   let chosen: string[] = [];
@@ -18,15 +18,19 @@ function mainTag(tags: readonly string[]): string[] {
 
 /** A card appears once, under its most specific tag; each section retains the server's card order. */
 export function qaSections(cards: readonly DeckPreviewCard[], order: readonly string[]): QaSection[] {
-  const roots = new Map<string, Branch>();
-  const untagged: QaItem[] = [];
-  for (const card of cards) {
-    const html = card.front.html;
-    const question = htmlToText(html).replace(/^Q\s*[:：]\s*/i, '');
-    const item: QaItem = { card, question };
-    const parts = mainTag(card.tags ?? []);
+  return qaTagSections(cards.map(card => ({
+    card,
+    question: htmlToText(card.front.html).replace(/^Q\s*[:：]\s*/i, ''),
+  })), order, item => item.card.tags ?? []);
+}
+
+export function qaTagSections<T>(items: readonly T[], order: readonly string[], tagsOf: (item: T) => readonly string[]): QaSection<T>[] {
+  const roots = new Map<string, Branch<T>>();
+  const untagged: T[] = [];
+  for (const item of items) {
+    const parts = mainTag(tagsOf(item));
     let children = roots;
-    let branch: Branch | undefined;
+    let branch: Branch<T> | undefined;
     for (const [index, label] of parts.entries()) {
       const path = parts.slice(0, index + 1).join('::');
       branch = children.get(path);
@@ -40,10 +44,10 @@ export function qaSections(cards: readonly DeckPreviewCard[], order: readonly st
     else untagged.push(item);
   }
   const ranks = new Map(order.map((tag, index) => [tag, index]));
-  const ordered = (branches: Map<string, Branch>) => [...branches.values()].sort((a, b) =>
+  const ordered = (branches: Map<string, Branch<T>>) => [...branches.values()].sort((a, b) =>
     (ranks.get(a.path) ?? order.length) - (ranks.get(b.path) ?? order.length)
     || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const sections: QaSection[] = [];
+  const sections: QaSection<T>[] = [];
   const stack = ordered(roots).reverse().map((branch) => ({ branch, depth: 0 }));
   while (stack.length) {
     const { branch, depth } = stack.pop()!;

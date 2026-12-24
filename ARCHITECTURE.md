@@ -532,7 +532,10 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   their right edges aligned. Narrow windows show the directory icon alone. The panel leaves
   the reading layout in place.
   It groups the filtered questions with the same tag hierarchy as Deck Q&A and keeps the roaming order
-  within each section. One scrollable directory contains all sections. The Directory order
+  within each section. Desktop clients default to the detailed directory with collapsible
+question lists. The server frontend defaults to the compact directory. The compact mode
+uses a tag index for directory navigation and retrieves matches to question text one page
+at a time. The frontend saves the chosen mode locally. The Directory order
   traverses the same tag sections and uses the deck's custom card order within each section.
   An image preview request comes from the visible sandbox and
   opens an image-only dialog. The parent accepts signed frame-media URLs and external

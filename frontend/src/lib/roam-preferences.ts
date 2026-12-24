@@ -13,6 +13,9 @@ export type RoamDragArea = 'none' | 'edge' | 'all';
 export const DEFAULT_ROAM_DRAG_AREA: RoamDragArea = 'edge';
 export type RoamOrder = 'directory' | 'custom' | 'created' | 'random';
 const roamOrders: readonly RoamOrder[] = ['directory', 'custom', 'created', 'random'];
+export type RoamDirectoryMode = 'detailed' | 'compact';
+const directoryModes: readonly RoamDirectoryMode[] = ['detailed', 'compact'];
+const directoryModeKey = 'engram-roam-directory-mode';
 const orderKey = 'engram-roam-order';
 const swipeKey = 'engram-roam-swipe-percent';
 const tiltKey = 'engram-roam-tilt';
@@ -44,6 +47,14 @@ function writePreference<T extends number | string>(key: string, options: readon
     // The choice still applies in this session if the browser cannot persist it.
     sessionOverrides.set(key, value);
   }
+}
+
+export function storedRoamDirectoryMode(desktop: boolean): RoamDirectoryMode {
+  return readPreference(directoryModeKey, directoryModes, desktop ? 'detailed' : 'compact');
+}
+
+export function setRoamDirectoryMode(mode: RoamDirectoryMode): void {
+  writePreference(directoryModeKey, directoryModes, mode);
 }
 
 export function parseRoamOrder(value: string | undefined): RoamOrder | undefined {

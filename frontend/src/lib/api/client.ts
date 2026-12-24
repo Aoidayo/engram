@@ -1235,6 +1235,30 @@ export class ApiClient {
     );
   }
 
+  private previewScope(sort: DeckPreviewSort, tags: string[]): URLSearchParams {
+    const params = new URLSearchParams({ sort });
+    for (const tag of tags) params.append('tag', tag);
+    return params;
+  }
+
+  async deckPreviewOutline(deckId: string, sort: DeckPreviewSort, tags: string[], signal: AbortSignal): Promise<{ tags: string[][] }> {
+    const params = this.previewScope(sort, tags);
+    return this.request<{ tags: string[][] }>(
+      `/api/v1/decks/${encodeURIComponent(deckId)}/preview/outline?${params}`,
+      { signal },
+    );
+  }
+
+  async deckPreviewQuestions(deckId: string, sort: DeckPreviewSort, tags: string[], query: string, start: number, signal: AbortSignal) {
+    const params = this.previewScope(sort, tags);
+    params.set('q', query);
+    params.set('start', String(start));
+    return this.request<{ questions: { offset: number; text: string }[]; next: number | null }>(
+      `/api/v1/decks/${encodeURIComponent(deckId)}/preview/questions?${params}`,
+      { signal },
+    );
+  }
+
   async deckPreviewStatus(deckId: string, signal: AbortSignal): Promise<{ revision: string; modified_at: string }> {
     return this.request<{ revision: string; modified_at: string }>(
       `/api/v1/decks/${encodeURIComponent(deckId)}/preview/status`, { signal, cache: 'no-store' },

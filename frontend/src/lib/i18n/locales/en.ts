@@ -2461,4 +2461,7 @@ export const en: LocaleCatalog = {
   'roam.order.directory': 'Directory order',
   'roam.questions.search': 'Search questions',
   'roam.questions.search_empty': 'No matching questions.',
+  'settings.roam.directory': 'Directory mode',
+  'settings.roam.directory.detailed': 'Detailed',
+  'settings.roam.directory.compact': 'Compact',
 };

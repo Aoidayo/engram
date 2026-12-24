@@ -29,6 +29,7 @@ test('the independent roam entry flips and browses one deck without review write
 
   await page.goto('/');
 
+  await page.evaluate(() => localStorage.setItem('engram-roam-directory-mode', 'detailed'));
   const writes: string[] = [];
   const queueReads: string[] = [];
   page.on('request', (request) => {
@@ -653,6 +654,11 @@ test('roaming starts the sandbox in parallel and shows one card before the backg
 test('the floating directory follows custom question order without moving the reading layout', async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 900 });
   await signIn(page);
+  await page.goto('/settings');
+  const directoryMode = page.getByTestId('settings-roam-directory');
+  await expect(directoryMode).toHaveText(/Compact|简略模式/);
+  await directoryMode.click();
+  await page.getByRole('option', { name: /Detailed|详细模式/ }).click();
   const created = await api(page, 'POST', '/api/v1/decks', { name: 'Question preview deck' });
   expect(created.status).toBe(201);
   const { id } = created.json as { id: string };
@@ -835,6 +841,36 @@ test('the floating directory follows custom question order without moving the re
   await expect(question).toHaveText('Question 3');
   await page.getByTestId('roam-next').click();
   await expect(question).toHaveText('Question 22');
+
+  await page.goto('/settings');
+  await expect(directoryMode).toHaveText(/Detailed|详细模式/);
+  await directoryMode.click();
+  await page.getByRole('option', { name: /Compact|简略模式/ }).click();
+  await page.goto(`/roam?deck=${id}&tag=included&order=directory`);
+  await expect(question).toHaveText('Question 3');
+  await page.getByTestId('roam-questions').click();
+  await expect(picker.getByTestId('roam-question-summary')).toHaveCount(0);
+  await picker.getByRole('button', { name: 'Z Logs', exact: true }).click();
+  await expect(question).toHaveText('Question 22');
+  await searchButton.click();
+  await search.fill('question');
+  await expect(picker.getByTestId('roam-question-summary')).toHaveCount(20);
+  await picker.getByTestId('roam-question-next-page').click();
+  await expect(picker.getByTestId('roam-question-summary')).toHaveCount(3);
+  await picker.getByTestId('roam-question-prev-page').click();
+  await expect(picker.getByTestId('roam-question-summary')).toHaveCount(20);
+  await search.fill('hidden answer');
+  await expect(picker.getByRole('status')).toHaveText(/No matching questions|没有匹配的题目/);
+  await search.fill('question 24');
+  await picker.getByRole('button', { name: 'Question 24', exact: true }).click();
+  await expect(question).toHaveText('Question 24');
+
+  await page.addInitScript(() => {
+    Object.defineProperty(window, '__ENGRAM_DESKTOP__', { value: true });
+    localStorage.removeItem('engram-roam-directory-mode');
+  });
+  await page.goto('/settings');
+  await expect(directoryMode).toHaveText(/Detailed|详细模式/);
 });
 
 test('full-screen switching keeps the toolbar and old card stable while the next sandbox boots', async ({ page }) => {

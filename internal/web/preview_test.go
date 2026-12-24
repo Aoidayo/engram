@@ -53,6 +53,61 @@ func previewGet(t *testing.T, srv *Server, target string, cookies []*http.Cookie
 	return rec
 }
 
+func TestDeckPreviewOutlineAndQuestions(t *testing.T) {
+	srv, db, ownerID, cookies, _ := newNotesServer(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sqlDB.Close(); err != nil {
+			t.Errorf("close preview test database: %v", err)
+		}
+	})
+	deck := seedReviewDeck(t, db, ownerID, "Outline deck")
+	seedBasic(t, db, deck.ID, "<strong>Needle one</strong>", "Answer")
+	seedBasic(t, db, deck.ID, "Other question", "Needle on answer only")
+	seedBasic(t, db, deck.ID, "Needle two", "Answer")
+	base := "/api/v1/decks/" + deck.PublicID + "/preview/"
+
+	for _, path := range []string{"outline", "questions?q=needle"} {
+		if rec := previewGet(t, srv, base+path, nil, false); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("anonymous %s status = %d, want 401", path, rec.Code)
+		}
+	}
+	outline := previewGet(t, srv, base+"outline?sort=custom", cookies, false)
+	var body struct {
+		Tags [][]string
+	}
+	if outline.Code != http.StatusOK || json.Unmarshal(outline.Body.Bytes(), &body) != nil || len(body.Tags) != 3 {
+		t.Fatalf("unexpected outline: %d %s", outline.Code, outline.Body.String())
+	}
+	for _, tc := range []struct {
+		start  int
+		text   string
+		offset int
+		next   int
+	}{
+		{0, "Needle one", 0, 2},
+		{2, "Needle two", 2, -1},
+	} {
+		rec := previewGet(t, srv, base+"questions?q=NEEDLE&per_page=1&start="+strconv.Itoa(tc.start), cookies, false)
+		var page previewQuestionPage
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil {
+			t.Fatalf("unexpected question page: %d %s", rec.Code, rec.Body.String())
+		}
+		if !reflect.DeepEqual(page.Questions, []previewQuestion{{Offset: tc.offset, Text: tc.text}}) {
+			t.Fatalf("start %d: unexpected question rows: %#v", tc.start, page.Questions)
+		}
+		if next := page.Next; tc.next < 0 && next != nil || tc.next >= 0 && (next == nil || *next != tc.next) {
+			t.Fatalf("start %d: unexpected next offset: %v", tc.start, next)
+		}
+	}
+	if rec := previewGet(t, srv, base+"questions?q=needle&start=-1", cookies, false); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid cursor status = %d, want 400", rec.Code)
+	}
+}
+
 // decodePreviewPage decodes a successful preview response.
 func decodePreviewPage(t *testing.T, rec *httptest.ResponseRecorder) previewCardListBody {
 	t.Helper()

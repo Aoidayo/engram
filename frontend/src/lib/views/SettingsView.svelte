@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { desktop } from '../client-sync';
   import SettingsNav from './SettingsNav.svelte';
   import Page from '../components/ui/Page.svelte';
   import PageHeader from '../components/ui/PageHeader.svelte';
@@ -22,6 +23,9 @@
   import {
     ROAM_SWIPE_PERCENTAGES,
     ROAM_TILT_DEGREES,
+    type RoamDirectoryMode,
+    storedRoamDirectoryMode,
+    setRoamDirectoryMode,
     type RoamDragArea,
     type RoamAnimationPreset,
     ROAM_ANIMATION_PRESETS,
@@ -76,6 +80,11 @@
   let dayCutoff = $state(String(DEFAULT_DAY_CUTOFF_HOUR));
   // Early learning window (in minutes): NULL in the database shows the default value, and it becomes an explicit value after saving; 0 means disabled.
   let learnAhead = $state(String(DEFAULT_LEARN_AHEAD_MINUTES));
+  let roamDirectoryMode = $state(storedRoamDirectoryMode(desktop));
+  const roamDirectoryChoices = $derived([
+    { value: 'detailed', label: $t('settings.roam.directory.detailed') },
+    { value: 'compact', label: $t('settings.roam.directory.compact') },
+  ]);
   let roamSwipePercent = $state(String(storedRoamSwipePercent()));
   const roamSwipeChoices = ROAM_SWIPE_PERCENTAGES.map(value => ({ value: String(value), label: `${value}%` }));
   let roamTilt = $state(String(storedRoamTilt()));
@@ -352,6 +361,12 @@
 
     <SettingsSection title={$t('settings.roam.heading')} description={$t('settings.roam.swipe_hint')} testId="settings-roam">
       <div class="grid max-w-2xl gap-5 sm:grid-cols-2">
+        <div>
+          <label for="settings-roam-directory" class="block text-sm font-medium text-foreground">{$t('settings.roam.directory')}</label>
+          <Select id="settings-roam-directory" testId="settings-roam-directory" bind:value={roamDirectoryMode}
+            options={roamDirectoryChoices} allowDeselect={false} ariaLabel={$t('settings.roam.directory')} class="mt-1.5"
+            onValueChange={(value) => setRoamDirectoryMode(value as RoamDirectoryMode)} />
+        </div>
         <div>
           <label for="settings-roam-drag-area" class="block text-sm font-medium text-foreground">{$t('settings.roam.drag_area')}</label>
           <Select id="settings-roam-drag-area" testId="settings-roam-drag-area" bind:value={roamDragArea} options={roamDragAreaChoices}

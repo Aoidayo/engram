@@ -39,6 +39,8 @@ func (s *Server) registerPreviewRoutes(router *gin.Engine) {
 	router.GET("/decks/:id/preview", s.deckPreviewPageRoute)
 	router.GET("/decks/:id/qa", s.deckPreviewPageRoute)
 	router.GET("/api/v1/decks/:id/preview/cards", s.deckPreviewCards)
+	router.GET("/api/v1/decks/:id/preview/outline", s.deckPreviewOutline)
+	router.GET("/api/v1/decks/:id/preview/questions", s.deckPreviewQuestions)
 	router.GET("/api/v1/decks/:id/preview/media", s.deckPreviewMedia)
 	router.GET("/api/v1/decks/:id/preview/status", s.deckPreviewStatus)
 	router.POST("/api/v1/decks/:id/preview/answer", s.sessions.CSRFMiddleware(), s.deckPreviewAnswer)
