@@ -11,6 +11,9 @@ export const ROAM_ANIMATION_PRESETS: readonly RoamAnimationPreset[] = ['fan', 's
 /** Where the mouse may start a roam page-turn drag. */
 export type RoamDragArea = 'none' | 'edge' | 'all';
 export const DEFAULT_ROAM_DRAG_AREA: RoamDragArea = 'edge';
+export type RoamOrder = 'directory' | 'custom' | 'created' | 'random';
+const roamOrders: readonly RoamOrder[] = ['directory', 'custom', 'created', 'random'];
+const orderKey = 'engram-roam-order';
 const swipeKey = 'engram-roam-swipe-percent';
 const tiltKey = 'engram-roam-tilt';
 const dragAreaKey = 'engram-roam-drag-area';
@@ -41,6 +44,18 @@ function writePreference<T extends number | string>(key: string, options: readon
     // The choice still applies in this session if the browser cannot persist it.
     sessionOverrides.set(key, value);
   }
+}
+
+export function parseRoamOrder(value: string | undefined): RoamOrder | undefined {
+  return roamOrders.find(order => order === value);
+}
+
+export function storedRoamOrder(): RoamOrder {
+  return readPreference<RoamOrder>(orderKey, roamOrders, 'directory');
+}
+
+export function setRoamOrder(value: RoamOrder): void {
+  writePreference(orderKey, roamOrders, value);
 }
 
 export function storedRoamSwipePercent(): number {

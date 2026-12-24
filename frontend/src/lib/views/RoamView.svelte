@@ -17,7 +17,10 @@
   import { preloadRoamMedia, roamMediaURL } from '../roam-preload';
   import { roamShortcut, roamShortcutForEvent, type RoamShortcut } from '../roam-shortcuts';
   import { trackRoamDrag, type RoamDrag } from '../roam-drag';
-  import { storedRoamAnimationPreset, storedRoamDragArea, storedRoamSwipePercent, storedRoamTilt } from '../roam-preferences';
+  import {
+    parseRoamOrder, setRoamOrder, storedRoamOrder, type RoamOrder as Order,
+    storedRoamAnimationPreset, storedRoamDragArea, storedRoamSwipePercent, storedRoamTilt,
+  } from '../roam-preferences';
   import { withParam, withReturn } from '../return-to';
   import { navigate, replaceAddress, routeStore } from '../router';
   import CardFrame, { type CardFrameKey } from '../components/CardFrame.svelte';
@@ -32,15 +35,12 @@
   import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
 
-  type Order = 'created' | 'random' | 'custom' | 'directory';
   type QuestionSection = { id: string; label: string; depth: number; rows: { index: number; summary: string }[] };
   type RememberedFace = { card: DeckPreviewCard; index: number; ready: boolean };
   const CHECKED_BACK_CSS = `${REVIEW_BACK_CSS}
     .answer-breakdown li[data-correct]::after { margin-inline-start: .5em; font-weight: 700; }
     .answer-breakdown li[data-correct="true"]::after { content: "✓"; color: light-dark(#047857, #6ee7b7); }
     .answer-breakdown li[data-correct="false"]::after { content: "✗"; color: light-dark(#be123c, #fda4af); }`;
-  const DEFAULT_ORDER: Order = 'custom';
-
   // Cache only a few HTML-heavy pages when shuffle jumps around a large deck.
   const perPage = 20;
   const maxCachedPages = 6;
@@ -96,7 +96,7 @@
   let directoryMargin = $state(0);
   let directoryBesideCard = $state(false);
   const maxTags = 50;
-  let order = $state<Order>(DEFAULT_ORDER);
+  let order = $state<Order>(storedRoamOrder());
   let decksLoading = $state(true);
   let decksFailed = $state(false);
   let cardLoading = $state(false);
@@ -195,21 +195,17 @@
   const canEdit = $derived(deckRole === 'owner' || deckRole === 'editor');
   const deckOptions = $derived(decks.map((deck) => ({ value: deck.id, label: deck.name })));
   const orders = $derived([
-    { value: 'custom', label: $t('notes.order.custom') },
     { value: 'directory', label: $t('roam.order.directory') },
+    { value: 'custom', label: $t('notes.order.custom') },
     { value: 'created', label: $t('roam.order.created') },
     { value: 'random', label: $t('roam.order.random') },
   ]);
-
-  function parseOrder(value: string | undefined): Order {
-    return value === 'created' || value === 'random' || value === 'directory' ? value : DEFAULT_ORDER;
-  }
 
   function writeAddress(): void {
     const params = new URLSearchParams();
     if (deckId) params.set('deck', deckId);
     for (const tag of selectedTags) params.append('tag', tag);
-    if (order !== DEFAULT_ORDER) params.set('order', order);
+    if (deckId) params.set('order', order);
     if (deckId && cursor > 0) params.set('at', String(cursor + 1));
     if (deckId && !focusMode) params.set('focus', '0');
     if (deckId && returnCard) params.set('card', returnCard);
@@ -271,7 +267,7 @@
   function scopeFromAddress(route = get(routeStore)) {
     return {
       deck: route.query.deck,
-      order: parseOrder(route.query.order),
+      order: parseRoamOrder(route.query.order) ?? storedRoamOrder(),
       bookmark: readRoamBookmark(route.query),
       tags: new URLSearchParams(route.search).getAll('tag').map((tag) => tag.trim()).filter(Boolean),
     };
@@ -348,7 +344,9 @@
   }
 
   function selectOrder(value: string): void {
-    const next = parseOrder(value);
+    const next = parseRoamOrder(value);
+    if (!next) return;
+    setRoamOrder(next);
     if (next === order) return;
     order = next;
     resetSession();

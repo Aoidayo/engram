@@ -42,10 +42,10 @@ test('the independent roam entry flips and browses one deck without review write
   await roam.click();
   await expect(page).toHaveURL(/\/roam$/);
   await expect(page.getByTestId('roam-pick-deck')).toBeVisible();
-  await expect(page.getByTestId('roam-order')).toHaveText(/Custom order|自定义顺序/);
+  await expect(page.getByTestId('roam-order')).toHaveText(/Directory order|目录顺序/);
   await page.getByTestId('roam-deck').click();
   await page.getByRole('option', { name: 'Roam deck', exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/roam\\?deck=${deckId}$`));
+  await expect(page).toHaveURL(url => url.pathname === '/roam' && url.searchParams.get('deck') === deckId && url.searchParams.get('order') === 'directory');
   await expect(page.getByTestId('roam-focus-header')).toBeVisible();
   // Selecting a deck writes the address without replacing the route store. The whole reading
   // canvas must still use the same backdrop as the header and controls, with no white side rail.
@@ -130,7 +130,7 @@ test('the independent roam entry flips and browses one deck without review write
   await expect(page).toHaveURL((url) => url.searchParams.get('order') === 'random' && url.searchParams.get('at') === '3');
   await page.goto(`/decks/${deckId}?sort=custom`);
   await page.getByTestId('deck-roam-open').click();
-  await expect(page).toHaveURL(new RegExp(`/roam\\?deck=${deckId}$`));
+  await expect(page).toHaveURL(url => url.pathname === '/roam' && url.searchParams.get('deck') === deckId && url.searchParams.get('order') === 'custom');
   await expect(question).toHaveText('Second');
   await page.goto(`/decks/${deckId}?sort=created`);
   await page.getByTestId('deck-roam-open').click();
@@ -191,7 +191,7 @@ test('the default Today belongs to roaming and Study Today still runs its own wo
   await expect(page.getByTestId('roam-focus-header')).toBeVisible();
   await page.getByTestId('roam-focus-exit').click();
   const order = page.getByTestId('roam-order');
-  await expect(order).toHaveText(/Custom order|自定义顺序/);
+  await expect(order).toHaveText(/Directory order|目录顺序/);
   await expect(question).toHaveText('Today Second');
   await order.click();
   await page.getByRole('option', { name: /^(Sequential|顺序)$/ }).click();
@@ -625,7 +625,7 @@ test('roaming starts the sandbox in parallel and shows one card before the backg
   });
 
   try {
-    await page.goto(`/roam?deck=${id}`, { waitUntil: 'commit' });
+    await page.goto(`/roam?deck=${id}&order=custom`, { waitUntil: 'commit' });
     await expect.poll(() => single, { timeout: 4000 }).toBe(1);
     await expect.poll(() => frameRequests).toBe(1);
     expect(batch).toBe(0);
@@ -786,21 +786,23 @@ test('the floating directory follows custom question order without moving the re
   }
   await page.setViewportSize({ width: 1800, height: 900 });
   await page.getByTestId('roam-next').click();
-  await expect(question).toHaveText('Question 22');
-
-  await page.getByTestId('roam-order').click();
-  await page.getByRole('option', { name: /Directory order|目录顺序/ }).click();
-  await expect(question).toHaveText('Question 3');
-  await page.getByTestId('roam-next').click();
   await expect(question).toHaveText('Question 2');
-  await expect(page).toHaveURL(url => url.searchParams.get('order') === 'directory' && url.searchParams.get('at') === '2');
-  await page.reload();
-  await expect(question).toHaveText('Question 2');
-  await page.getByTestId('roam-prev').click();
-  await expect(question).toHaveText('Question 3');
 
   await page.getByTestId('roam-order').click();
   await page.getByRole('option', { name: /Custom order|自定义顺序/ }).click();
+  await expect(question).toHaveText('Question 3');
+  await page.getByTestId('roam-next').click();
+  await expect(question).toHaveText('Question 22');
+  await expect(page).toHaveURL(url => url.searchParams.get('order') === 'custom' && url.searchParams.get('at') === '2');
+  await page.reload();
+  await expect(question).toHaveText('Question 22');
+  await page.getByTestId('roam-prev').click();
+  await expect(question).toHaveText('Question 3');
+
+  await page.goto(`/roam?deck=${id}&tag=included&focus=0&order=directory`);
+  await expect(page.getByTestId('roam-order')).toContainText(/Directory order|目录顺序/);
+  await page.goto(`/roam?deck=${id}&tag=included&focus=0`);
+  await expect(page.getByTestId('roam-order')).toContainText(/Custom order|自定义顺序/);
   await expect(question).toHaveText('Question 3');
   await page.getByTestId('roam-next').click();
   await expect(question).toHaveText('Question 22');

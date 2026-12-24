@@ -1133,7 +1133,7 @@
             variant="primary"
             size="lg"
             class="rounded-r-none"
-            href={`/roam?deck=${encodeURIComponent(deckId)}${sort === 'created' ? '&order=created' : ''}`}
+            href={`/roam?deck=${encodeURIComponent(deckId)}&order=${sort}`}
             testId="deck-roam-open"
           >
             <Compass class="size-4" aria-hidden="true" />
