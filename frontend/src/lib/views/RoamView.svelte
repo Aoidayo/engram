@@ -90,6 +90,8 @@
   let jumpNumber = $state<number | undefined>();
   let questionsRequest: AbortController | undefined;
   let questionList = $state<HTMLUListElement>();
+  let readingStage = $state<HTMLDivElement>();
+  let directoryBesideCard = $state(false);
   const maxTags = 50;
   let order = $state<Order>(DEFAULT_ORDER);
   let decksLoading = $state(true);
@@ -753,9 +755,29 @@
   function closeQuestions(): void {
     questionsOpen = false;
     questionsRequest?.abort();
-    const trigger = window.matchMedia('(min-width: 64rem)').matches ? 'roam-questions' : 'roam-questions-mobile';
+    const trigger = directoryBesideCard ? 'roam-questions' : 'roam-questions-mobile';
     document.querySelector<HTMLElement>(`[data-testid="${trigger}"]`)?.focus();
   }
+
+  $effect(() => {
+    const stage = readingStage;
+    if (!stage) return;
+    function measure() {
+      const margin = document.documentElement.clientWidth - stage!.getBoundingClientRect().right;
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      directoryBesideCard = margin >= 14.5 * rem;
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(stage);
+    const shell = stage.closest('main');
+    if (shell) observer.observe(shell);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  });
 
   $effect(() => {
     void [cursor, questionSections];
@@ -768,7 +790,7 @@
   });
 
   function jumpToQuestion(index: number): void {
-    if (!window.matchMedia('(min-width: 64rem)').matches) closeQuestions();
+    if (!directoryBesideCard) closeQuestions();
     goTo(index);
   }
 
@@ -1499,11 +1521,13 @@
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
       {#if !desktop && total !== null}{@render downloadButton()}{/if}
-      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class="hidden lg:inline-flex {stableLoadingControl ?? ''}" testId="roam-questions"
+      {#if directoryBesideCard}
+      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions"
         ariaExpanded={questionsOpen} ariaControls="roam-question-directory" label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
         <List class="size-4" aria-hidden="true" />
         <span class="hidden sm:inline">{$t('roam.questions.open')}</span>
       </Button>
+      {/if}
       <Button type="button" variant="outline" size="sm" testId="roam-focus-exit" label={$t('roam.focus.exit')} title={$t('roam.focus.exit')}
         onclick={() => setFocusMode(false)}>
         <Minimize2 class="size-4" aria-hidden="true" />
@@ -1545,10 +1569,12 @@
           />
           {#if !desktop && total !== null}{@render downloadButton()}{/if}
           {#if card}
-            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class="hidden lg:inline-flex {stableLoadingControl ?? ''}" testId="roam-questions" ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}>
+            {#if directoryBesideCard}
+            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions" ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}>
               <List class="size-4" aria-hidden="true" />
               {$t('roam.questions.open')}
             </Button>
+            {/if}
             <Button type="button" variant="outline" size="md" disabled={cardLoading} class={stableLoadingControl} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
               <Maximize2 class="size-4" aria-hidden="true" />
               {$t('roam.focus.enter')}
@@ -1576,7 +1602,7 @@
     </p>
   {/if}
 
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+  <div bind:this={readingStage} class="relative flex min-h-0 min-w-0 flex-1 flex-col">
     {#if decksLoading || (cardLoading && !card)}
       <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
     {:else if decksFailed || cardFailed}
@@ -1709,59 +1735,54 @@
         {/if}
       </div>
     {/if}
-    {#if card}
+    {#if card && !directoryBesideCard}
       <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} testId="roam-questions-mobile"
         ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}
-        class="absolute bottom-2 left-2 z-[34] rounded-full bg-popover shadow-sm lg:hidden">
+        class="absolute bottom-2 left-2 z-[34] rounded-full bg-popover px-3 shadow-md aria-expanded:border-brand/40 aria-expanded:text-brand {stableLoadingControl ?? ''}">
         <List class="size-4" aria-hidden="true" />{$t('deck.qa.toc')}
       </Button>
     {/if}
     {#if questionsOpen}
       <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
-        class="question-directory absolute bottom-12 left-2 z-[35] flex max-h-[min(calc(100%-3.5rem),65dvh)] w-[calc(100%-1rem)] max-w-[26rem] flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-sm lg:top-0 lg:bottom-auto lg:left-auto lg:max-h-[min(100%,65dvh)] lg:max-w-56">
-        <div class="flex min-h-12 shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-3">
-          <h2 id="roam-question-title" class="min-w-0 flex-1 text-sm font-semibold">{$t('roam.questions.open')}</h2>
-          <span class="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground" aria-live="polite">{progressLabel}</span>
+        data-placement={directoryBesideCard ? 'beside' : 'popover'}
+        class="question-directory absolute z-[35] flex flex-col overflow-hidden border border-border bg-popover text-popover-foreground">
+        <div class="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-3.5">
+          <List class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <h2 id="roam-question-title" class="min-w-0 flex-1 text-sm font-semibold">{$t('deck.qa.toc')}</h2>
+          <span class="shrink-0 text-xs tabular-nums text-muted-foreground" aria-live="polite">{progressLabel}</span>
           <Button variant="ghost" size="icon" class="size-7" label={$t('roam.questions.close')} testId="roam-questions-close" onclick={closeQuestions}>
             <X class="size-4" aria-hidden="true" />
           </Button>
         </div>
-        <form class="flex shrink-0 items-center gap-2 px-3 py-2" onsubmit={(event) => {
-          event.preventDefault();
-          if (validJump && jumpNumber !== undefined) jumpToQuestion(jumpNumber - 1);
-        }}>
-          <label class="sr-only" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
-          <input id="roam-question-number" type="number" min="1" max={total ?? 1} step="1"
-            class="field-input min-w-0 flex-1 tabular-nums" bind:value={jumpNumber} data-testid="roam-question-number" />
-          <Button size="sm" type="submit" disabled={!validJump || cardLoading} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
-        </form>
         {#if questionsLoading}
-          <Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} />
+          <div class="p-3"><Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} /></div>
         {:else if questionsFailed}
-          <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
-          <Button size="sm" variant="outline" onclick={() => void loadQuestions()}>{$t('common.retry')}</Button>
+          <div class="p-3">
+            <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
+            <Button size="sm" variant="outline" onclick={() => void loadQuestions()}>{$t('common.retry')}</Button>
+          </div>
         {:else}
-          <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
+          <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-2 overflow-y-auto overscroll-contain px-2.5 py-2.5">
             {#each questionSections as section (section.id)}
               {@const first = section.rows[0]}
               <li style:padding-inline-start={`${Math.min(section.depth, 6) * 0.6}rem`}>
                 {#if first}
                   <button type="button" data-testid="roam-question-category" disabled={cardLoading}
-                    class="w-full rounded-md px-2 py-1.5 text-left text-sm font-semibold wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                    class="w-full rounded-md px-2 py-1 text-left text-[13px] font-semibold leading-5 wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                     class:text-brand={section.rows.some(row => row.index === cursor)}
                     onclick={() => jumpToQuestion(first.index)}>
                     {section.label || $t('deck.qa.untagged')}
                   </button>
                 {:else}
-                  <span class="block px-2 py-1.5 text-sm font-semibold wrap-anywhere" data-testid="roam-question-category">{section.label}</span>
+                  <span class="block px-2 py-1 text-[13px] font-semibold leading-5 wrap-anywhere" data-testid="roam-question-category">{section.label}</span>
                 {/if}
-                <ul class="space-y-0.5 ps-3">
+                <ul class="ms-2 space-y-0.5 border-s border-border/75 ps-1.5">
                   {#each section.rows as row (row.index)}
                     <li>
-                      <button type="button" class="w-full rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:font-semibold aria-[current=true]:text-brand"
+                      <button type="button" class="directory-question relative w-full rounded-md px-2 py-1.5 text-left text-[13px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-brand-soft aria-[current=true]:font-medium aria-[current=true]:text-brand"
                         data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
                         onclick={() => jumpToQuestion(row.index)}>
-                        <span class="break-words line-clamp-3" data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
+                        <span class="break-words line-clamp-2" title={row.summary || undefined} data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
                       </button>
                     </li>
                   {/each}
@@ -1770,6 +1791,15 @@
             {/each}
           </ul>
         {/if}
+        <form class="flex shrink-0 items-center gap-2 border-t border-border/70 px-3.5 py-2" onsubmit={(event) => {
+          event.preventDefault();
+          if (validJump && jumpNumber !== undefined) jumpToQuestion(jumpNumber - 1);
+        }}>
+          <label class="me-auto text-xs text-muted-foreground" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
+          <input id="roam-question-number" type="number" min="1" max={total ?? 1} step="1"
+            class="field-input h-7 w-16 min-w-0 px-2 text-xs tabular-nums" bind:value={jumpNumber} data-testid="roam-question-number" />
+          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" type="submit" disabled={!validJump || cardLoading} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
+        </form>
       </aside>
     {/if}
   </div>
@@ -1836,10 +1866,30 @@
 {/if}
 
 <style>
-  @media (min-width: 64rem) {
-    .question-directory {
-      /* Use the space outside the centered stage without clipping the directory at the window edge. */
-      right: clamp(-14.5rem, calc((100% + var(--app-sidebar-w, 0px) - 100vw) / 2 + 1rem), 0px);
-    }
+  .question-directory[data-placement="beside"] {
+    inset-block-start: 0.25rem;
+    inset-inline-start: calc(100% + 0.625rem);
+    width: 13rem;
+    max-height: min(calc(100% - 0.25rem), 65dvh);
+    border-radius: 0.75rem;
+  }
+
+  .question-directory[data-placement="popover"] {
+    inset-block-end: 3rem;
+    inset-inline-start: 0.5rem;
+    width: min(calc(100% - 1rem), 22rem);
+    max-height: min(calc(100% - 3.5rem), 56dvh);
+    border-radius: 0.875rem;
+    box-shadow: var(--shadow-xl);
+  }
+
+  .directory-question[aria-current="true"]::before {
+    content: "";
+    position: absolute;
+    inset-block: 0.375rem;
+    inset-inline-start: 0;
+    width: 2px;
+    border-radius: 1px;
+    background: currentColor;
   }
 </style>

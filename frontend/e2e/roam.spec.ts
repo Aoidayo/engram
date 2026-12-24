@@ -5,6 +5,7 @@ test.use({ baseURL: process.env.ENGRAM_E2E_BASE_URL });
 
 test('the independent roam entry flips and browses one deck without review writes', async ({ page }) => {
   page.setDefaultTimeout(7000);
+  await page.setViewportSize({ width: 1920, height: 900 });
   await signIn(page);
   const deck = await api(page, 'POST', '/api/v1/decks', { name: 'Roam deck' });
   expect(deck.status).toBe(201);
@@ -682,6 +683,7 @@ test('the floating directory follows custom question order without moving the re
   expect(Math.abs(controlsBefore!.x + controlsBefore!.width / 2 - cardBefore!.x - cardBefore!.width / 2)).toBeLessThan(1);
   await page.getByTestId('roam-questions').click({ timeout: 4000 });
   const picker = page.getByTestId('roam-questions-drawer');
+  await expect(picker).toHaveAttribute('data-placement', 'beside');
   await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 3');
   await expect(picker.getByTestId('roam-question-category')).toHaveText(['A Storage', 'Pages', 'Z Logs', 'Redo']);
   await expect(picker.getByTestId('roam-question-summary')).toHaveCount(23);
@@ -702,6 +704,13 @@ test('the floating directory follows custom question order without moving the re
   await picker.getByTestId('roam-questions-close').click();
   await expect(picker).toHaveCount(0);
   await expect(page.getByTestId('roam-questions')).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const compactCard = await card.boundingBox();
+  await page.getByTestId('roam-questions-mobile').click();
+  await expect(picker).toHaveAttribute('data-placement', 'popover');
+  expect(await card.boundingBox()).toEqual(compactCard);
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
   await page.setViewportSize({ width: 440, height: 800 });
   const [narrowCard, narrowControls] = await Promise.all([card.boundingBox(), controls.boundingBox()]);
   expect(narrowCard!.width).toBeGreaterThan(340);
@@ -752,7 +761,7 @@ test('full-screen switching keeps the toolbar and old card stable while the next
   });
 
   const face = page.frameLocator('iframe[data-card-frame]:visible').locator('#qa');
-  const questions = page.getByTestId('roam-questions');
+  const questions = page.getByTestId('roam-questions-mobile');
   const edit = page.getByTestId('roam-edit');
   const progress = page.getByTestId('roam-focus-progress');
   try {
