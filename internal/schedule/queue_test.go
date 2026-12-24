@@ -24,6 +24,12 @@ func newTestDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(store.AllModels()...); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}
+	t.Cleanup(func() {
+		sqlDB, err := db.DB()
+		if err == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	return db
 }
 

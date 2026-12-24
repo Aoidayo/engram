@@ -139,6 +139,41 @@ func TestSubmitDuplicateReturnsVersionConflict(t *testing.T) {
 	}
 }
 
+func TestSubmitOfflineReplayIsIdempotent(t *testing.T) {
+	db := newTestDB(t)
+	now := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	deckID := seedDeck(t, db, now)
+	cardID := seedCard(t, db, deckID, "forward", now)
+	s := mustScheduler(t, testPreset(t))
+	in := SubmitInput{CardID: cardID, UserID: 1, Rating: Good, ExpectedVersion: 0, ReviewPublicID: "01h00000000000000000000000", Scheduler: s, Now: now, Location: time.UTC}
+	tx := db.Begin()
+	first, err := Submit(context.Background(), tx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	tx = db.Begin()
+	second, err := Submit(context.Background(), tx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit().Error; err != nil {
+		t.Fatal(err)
+	}
+	if first.ReviewID != second.ReviewID || first.State.Version != second.State.Version {
+		t.Fatalf("replay changed result: first=%+v second=%+v", first, second)
+	}
+	var count int64
+	if err := db.Model(&store.Review{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("reviews = %d, want 1", count)
+	}
+}
+
 // TestSubmitRollbackLeavesNoReviewRow asserts the state update and the review row share the caller's transaction:
 // after the transaction rolls back neither row exists (acceptance: "no reviews row is left behind after a transaction failure").
 func TestSubmitRollbackLeavesNoReviewRow(t *testing.T) {

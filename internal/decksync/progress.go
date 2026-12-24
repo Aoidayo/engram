@@ -39,6 +39,16 @@ type Progress struct {
 	localID    uint64
 }
 
+func stableReviewOrder(reviews []store.Review) {
+	sort.SliceStable(reviews, func(i, j int) bool {
+		left, right := reviews[i].ReviewedAt.UTC(), reviews[j].ReviewedAt.UTC()
+		if left.Equal(right) {
+			return reviews[i].PublicID < reviews[j].PublicID
+		}
+		return left.Before(right)
+	})
+}
+
 func ProgressFor(db *gorm.DB, deck, user uint64) ([]Progress, error) {
 	return ProgressForSubset(db, deck, user, nil, nil)
 }
@@ -281,13 +291,7 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 			}
 			localNew = append(localNew, review)
 		}
-		sort.SliceStable(localNew, func(i, j int) bool {
-			left, right := localNew[i].ReviewedAt.UTC(), localNew[j].ReviewedAt.UTC()
-			if left.Equal(right) {
-				return localNew[i].PublicID < localNew[j].PublicID
-			}
-			return left.Before(right)
-		})
+		stableReviewOrder(localNew)
 		if len(localNew) > 0 {
 			if l.State.Version < p.State.Version+len(localNew) {
 				out.Conflicts++
