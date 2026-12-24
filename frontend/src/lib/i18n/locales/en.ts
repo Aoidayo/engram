@@ -2274,7 +2274,7 @@ export const en: LocaleCatalog = {
   'roam.empty_filtered': 'No cards match the selected tags.',
   'roam.tags.label': 'Tags',
   'roam.tags.clear': 'Clear selection',
-  'roam.questions.open': 'Question preview',
+  'roam.questions.open': 'Question directory',
   'roam.questions.hint': 'Browse question text in the current roaming order. Choose a question or enter a card number to jump.',
   'roam.questions.jump': 'Jump',
   'roam.questions.failed': 'Could not load questions.',
@@ -2457,4 +2457,5 @@ export const en: LocaleCatalog = {
   'sync_conflict.available_side': 'Present on this side',
   'sync_conflict.empty_value': 'Empty value',
   'sync_conflict.submitting': 'Saving resolution…',
+  'roam.questions.close': 'Close directory',
 };

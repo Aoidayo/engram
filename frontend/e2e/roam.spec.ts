@@ -119,11 +119,10 @@ test('the independent roam entry flips and browses one deck without review write
   await previous.click();
   await expect(question).toHaveText(seen[1]!);
   await page.getByTestId('roam-questions').click();
-  const questions = page.getByTestId('roam-questions-dialog');
+  const questions = page.getByTestId('roam-questions-drawer');
   await expect(questions.getByTestId('roam-question-summary')).toHaveText(seen);
   await questions.getByTestId('roam-question-1').click();
   await expect(question).toHaveText(seen[0]!);
-  await page.getByTestId('roam-questions').click();
   await questions.getByTestId('roam-question-number').fill('3');
   await questions.getByTestId('roam-question-jump').click();
   await expect(question).toHaveText(seen[2]!);
@@ -650,7 +649,8 @@ test('roaming starts the sandbox in parallel and shows one card before the backg
 });
 
 
-test('question previews page through the selected deck and jump without rendering answers in the dialog', async ({ page }) => {
+test('the side directory follows custom question order and keeps the active card visible', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await signIn(page);
   const created = await api(page, 'POST', '/api/v1/decks', { name: 'Question preview deck' });
   expect(created.status).toBe(201);
@@ -665,10 +665,22 @@ test('question previews page through the selected deck and jump without renderin
     })),
   });
   expect(notes.json).toMatchObject({ created: 24 });
-  await page.goto(`/roam?deck=${id}&tag=included&order=created`);
+  const list = await api(page, 'GET', path + '/notes?per_page=100');
+  const ids = Object.fromEntries((list.json as { notes: { id: string; fields: { front: string } }[] }).notes
+    .map(({ id, fields }) => [fields.front, id]));
+  const moved = await api(page, 'POST', path + '/notes/reorder', {
+    note_id: ids['<strong>Question 3</strong>'], target_id: ids['<strong>Question 2</strong>'], placement: 'before',
+  });
+  expect(moved.status).toBe(204);
+  await page.goto(`/roam?deck=${id}&tag=included&order=custom`);
+  const card = page.getByTestId('roam-card');
   await page.getByTestId('roam-questions').click({ timeout: 4000 });
-  const picker = page.getByTestId('roam-questions-dialog');
-  await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 2');
+  const picker = page.getByTestId('roam-questions-drawer');
+  await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 3');
+  await expect(picker.getByTestId('roam-question-1')).toHaveAttribute('aria-current', 'true');
+  await expect(card).toBeVisible();
+  const [cardBox, directoryBox] = await Promise.all([card.boundingBox(), picker.boundingBox()]);
+  expect(directoryBox!.x).toBeGreaterThanOrEqual(cardBox!.x + cardBox!.width);
   await expect(picker.getByTestId('roam-question-prev-page')).toBeDisabled();
   await expect(picker).not.toContainText('Hidden answer');
   await expect(picker.locator('strong, iframe')).toHaveCount(0);
@@ -677,6 +689,10 @@ test('question previews page through the selected deck and jump without renderin
   await picker.getByTestId('roam-question-22').click();
   await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 23');
   await expect(page).toHaveURL((url) => url.searchParams.get('tag') === 'included' && url.searchParams.get('at') === '22');
+  await expect(picker.getByTestId('roam-question-22')).toHaveAttribute('aria-current', 'true');
+  await picker.getByTestId('roam-questions-close').click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId('roam-questions')).toBeFocused();
 });
 
 test('full-screen switching keeps the toolbar and old card stable while the next sandbox boots', async ({ page }) => {
