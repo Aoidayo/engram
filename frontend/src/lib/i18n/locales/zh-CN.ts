@@ -2457,4 +2457,5 @@ export const zhCN: LocaleCatalog = {
   'sync_conflict.empty_value': '空值',
   'sync_conflict.submitting': '正在保存解决结果…',
   'roam.questions.close': '收起目录',
+  'roam.order.directory': '目录顺序',
 };

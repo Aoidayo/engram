@@ -32,7 +32,7 @@
   import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
 
-  type Order = 'created' | 'random' | 'custom';
+  type Order = 'created' | 'random' | 'custom' | 'directory';
   type QuestionSection = { id: string; label: string; depth: number; rows: { index: number; summary: string }[] };
   type RememberedFace = { card: DeckPreviewCard; index: number; ready: boolean };
   const CHECKED_BACK_CSS = `${REVIEW_BACK_CSS}
@@ -89,6 +89,8 @@
   let questionSections = $state<QuestionSection[]>([]);
   let jumpNumber = $state<number | undefined>();
   let questionsRequest: AbortController | undefined;
+  let directoryRequest: AbortController | undefined;
+  let directoryOffsets: number[] | undefined;
   let questionList = $state<HTMLUListElement>();
   let readingStage = $state<HTMLDivElement>();
   let directoryBesideCard = $state(false);
@@ -193,12 +195,13 @@
   const deckOptions = $derived(decks.map((deck) => ({ value: deck.id, label: deck.name })));
   const orders = $derived([
     { value: 'custom', label: $t('notes.order.custom') },
+    { value: 'directory', label: $t('roam.order.directory') },
     { value: 'created', label: $t('roam.order.created') },
     { value: 'random', label: $t('roam.order.random') },
   ]);
 
   function parseOrder(value: string | undefined): Order {
-    return value === 'created' || value === 'random' ? value : DEFAULT_ORDER;
+    return value === 'created' || value === 'random' || value === 'directory' ? value : DEFAULT_ORDER;
   }
 
   function writeAddress(): void {
@@ -238,6 +241,8 @@
     questionsOpen = false;
     imagePreview = null;
     questionsRequest?.abort();
+    directoryRequest?.abort();
+    directoryOffsets = undefined;
     questionSections = [];
     clearWarmCard();
     pages = new Map();
@@ -277,7 +282,7 @@
     const address = get(routeStore);
     const scope = scopeFromAddress(address);
     // The preview endpoint independently checks the reader role, so a deep link need not wait for the deck picker.
-    const prefetched = scope.deck
+    const prefetched = scope.deck && scope.order !== 'directory'
       ? readSingle(scope.deck, scope.order, scope.tags, scope.order === 'random' ? 0 : scope.bookmark.index).catch(() => null)
       : undefined;
     try {
@@ -351,6 +356,7 @@
   }
 
   function position(index: number, count: number, mode: Order): number | undefined {
+    if (mode === 'directory') return directoryOffsets?.[index];
     if (mode !== 'random') return index;
     // Note edits can add cards. Append them to the session instead of shuffling the cards already in it again.
     shufflePool = Math.min(shufflePool ?? count, count);
@@ -365,6 +371,7 @@
   }
 
   function indexOfOffset(offset: number, count: number, mode: Order): number {
+    if (mode === 'directory') return directoryOffsets?.indexOf(offset) ?? -1;
     if (mode !== 'random' || shufflePool === undefined || offset >= shufflePool) return offset;
     const seen = visited.indexOf(offset);
     if (seen >= 0) return seen;
@@ -428,6 +435,8 @@
     recent = null;
     clearWarmCard();
     questionsRequest?.abort();
+    directoryRequest?.abort();
+    directoryOffsets = undefined;
     questionSections = [];
     questionsOpen = false;
     imagePreview = null;
@@ -442,6 +451,13 @@
       shufflePool = count;
       sequence = null;
       visited = [];
+    }
+    if (order === 'directory') {
+      total = count;
+      returnCard = currentID;
+      frameRevision++;
+      void show(cursor);
+      return;
     }
     total = count;
     const offset = currentID ? offsets.get(currentID) : undefined;
@@ -480,7 +496,7 @@
     const { signal } = request;
     const id = deckId;
     const tags = [...selectedTags];
-    const sort = order === 'custom' ? 'custom' : 'created';
+    const sort = contentOrder(order);
     const cache = new Map<number, DeckPreviewCardsResponse>();
     const batchSize = perPage * 5;
     const offsets = new Map<string, number>();
@@ -568,10 +584,14 @@
     }
   }
 
+  function contentOrder(mode: Order): 'custom' | 'created' {
+    return mode === 'created' || mode === 'random' ? 'created' : 'custom';
+  }
+
   // A single-card page lets the first face render before the batch is fetched.
   function readSingle(deck: string, mode: Order, tags: string[], offset: number): Promise<DeckPreviewCardsResponse> {
     return apiClient.deckPreviewCards(deck, {
-      page: offset + 1, perPage: 1, sort: mode === 'custom' ? 'custom' : 'created', tags,
+      page: offset + 1, perPage: 1, sort: contentOrder(mode), tags,
     }, { frame: true });
   }
 
@@ -586,7 +606,7 @@
     const existing = requests.get(page);
     if (existing) return existing;
     const request = apiClient.deckPreviewCards(deck, {
-      page, perPage, sort: mode === 'custom' ? 'custom' : 'created', tags,
+      page, perPage, sort: contentOrder(mode), tags,
     }, { frame: true }).then((result) => {
       if (cache.size === maxCachedPages) {
         const oldest = cache.keys().next().value;
@@ -691,57 +711,66 @@
     if (!questionSections.length) void loadQuestions();
   }
 
+  async function readQuestionDirectory(deck: string, mode: Order, tags: string[], expectedCount: number | null, signal: AbortSignal) {
+    const downloaded = downloadedPages;
+    const batchSize = perPage * 5;
+    const tagOrder = apiClient.getDeckTags(deck, signal).then(({ tags }) => tags.map(({ tag }) => tag)).catch(() => []);
+    const cards: DeckPreviewCard[] = [];
+    let count = expectedCount;
+    if (count !== null && downloaded.size === Math.ceil(count / perPage)) {
+      for (let page = 1; page <= downloaded.size; page++) {
+        cards.push(...(downloaded.get(page)?.cards ?? []));
+      }
+    }
+    if (cards.length !== count) {
+      cards.length = 0;
+      for (let page = 1; count === null || page <= Math.ceil(count / batchSize); page++) {
+        const result = await apiClient.deckPreviewCards(deck, {
+          page, perPage: batchSize, sort: contentOrder(mode), tags,
+        }, { frame: true, signal });
+        signal.throwIfAborted();
+        count ??= result.total;
+        if (result.total !== count) throw new Error('Roaming question scope changed');
+        cards.push(...result.cards);
+      }
+    }
+    if (cards.length !== count) throw new Error('Missing roaming questions');
+    const defaultOrder = await tagOrder;
+    signal.throwIfAborted();
+    const savedOrder = readTagOrder(tagOrderStorageKey(get(authStore).user?.id, deck));
+    const positions = new Map<string, number>();
+    const orderedCards: DeckPreviewCard[] = [];
+    for (let index = 0; index < count; index++) {
+      const offset = mode === 'directory' ? index : position(index, count, mode);
+      const candidate = offset === undefined ? undefined : cards[offset];
+      if (!candidate) throw new Error('Missing roaming question position');
+      positions.set(candidate.card_id, index);
+      orderedCards.push(candidate);
+    }
+    const offsets: number[] = [];
+    const sections = qaSections(orderedCards, [...new Set([...savedOrder, ...defaultOrder])])
+      .map(({ id, label, depth, cards }) => ({
+        id, label, depth,
+        rows: cards.map(({ card, question }) => {
+          const original = positions.get(card.card_id)!;
+          const index = mode === 'directory' ? offsets.push(original) - 1 : original;
+          return { index, summary: question.slice(0, 240) };
+        }),
+      }));
+    return { cards, offsets, sections };
+  }
+
   async function loadQuestions(): Promise<void> {
     if (!deckId || !total) return;
     questionsRequest?.abort();
     const request = new AbortController();
     questionsRequest = request;
     const { signal } = request;
-    const count = total;
-    const deck = deckId;
-    const mode = order;
-    const tags = selectedTags;
-    const downloaded = downloadedPages;
-    const batchSize = perPage * 5;
     questionsLoading = true;
     questionsFailed = false;
-    const tagOrder = apiClient.getDeckTags(deck, signal).then(({ tags }) => tags.map(({ tag }) => tag)).catch(() => []);
     try {
-      const cards: DeckPreviewCard[] = [];
-      if (downloaded.size === Math.ceil(count / perPage)) {
-        for (let page = 1; page <= downloaded.size; page++) {
-          cards.push(...(downloaded.get(page)?.cards ?? []));
-        }
-      }
-      if (cards.length !== count) {
-        cards.length = 0;
-        for (let page = 1; page <= Math.ceil(count / batchSize); page++) {
-          const result = await apiClient.deckPreviewCards(deck, {
-            page, perPage: batchSize, sort: mode === 'custom' ? 'custom' : 'created', tags,
-          }, { frame: true, signal });
-          if (signal.aborted) return;
-          if (result.total !== count) throw new Error('Roaming question scope changed');
-          cards.push(...result.cards);
-        }
-      }
-      if (cards.length !== count) throw new Error('Missing roaming questions');
-      const defaultOrder = await tagOrder;
-      if (signal.aborted) return;
-      const savedOrder = readTagOrder(tagOrderStorageKey(get(authStore).user?.id, deck));
-      const positions = new Map<string, number>();
-      const orderedCards: DeckPreviewCard[] = [];
-      for (let index = 0; index < count; index++) {
-        const offset = position(index, count, mode);
-        const candidate = offset === undefined ? undefined : cards[offset];
-        if (!candidate) throw new Error('Missing roaming question position');
-        positions.set(candidate.card_id, index);
-        orderedCards.push(candidate);
-      }
-      questionSections = qaSections(orderedCards, [...new Set([...savedOrder, ...defaultOrder])])
-        .map(({ id, label, depth, cards }) => ({
-          id, label, depth,
-          rows: cards.map(({ card, question }) => ({ index: positions.get(card.card_id)!, summary: question.slice(0, 240) })),
-        }));
+      const result = await readQuestionDirectory(deckId, order, selectedTags, total, signal);
+      if (!signal.aborted) questionSections = result.sections;
     } catch {
       if (!signal.aborted) questionsFailed = true;
     } finally {
@@ -821,11 +850,26 @@
       back = false;
     }
     try {
+      let directoryCards: DeckPreviewCard[] | undefined;
+      if (mode === 'directory' && !directoryOffsets) {
+        directoryRequest?.abort();
+        const request = new AbortController();
+        directoryRequest = request;
+        try {
+          const result = await readQuestionDirectory(deck, mode, tags, total, request.signal);
+          if (token !== requestToken) return;
+          directoryCards = result.cards;
+          directoryOffsets = result.offsets;
+          questionSections = result.sections;
+        } finally {
+          if (directoryRequest === request) directoryRequest = undefined;
+        }
+      }
       // Shuffle needs the total before mapping its position; a one-card probe provides it cheaply.
-      const first = total === null
+      const first = total === null && !directoryCards
         ? (prefetched ? await prefetched : null) ?? await readSingle(deck, mode, tags, mode === 'random' ? 0 : requestedIndex)
         : null;
-      const count = total ?? first?.total ?? 0;
+      const count = directoryCards?.length ?? total ?? first?.total ?? 0;
       if (token !== requestToken) return;
       total = count;
       if (count === 0) {
@@ -845,6 +889,7 @@
       const offset = position(index, count, mode);
       if (offset === undefined) throw new Error('Missing roam position');
       async function readAt(at: number): Promise<{ card: DeckPreviewCard | undefined; total: number }> {
+        if (directoryCards) return { card: directoryCards[at], total: directoryCards.length };
         if (first) {
           const single = first.page === at + 1 ? first : await readSingle(deck, mode, tags, at);
           if (single.page === at + 1) return { card: single.cards[0], total: single.total };
@@ -866,7 +911,7 @@
       }
       let selected = result.card;
       if (returnCard && selected?.card_id !== returnCard) {
-        const { position: rank } = await apiClient.deckPreviewCardPosition(deck, returnCard, mode === 'custom' ? 'custom' : 'created', tags);
+        const { position: rank } = await apiClient.deckPreviewCardPosition(deck, returnCard, contentOrder(mode), tags);
         if (token !== requestToken) return;
         if (rank !== null) {
           const resolved = rank - 1;
@@ -1435,6 +1480,7 @@
       document.removeEventListener('visibilitychange', checkDownloadedRevision);
       revisionRequest?.abort();
       disposed = true;
+      directoryRequest?.abort();
       questionsRequest?.abort();
       clearDrag();
       cancelCardMotion();
@@ -1445,6 +1491,22 @@
     };
   });
 </script>
+
+{#snippet directoryToggle(size: 'sm' | 'md')}
+  <Button type="button" variant="outline" {size} disabled={!canOpenQuestions} class={stableLoadingControl}
+    testId={directoryBesideCard ? 'roam-questions' : 'roam-questions-mobile'}
+    ariaExpanded={questionsOpen} ariaControls="roam-question-directory" label={$t('roam.questions.open')} onclick={openQuestions}>
+    <List class="size-4" aria-hidden="true" />{$t('deck.qa.toc')}
+  </Button>
+{/snippet}
+
+{#snippet compactHeading()}
+  <div class="flex items-center gap-3">
+    {#if card}{@render directoryToggle('sm')}{/if}
+    <h1 class="text-2xl font-semibold tracking-tight text-foreground" data-testid="roam-title">{$t('nav.roam')}</h1>
+  </div>
+  <p class="mt-1 text-sm text-muted-foreground">{$t('roam.hint')}</p>
+{/snippet}
 
 {#snippet cardHeading(faceCard: DeckPreviewCard | undefined, active: boolean, showingBack: boolean)}
   <div
@@ -1515,19 +1577,14 @@
     <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-reading-stage px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
       <h1 class="sr-only">{$t('nav.roam')}</h1>
+      {#if !directoryBesideCard}{@render directoryToggle('sm')}{/if}
       <div class="flex-1" aria-hidden="true"></div>
       {#if retainedProgress || progressLabel}
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
       {#if !desktop && total !== null}{@render downloadButton()}{/if}
-      {#if directoryBesideCard}
-      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions"
-        ariaExpanded={questionsOpen} ariaControls="roam-question-directory" label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
-        <List class="size-4" aria-hidden="true" />
-        <span class="hidden sm:inline">{$t('roam.questions.open')}</span>
-      </Button>
-      {/if}
+      {#if directoryBesideCard}{@render directoryToggle('sm')}{/if}
       <Button type="button" variant="outline" size="sm" testId="roam-focus-exit" label={$t('roam.focus.exit')} title={$t('roam.focus.exit')}
         onclick={() => setFocusMode(false)}>
         <Minimize2 class="size-4" aria-hidden="true" />
@@ -1535,7 +1592,8 @@
       </Button>
     </header>
   {:else}
-    <PageHeader title={$t('nav.roam')} description={$t('roam.hint')} testId="roam-title">
+    <PageHeader title={$t('nav.roam')} description={$t('roam.hint')} testId="roam-title"
+      heading={directoryBesideCard ? undefined : compactHeading}>
       {#snippet actions()}
         {#if !decksLoading && decks.length > 0}
           <Select
@@ -1569,12 +1627,7 @@
           />
           {#if !desktop && total !== null}{@render downloadButton()}{/if}
           {#if card}
-            {#if directoryBesideCard}
-            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions" ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}>
-              <List class="size-4" aria-hidden="true" />
-              {$t('roam.questions.open')}
-            </Button>
-            {/if}
+            {#if directoryBesideCard}{@render directoryToggle('md')}{/if}
             <Button type="button" variant="outline" size="md" disabled={cardLoading} class={stableLoadingControl} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
               <Maximize2 class="size-4" aria-hidden="true" />
               {$t('roam.focus.enter')}
@@ -1735,13 +1788,6 @@
         {/if}
       </div>
     {/if}
-    {#if card && !directoryBesideCard}
-      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} testId="roam-questions-mobile"
-        ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}
-        class="absolute bottom-2 left-2 z-[34] rounded-full bg-popover px-3 shadow-md aria-expanded:border-brand/40 aria-expanded:text-brand {stableLoadingControl ?? ''}">
-        <List class="size-4" aria-hidden="true" />{$t('deck.qa.toc')}
-      </Button>
-    {/if}
     {#if questionsOpen}
       <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
         data-placement={directoryBesideCard ? 'beside' : 'popover'}
@@ -1875,10 +1921,10 @@
   }
 
   .question-directory[data-placement="popover"] {
-    inset-block-end: 3rem;
-    inset-inline-start: 0.5rem;
+    inset-block-start: 0;
+    inset-inline-start: 0;
     width: min(calc(100% - 1rem), 22rem);
-    max-height: min(calc(100% - 3.5rem), 56dvh);
+    max-height: min(100%, 56dvh);
     border-radius: 0.875rem;
     box-shadow: var(--shadow-xl);
   }

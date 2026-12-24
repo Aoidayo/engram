@@ -2458,4 +2458,5 @@ export const en: LocaleCatalog = {
   'sync_conflict.empty_value': 'Empty value',
   'sync_conflict.submitting': 'Saving resolution…',
   'roam.questions.close': 'Close directory',
+  'roam.order.directory': 'Directory order',
 };

@@ -673,6 +673,10 @@ test('the floating directory follows custom question order without moving the re
     note_id: ids['<strong>Question 3</strong>'], target_id: ids['<strong>Question 2</strong>'], placement: 'before',
   });
   expect(moved.status).toBe(204);
+  const interleaved = await api(page, 'POST', path + '/notes/reorder', {
+    note_id: ids['<strong>Question 22</strong>'], target_id: ids['<strong>Question 2</strong>'], placement: 'before',
+  });
+  expect(interleaved.status).toBe(204);
   await page.goto(`/roam?deck=${id}&tag=included&order=custom`);
   const card = page.getByTestId('roam-card');
   const controls = page.getByTestId('roam-controls');
@@ -685,6 +689,7 @@ test('the floating directory follows custom question order without moving the re
   const picker = page.getByTestId('roam-questions-drawer');
   await expect(picker).toHaveAttribute('data-placement', 'beside');
   await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 3');
+  await expect(picker.getByTestId('roam-question-2')).toHaveText('Question 22');
   await expect(picker.getByTestId('roam-question-category')).toHaveText(['A Storage', 'Pages', 'Z Logs', 'Redo']);
   await expect(picker.getByTestId('roam-question-summary')).toHaveCount(23);
   await expect(picker.getByTestId('roam-question-1')).toHaveAttribute('aria-current', 'true');
@@ -725,11 +730,36 @@ test('the floating directory follows custom question order without moving the re
   expect(narrowDirectory.x + narrowDirectory.width).toBeLessThanOrEqual(440);
   expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(narrowControls!.y);
   const toggleBox = (await mobileToggle.boundingBox())!;
-  expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(toggleBox.y);
+  expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(narrowDirectory.y);
+  expect(toggleBox.x).toBeLessThan(48);
   await expect(page.getByTestId('roam-flip')).toBeInViewport();
   await picker.getByTestId('roam-question-21').click();
   await expect(picker).toHaveCount(0);
-  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 22');
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 21');
+
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.goto(`/roam?deck=${id}&tag=included&focus=0`);
+  const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
+  await expect(question).toHaveText('Question 3');
+  await page.getByTestId('roam-next').click();
+  await expect(question).toHaveText('Question 22');
+
+  await page.getByTestId('roam-order').click();
+  await page.getByRole('option', { name: /Directory order|目录顺序/ }).click();
+  await expect(question).toHaveText('Question 3');
+  await page.getByTestId('roam-next').click();
+  await expect(question).toHaveText('Question 2');
+  await expect(page).toHaveURL(url => url.searchParams.get('order') === 'directory' && url.searchParams.get('at') === '2');
+  await page.reload();
+  await expect(question).toHaveText('Question 2');
+  await page.getByTestId('roam-prev').click();
+  await expect(question).toHaveText('Question 3');
+
+  await page.getByTestId('roam-order').click();
+  await page.getByRole('option', { name: /Custom order|自定义顺序/ }).click();
+  await expect(question).toHaveText('Question 3');
+  await page.getByTestId('roam-next').click();
+  await expect(question).toHaveText('Question 22');
 });
 
 test('full-screen switching keeps the toolbar and old card stable while the next sandbox boots', async ({ page }) => {
