@@ -63,6 +63,22 @@ func TestClientResolvesSyncConflicts(t *testing.T) {
 				t.Fatalf("conflict list = %+v", rows)
 			}
 			seen := rows[0]
+			var localNote store.Note
+			if err := f.local.db.Take(&localNote, "public_id = ?", localID).Error; err != nil {
+				t.Fatal(err)
+			}
+			var localType store.NoteType
+			if err := f.local.db.Take(&localType, "id = ?", localNote.NoteTypeID).Error; err != nil {
+				t.Fatal(err)
+			}
+			var localDeck store.Deck
+			if err := f.local.db.Take(&localDeck, "id = ?", localNote.DeckID).Error; err != nil {
+				t.Fatal(err)
+			}
+			preview := seen.PreviewTypes[f.noteType.PublicID]
+			if seen.PreviewDeckID != localDeck.PublicID || preview.ID != localType.PublicID || preview.Fields["front"] == "" {
+				t.Fatalf("replica preview target = %q %+v", seen.PreviewDeckID, preview)
+			}
 			resolve := func(view decksync.ConflictView, action string, payload json.RawMessage) error {
 				return f.client.ResolveConflict(context.Background(), f.request, decksync.ConflictResolution{
 					ID: view.ID, ExpectedLocalVersion: view.LocalVersion,
@@ -217,9 +233,10 @@ func exerciseServerConflictChoices(t *testing.T, env *testEnv) {
 			t.Fatal(err)
 		}
 		status, body := doJSON(t, router, http.MethodGet, "/api/v1/sync/conflicts", read, "")
-		var listing struct{ Conflicts []store.SyncConflict }
+		var listing struct{ Conflicts []syncConflictView }
 		if status != http.StatusOK || json.Unmarshal(body, &listing) != nil || len(listing.Conflicts) != 1 ||
-			listing.Conflicts[0].ID != row.ID || listing.Conflicts[0].RemoteVersion != state.Version {
+			listing.Conflicts[0].ID != row.ID || listing.Conflicts[0].RemoteVersion != state.Version ||
+			listing.Conflicts[0].PreviewDeckID != deck.PublicID {
 			t.Fatalf("server conflict list: %d %s", status, body)
 		}
 		path := fmt.Sprintf("/api/v1/sync/conflicts/%d/resolve", row.ID)

@@ -55,14 +55,21 @@ func ConflictPayloadDeleted(raw json.RawMessage) bool {
 }
 
 type ConflictView struct {
-	ID            string            `json:"id"`
-	Entity        string            `json:"entity"`
-	EntityID      string            `json:"entity_id"`
-	LocalVersion  string            `json:"local_version"`
-	RemoteVersion string            `json:"remote_version"`
-	LocalPayload  string            `json:"local_payload"`
-	RemotePayload string            `json:"remote_payload"`
-	FieldNames    map[string]string `json:"field_names,omitempty"`
+	ID            string                         `json:"id"`
+	Entity        string                         `json:"entity"`
+	EntityID      string                         `json:"entity_id"`
+	LocalVersion  string                         `json:"local_version"`
+	RemoteVersion string                         `json:"remote_version"`
+	LocalPayload  string                         `json:"local_payload"`
+	RemotePayload string                         `json:"remote_payload"`
+	FieldNames    map[string]string              `json:"field_names,omitempty"`
+	PreviewDeckID string                         `json:"preview_deck_id"`
+	PreviewTypes  map[string]conflictPreviewType `json:"preview_types,omitempty"`
+}
+
+type conflictPreviewType struct {
+	ID     string            `json:"id"`
+	Fields map[string]string `json:"fields"`
 }
 
 type ConflictResolution struct {
@@ -123,6 +130,14 @@ func (c Client) ListConflicts(ctx context.Context, q Request) ([]ConflictView, e
 		return nil, err
 	}
 	result := make([]ConflictView, 0, len(rows))
+	var mappings map[string]syncTypeMap
+	cache := make(map[string]conflictPreviewType)
+	if len(rows) > 0 {
+		mappings, _, err = loadSyncTypeMaps(db, link.Key)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for _, row := range rows {
 		local, err := readLocalConflictState(ctx, db, deck.ID, row)
 		if err != nil {
@@ -132,11 +147,76 @@ func (c Client) ListConflicts(ctx context.Context, q Request) ([]ConflictView, e
 		if _, err := r.get(conflictPath(q.Deck)+"/"+row.Entity+"/"+row.EntityID, &remote); err != nil {
 			return nil, err
 		}
-		result = append(result, ConflictView{
+		view := ConflictView{
 			ID: row.resolutionID(), Entity: row.Entity, EntityID: row.EntityID,
 			LocalVersion: local.Version, LocalPayload: string(local.Payload),
 			RemoteVersion: remote.Version, RemotePayload: string(remote.Payload), FieldNames: remote.FieldNames,
-		})
+			PreviewDeckID: deck.PublicID,
+		}
+		if row.Entity == store.SyncEntityNote {
+			view.PreviewTypes = make(map[string]conflictPreviewType)
+			for _, snapshot := range []ConflictState{local, remote} {
+				var payload syncNotePayload
+				if json.Unmarshal(snapshot.Payload, &payload) != nil || payload.NoteTypeID == "" {
+					continue
+				}
+				id := payload.NoteTypeID
+				if _, ok := cache[id]; !ok {
+					target, err := previewTypeForReplica(db, deck.ID, id, mappings[id])
+					if err != nil {
+						return nil, err
+					}
+					cache[id] = target
+				}
+				if target := cache[id]; target.ID != "" {
+					view.PreviewTypes[id] = target
+				}
+			}
+		}
+		result = append(result, view)
+	}
+	return result, nil
+}
+
+// Preview requests run against the private replica. Translate sync field IDs to
+// local field IDs without changing either the conflict snapshots or the draft.
+func previewTypeForReplica(db *gorm.DB, deckID uint64, id string, mapping syncTypeMap) (conflictPreviewType, error) {
+	var nt store.NoteType
+	q := db.Where("deck_id = ?", deckID)
+	if mapping.LocalID != 0 {
+		q = q.Where("id = ?", mapping.LocalID)
+	} else {
+		q = q.Where("public_id = ?", id)
+	}
+	if err := q.Take(&nt).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return conflictPreviewType{}, nil
+		}
+		return conflictPreviewType{}, err
+	}
+	local, err := nt.Config()
+	if err != nil {
+		return conflictPreviewType{}, err
+	}
+	result := conflictPreviewType{ID: nt.PublicID, Fields: make(map[string]string)}
+	if mapping.LocalID == 0 {
+		for _, field := range local.Fields {
+			result.Fields[field.ID] = field.ID
+		}
+		return result, nil
+	}
+	remote, err := decodeTypeMapConfig(mapping)
+	if err != nil {
+		return conflictPreviewType{}, err
+	}
+	byName := make(map[string]string, len(local.Fields))
+	for _, field := range local.Fields {
+		byName[field.Name] = field.ID
+	}
+	for _, field := range remote.Fields {
+		if localID := byName[field.Name]; localID != "" {
+			result.Fields[field.ID] = localID
+		}
 	}
 	return result, nil
 }

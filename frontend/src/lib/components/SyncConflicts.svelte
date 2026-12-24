@@ -2,17 +2,21 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { Dialog } from 'bits-ui';
-  import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Columns3, List, X } from '@lucide/svelte';
+  import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Columns3, List, Redo2, Undo2, X } from '@lucide/svelte';
   import { apiClient, ApiClientError } from '../api';
   import { t } from '../i18n';
   import Button from './ui/Button.svelte';
   import Badge from './ui/Badge.svelte';
+  import SyncConflictPreview from './SyncConflictPreview.svelte';
+  import { diffSource } from './sync-conflict-diff';
   import { buttonVariants } from './ui/variants';
 
   type Conflict = {
     id: string | number; entity: string; entity_id: string;
     local_version: string; remote_version: string; local_payload: string; remote_payload: string;
     field_names?: Record<string, string>;
+    preview_deck_id?: string;
+    preview_types?: Record<string, { id: string; fields: Record<string, string> }>;
   };
   type Action = 'keep_local' | 'keep_remote' | 'merge';
   type Side = 'local' | 'remote';
@@ -21,6 +25,9 @@
   type Field = { id: string; key: string; note: boolean; changed: boolean; local: unknown; remote: unknown };
   type Edit = { source: Side | 'manual'; value: unknown; input?: string; field: Field };
   type Draft = Record<string, Edit>;
+  type Selection = [number, number];
+  type HistoryEntry = { field: string; before?: Edit; after: Edit; beforeCursor?: Selection; afterCursor?: Selection };
+  type History = { undo: HistoryEntry[]; redo: HistoryEntry[] };
 
   let { deck, deckName, onresolved, onclose }: {
     deck?: string; deckName?: string; onresolved: () => void; onclose: () => void;
@@ -28,6 +35,12 @@
   let rows = $state<Conflict[]>([]);
   let selectedID = $state<Conflict['id']>();
   let drafts = $state<Record<string, Draft>>({});
+  let histories = $state<Record<string, History>>({});
+  let preview = $state(false);
+  let face = $state<'front' | 'back'>('front');
+  let linked = $state(true);
+  const pendingScroll = new WeakMap<HTMLElement, number>();
+  const cursors = new WeakMap<HTMLTextAreaElement, Selection>();
   let phase = $state<Record<string, 'stale' | 'review' | 'ready'>>({});
   let loading = $state(true);
   let action = $state<Action>();
@@ -47,6 +60,12 @@
   const key = $derived(String(selectedID));
   const draft = $derived(drafts[key] ?? {});
   const edited = $derived(Object.keys(draft).length > 0);
+  const history = $derived(histories[key]);
+  const previewDraft = $derived.by(() => {
+    if (!preview || !selected) return undefined;
+    try { return mergePayload(); }
+    catch { return undefined; }
+  });
   const versions = $derived(selected ? { local: parse(selected.local_payload), remote: parse(selected.remote_payload) } : { local: {}, remote: {} });
   const base = $derived(versions.local.deleted ? versions.remote : versions.local);
   const fields = $derived.by(() => {
@@ -58,11 +77,15 @@
     }
     return current;
   });
+  const sourceDiffs = $derived(new Map(compare(versions.local, versions.remote).map(field => [
+    field.id, diffSource(sourceText(field.local, field.note) ?? '', sourceText(field.remote, field.note) ?? ''),
+  ])));
   const differences = $derived(fields.filter(field => field.changed));
   const visible = $derived(fields.filter(field => field.changed || showAll || draft[field.id]));
   const activeIndex = $derived(differences.findIndex(field => field.id === activeField));
   const stale = $derived(phase[key] === 'stale');
   const review = $derived(phase[key] === 'review');
+  const editingBlocked = $derived(loading || !!action || stale || !!replacement || discard);
   const blocked = $derived(loading || !!action || stale || review || !!replacement || discard || (removalRequired && !confirmRemoval));
   const sides = ['local', 'remote'] as const;
 
@@ -157,10 +180,68 @@
     }
   }
 
-  function write(field: Field, edit: Edit) {
+  function write(field: Field, edit: Edit, editor?: HTMLTextAreaElement) {
+    if (editingBlocked) return;
+    const entry: HistoryEntry = { field: field.id, before: draft[field.id], after: edit };
+    if (editor) {
+      entry.beforeCursor = cursors.get(editor);
+      entry.afterCursor = [editor.selectionStart, editor.selectionEnd];
+    }
+    histories[key] = { undo: [...(history?.undo ?? []).slice(-39), entry], redo: [] };
     drafts[key] = { ...draft, [field.id]: edit };
     failure = '';
     activeField = field.id;
+  }
+
+  async function restore(direction: 'undo' | 'redo', editor?: HTMLTextAreaElement) {
+    if (editingBlocked || preview || !history) return;
+    const entry = history[direction].at(-1);
+    if (!entry) return;
+    const undo = direction === 'undo';
+    histories[key] = undo
+      ? { undo: history.undo.slice(0, -1), redo: [...history.redo, entry] }
+      : { undo: [...history.undo, entry], redo: history.redo.slice(0, -1) };
+    const next = { ...draft };
+    const value = undo ? entry.before : entry.after;
+    if (value) next[entry.field] = value;
+    else delete next[entry.field];
+    drafts[key] = next;
+    failure = '';
+    activeField = entry.field;
+    if (editor?.dataset.mergeEditor === entry.field) {
+      const top = editor.scrollTop;
+      const selection = (undo ? entry.beforeCursor : entry.afterCursor) ?? [editor.selectionStart, editor.selectionEnd];
+      await tick();
+      if (editor.isConnected) {
+        editor.setSelectionRange(...selection);
+        editor.scrollTop = top;
+      }
+    }
+  }
+
+  function editKeydown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
+    const letter = event.key.toLowerCase();
+    if (letter !== 'z' && letter !== 'y') return;
+    event.preventDefault();
+    void restore(letter === 'y' || event.shiftKey ? 'redo' : 'undo', event.currentTarget);
+  }
+
+  function syncScroll(event: Event & { currentTarget: HTMLElement }) {
+    const source = event.currentTarget;
+    const expected = pendingScroll.get(source);
+    pendingScroll.delete(source);
+    if (expected === source.scrollTop || !linked) return;
+    const range = source.scrollHeight - source.clientHeight;
+    if (range <= 0) return;
+    const fraction = source.scrollTop / range;
+    const panes = source.closest('[data-merge-field]')?.querySelectorAll<HTMLElement>('[data-merge-scroll]');
+    for (const target of panes ?? []) {
+      if (target === source || !target.clientHeight) continue;
+      const previous = target.scrollTop;
+      target.scrollTop = fraction * (target.scrollHeight - target.clientHeight);
+      if (target.scrollTop !== previous) pendingScroll.set(target, target.scrollTop);
+    }
   }
 
   function take(field: Field, side: Side) {
@@ -242,6 +323,7 @@
       }
       const index = rows.indexOf(current);
       delete drafts[String(current.id)];
+      delete histories[String(current.id)];
       delete phase[String(current.id)];
       rows = rows.filter(row => row.id !== current.id);
       select(rows[Math.min(index, rows.length - 1)]?.id);
@@ -288,20 +370,6 @@
     return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
   }
 
-  function lines(field: Field, side: Side) {
-    const original = sourceText(field[side], field.note);
-    if (!original) return [];
-    const other = sourceText(field[side === 'local' ? 'remote' : 'local'], field.note);
-    const currentLines = original.split('\n');
-    const otherLines = other?.split('\n') ?? [];
-    let first = 0;
-    while (first < currentLines.length && currentLines[first] === otherLines[first]) first++;
-    let tail = 0;
-    while (tail < Math.min(currentLines.length, otherLines.length) - first &&
-      currentLines[currentLines.length - 1 - tail] === otherLines[otherLines.length - 1 - tail]) tail++;
-    return currentLines.map((text, index) => ({ text, changed: index >= first && index < currentLines.length - tail }));
-  }
-
   onMount(() => { void load(); });
 </script>
 
@@ -332,6 +400,15 @@
           <List class="size-4" aria-hidden="true" />
         </Button>
         {#if selected}
+          <button type="button" class={buttonVariants({ variant: preview ? 'outline' : 'ghost', size: 'sm' })}
+            aria-pressed={preview} onclick={() => { preview = !preview; }}>{$t('sync_conflict.preview')}</button>
+          {#if preview}
+            <select aria-label={$t('sync_conflict.preview_face')} bind:value={face}
+              class="rounded-md border border-input bg-background px-2 py-1 text-sm">
+              <option value="front">{$t('sync_conflict.preview_front')}</option>
+              <option value="back">{$t('sync_conflict.preview_back')}</option>
+            </select>
+          {:else}
           <div class="flex items-center rounded-md border border-border bg-popover">
             <Button size="icon" variant="ghost" label={$t('sync_conflict.previous')} title={$t('sync_conflict.previous')}
               disabled={activeIndex <= 0} onclick={() => locate(differences[activeIndex - 1]!.id, true)}><ChevronUp class="size-4" aria-hidden="true" /></Button>
@@ -344,6 +421,13 @@
           <Button size="sm" variant="ghost" ariaExpanded={showAll} onclick={() => { showAll = !showAll; }}>
             {$t(showAll ? 'sync_conflict.hide_equal' : 'sync_conflict.show_equal')}
           </Button>
+          <button type="button" class={buttonVariants({ variant: linked ? 'outline' : 'ghost', size: 'sm' })}
+            aria-pressed={linked} onclick={() => { linked = !linked; }}>{$t('sync_conflict.link_scroll')}</button>
+          <Button size="icon" variant="ghost" label={$t('sync_conflict.undo')} title={$t('sync_conflict.undo')}
+            disabled={editingBlocked || !history?.undo.length} onclick={() => restore('undo')}><Undo2 class="size-4" aria-hidden="true" /></Button>
+          <Button size="icon" variant="ghost" label={$t('sync_conflict.redo')} title={$t('sync_conflict.redo')}
+            disabled={editingBlocked || !history?.redo.length} onclick={() => restore('redo')}><Redo2 class="size-4" aria-hidden="true" /></Button>
+          {/if}
           <div class="side-toggle ml-auto flex gap-1" role="group" aria-label={$t('sync_conflict.compare_side')}>
             {#each sides as side}
               <button type="button" class={buttonVariants({ variant: phoneSide === side ? 'outline' : 'ghost', size: 'xs' })}
@@ -361,7 +445,7 @@
           {:else if replacement}
             <p role="alert" class="mr-auto">{$t('sync_conflict.replace_prompt', { field: label(replacement.field) })}</p>
             <Button size="sm" variant="outline" onclick={() => { replacement = undefined; }} >{$t('sync_conflict.continue_editing')}</Button>
-            <Button size="sm" onclick={() => { if (replacement) write(replacement.field, { source: replacement.side, value: replacement.field[replacement.side], field: replacement.field }); replacement = undefined; }}>
+            <Button size="sm" onclick={() => { const pending = replacement; replacement = undefined; if (pending) write(pending.field, { source: pending.side, value: pending.field[pending.side], field: pending.field }); }}>
               {$t('sync_conflict.replace')}
             </Button>
           {:else if stale || review}
@@ -400,7 +484,26 @@
               <div class="result border-border bg-popover px-3 py-2.5">{$t('sync_conflict.merge_result')}</div>
               <div class="remote border-border px-3 py-2.5">{$t('sync_conflict.remote')}</div>
             </div>
-            <div class="min-h-0 flex-1 overflow-auto scroll-smooth motion-reduce:scroll-auto" bind:this={scrollArea}>
+            {#if preview}
+              <div class="min-h-0 flex-1 overflow-auto">
+                <p class="border-b border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
+                  {$t(selected.entity === 'note_type' ? 'sync_conflict.preview_type_hint' : 'sync_conflict.preview_hint')}
+                </p>
+                {#key selectedID}
+                  <div class="panes min-h-full" data-side={phoneSide}>
+                    {#each (['local', 'result', 'remote'] as const) as column}
+                      <div class={column + ' min-w-0 p-2.5'} data-testid={'sync-conflict-preview-' + column}>
+                        <SyncConflictPreview deckID={selected.preview_deck_id} entity={selected.entity}
+                          targets={selected.preview_types} replica={!!deck} {face}
+                          title={$t(column === 'result' ? 'sync_conflict.merge_result' : 'sync_conflict.' + column)}
+                          payload={column === 'result' ? previewDraft : versions[column]} />
+                      </div>
+                    {/each}
+                  </div>
+                {/key}
+              </div>
+            {/if}
+            <div class="min-h-0 flex-1 overflow-auto scroll-smooth motion-reduce:scroll-auto" class:hidden={preview} bind:this={scrollArea}>
               {#each visible as field (field.id)}
                 <section tabindex="-1" data-merge-field={field.id} aria-label={label(field)}
                   class="border-b border-border focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-ring">
@@ -434,9 +537,9 @@
                         {:else if field[side] === undefined || sourceText(field[side], field.note) === ''}
                           <p class="p-2 text-xs text-muted-foreground">{$t(field[side] === undefined ? 'sync_conflict.absent' : 'sync_conflict.empty_value')}</p>
                         {:else}
-                          {@const sourceLines = lines(field, side)}
+                          {@const sourceLines = sourceDiffs.get(field.id)?.[side === 'local' ? 0 : 1] ?? []}
                           <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll long read-only source.) -->
-                          <pre tabindex="0" aria-label={label(field)} class="source max-h-64 overflow-auto rounded-md border border-border bg-background px-2 py-1 font-mono text-xs leading-relaxed">{#each sourceLines as line, index}<span class="source-line" class:changed-line={line.changed}><span aria-hidden="true" class="line-number">{index + 1}</span><span>{line.text}{#if index < sourceLines.length - 1}{'\n'}{/if}</span></span>{/each}</pre>
+                          <pre tabindex="0" aria-label={label(field)} data-merge-scroll onscroll={syncScroll} class="source max-h-64 overflow-auto rounded-md border border-border bg-background px-2 py-1 font-mono text-xs leading-relaxed">{#each sourceLines as line, index}<span class="source-line" class:changed-line={line.differs}><span aria-hidden="true" class="line-number" data-number={index + 1}></span>{line.before}{#if line.changed}<mark>{line.changed}</mark>{/if}{line.after}</span>{#if index < sourceLines.length - 1}{'\n'}{/if}{/each}</pre>
                         {/if}
                       </div>
                     {/each}
@@ -450,8 +553,10 @@
                             aria-label={$t('sync_conflict.edit_field', { field: label(field) })} data-testid="sync-conflict-merge"
                             value={editorValue(field)}
                             placeholder={$t(sourceText(picked(field), field.note) === '' ? 'sync_conflict.empty_value' : 'sync_conflict.absent')}
-                            spellcheck="false" disabled={loading || !!action || stale || !!replacement || discard}
-                            oninput={event => write(field, { source: 'manual', value: picked(field), field, input: event.currentTarget.value })}></textarea>
+                            spellcheck="false" disabled={editingBlocked} data-merge-scroll data-merge-editor={field.id}
+                            onscroll={syncScroll} onkeydown={editKeydown}
+                            onbeforeinput={event => cursors.set(event.currentTarget, [event.currentTarget.selectionStart, event.currentTarget.selectionEnd])}
+                            oninput={event => write(field, { source: 'manual', value: picked(field), field, input: event.currentTarget.value }, event.currentTarget)}></textarea>
                         </label>
                       {/if}
                     </div>
@@ -508,9 +613,12 @@
   .result { grid-area: result; border-inline-width: 1px; }
   .remote { grid-area: remote; }
   .side-toggle { display: none; }
-  .source-line { display: grid; grid-template-columns: 3ch minmax(0, 1fr); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .changed-line { border-inline-start: 2px solid var(--color-brand); background: var(--color-brand-soft); }
-  .line-number { user-select: none; color: var(--color-muted-foreground); }
+  .source { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .changed-line { background: var(--color-brand-soft); }
+  .line-number { display: inline-block; min-width: 4ch; user-select: none; color: var(--color-muted-foreground); }
+  .line-number::before { content: attr(data-number); }
+  .changed-line .line-number { color: var(--color-brand); font-weight: 700; }
+  mark { color: inherit; background: color-mix(in srgb, var(--color-brand) 24%, var(--color-background)); text-decoration: underline; }
   @media (max-width: 850px) {
     .workbody { flex-direction: column; }
     .record-list { display: flex; gap: 0.25rem; width: auto; border-inline-end: 0; border-bottom: 1px solid var(--color-border); }

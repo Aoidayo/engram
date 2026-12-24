@@ -840,7 +840,7 @@ export class ApiClient {
     deckId: string,
     noteTypeID: string,
     fields: Record<string, unknown>,
-    options?: CardFaceRequestOptions,
+    options?: CardFaceRequestOptions & { signal?: AbortSignal; tags?: string[] },
   ): Promise<NotePreviewResponse> {
     if (!this.csrfToken) {
       await this.getSession();
@@ -849,7 +849,8 @@ export class ApiClient {
     return this.request<NotePreviewResponse>(`/api/v1/decks/${encodedId}/notes/preview`, {
       method: 'POST',
       headers: frameHeaders(options),
-      body: JSON.stringify({ note_type: noteTypeID, fields }),
+      body: JSON.stringify({ note_type: noteTypeID, fields, tags: options?.tags }),
+      signal: options?.signal,
     });
   }
 
@@ -880,7 +881,7 @@ export class ApiClient {
     config: NoteTypeConfig,
     fields: Record<string, string>,
     tags: string[],
-    options?: CardFaceRequestOptions,
+    options?: CardFaceRequestOptions & { signal?: AbortSignal; tags?: string[] },
   ): Promise<NotePreviewResponse> {
     if (!this.csrfToken) {
       await this.getSession();
@@ -890,6 +891,7 @@ export class ApiClient {
       method: 'POST',
       headers: frameHeaders(options),
       body: JSON.stringify({ config, fields, tags }),
+      signal: options?.signal,
     });
   }
 

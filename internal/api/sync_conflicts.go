@@ -30,7 +30,8 @@ type syncReceipt struct {
 
 type syncConflictView struct {
 	store.SyncConflict
-	FieldNames map[string]string `json:"field_names,omitempty"`
+	PreviewDeckID string            `json:"preview_deck_id"`
+	FieldNames    map[string]string `json:"field_names,omitempty"`
 }
 
 func (a *API) listSyncConflicts(c *gin.Context) {
@@ -52,7 +53,8 @@ func (a *API) listSyncConflicts(c *gin.Context) {
 	}
 	visible := make([]syncConflictView, 0, len(rows))
 	for _, row := range rows {
-		if _, _, err := a.access.RequireRole(ctx, row.DeckID, u.ID, store.RoleReader); err != nil {
+		deck, _, err := a.access.RequireRole(ctx, row.DeckID, u.ID, store.RoleReader)
+		if err != nil {
 			continue
 		}
 		state, _, nt, err := readConflictState(a.db.WithContext(ctx), row.DeckID, row.Entity, row.EntityID, false)
@@ -66,7 +68,7 @@ func (a *API) listSyncConflicts(c *gin.Context) {
 			a.writeSyncResolutionError(c, err)
 			return
 		}
-		visible = append(visible, syncConflictView{SyncConflict: row, FieldNames: names})
+		visible = append(visible, syncConflictView{SyncConflict: row, PreviewDeckID: deck.PublicID, FieldNames: names})
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"conflicts": visible})
