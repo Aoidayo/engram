@@ -2458,4 +2458,6 @@ export const zhCN: LocaleCatalog = {
   'sync_conflict.submitting': '正在保存解决结果…',
   'roam.questions.close': '收起目录',
   'roam.order.directory': '目录顺序',
+  'roam.questions.search': '搜索题目',
+  'roam.questions.search_empty': '没有匹配的题目。',
 };

@@ -2,7 +2,7 @@
   import { getContext, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { READING_FOCUS, type SetReadingFocus } from '../components/shell/reading-focus';
-  import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags, X } from '@lucide/svelte';
+  import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Search, Tags, X } from '@lucide/svelte';
   import { apiClient } from '../api';
   import { desktop } from '../client-sync';
   import { authStore } from '../auth';
@@ -87,6 +87,16 @@
   let questionsLoading = $state(false);
   let questionsFailed = $state(false);
   let questionSections = $state<QuestionSection[]>([]);
+  let questionSearchOpen = $state(false);
+  let questionQuery = $state('');
+  let questionSearchInput = $state<HTMLInputElement>();
+  const questionKeyword = $derived(questionQuery.trim().toLowerCase());
+  const visibleQuestionSections = $derived(questionKeyword
+    ? questionSections.map(section => ({
+      ...section,
+      rows: section.rows.filter(row => row.summary.toLowerCase().includes(questionKeyword)),
+    })).filter(section => section.rows.length > 0)
+    : questionSections);
   let jumpNumber = $state<number | undefined>();
   let questionsRequest: AbortController | undefined;
   let directoryRequest: AbortController | undefined;
@@ -705,9 +715,20 @@
       return;
     }
     if (!canOpenQuestions) return;
+    questionSearchOpen = false;
+    questionQuery = '';
     questionsOpen = true;
     jumpNumber = cursor + 1;
     if (!questionSections.length) void loadQuestions();
+  }
+
+  async function toggleQuestionSearch(): Promise<void> {
+    questionSearchOpen = !questionSearchOpen;
+    questionQuery = '';
+    if (questionSearchOpen) {
+      await tick();
+      questionSearchInput?.focus();
+    }
   }
 
   async function readQuestionDirectory(deck: string, mode: Order, tags: string[], expectedCount: number | null, signal: AbortSignal) {
@@ -753,7 +774,7 @@
         rows: cards.map(({ card, question }) => {
           const original = positions.get(card.card_id)!;
           const index = mode === 'directory' ? offsets.push(original) - 1 : original;
-          return { index, summary: question.slice(0, 240) };
+          return { index, summary: question };
         }),
       }));
     return { cards, offsets, sections };
@@ -809,7 +830,7 @@
   });
 
   $effect(() => {
-    void [cursor, questionSections];
+    void [cursor, visibleQuestionSections];
     const active = questionList?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!questionList || !active) return;
     const item = active.getBoundingClientRect();
@@ -1500,10 +1521,23 @@
           <List class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <h2 id="roam-question-title" class="min-w-0 flex-1 text-sm font-semibold">{$t('deck.qa.toc')}</h2>
           <span class="shrink-0 text-xs tabular-nums text-muted-foreground" aria-live="polite">{progressLabel}</span>
+          <Button variant="ghost" size="icon" class="size-7" label={$t('roam.questions.search')}
+            title={$t('roam.questions.search')} ariaExpanded={questionSearchOpen} ariaControls="roam-question-search"
+            testId="roam-questions-search-toggle" onclick={toggleQuestionSearch}>
+            <Search class="size-4" aria-hidden="true" />
+          </Button>
           <Button variant="ghost" size="icon" class="size-7" label={$t('roam.questions.close')} testId="roam-questions-close" onclick={closeQuestions}>
             <X class="size-4" aria-hidden="true" />
           </Button>
         </div>
+        {#if questionSearchOpen}
+          <div class="shrink-0 border-b border-border/70 px-3 py-2">
+            <input id="roam-question-search" type="search" class="field-input h-8 w-full text-xs"
+              aria-label={$t('roam.questions.search')} placeholder={$t('roam.questions.search')}
+              bind:this={questionSearchInput} bind:value={questionQuery}
+              oninput={() => { if (questionList) questionList.scrollTop = 0; }} />
+          </div>
+        {/if}
         {#if questionsLoading}
           <div class="p-3"><Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} /></div>
         {:else if questionsFailed}
@@ -1511,9 +1545,11 @@
             <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
             <Button size="sm" variant="outline" onclick={() => void loadQuestions()}>{$t('common.retry')}</Button>
           </div>
+        {:else if questionKeyword && visibleQuestionSections.length === 0}
+          <p class="px-3 py-4 text-sm text-muted-foreground" role="status">{$t('roam.questions.search_empty')}</p>
         {:else}
           <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-2 overflow-y-auto overscroll-contain px-2.5 py-2.5">
-            {#each questionSections as section (section.id)}
+            {#each visibleQuestionSections as section (section.id)}
               {@const first = section.rows[0]}
               <li style:padding-inline-start={`${Math.min(section.depth, 6) * 0.6}rem`}>
                 {#if first}
@@ -1532,7 +1568,7 @@
                       <button type="button" class="directory-question relative w-full rounded-md px-2 py-1.5 text-left text-[13px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-brand-soft aria-[current=true]:font-medium aria-[current=true]:text-brand"
                         data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
                         onclick={() => jumpToQuestion(row.index)}>
-                        <span class="break-words line-clamp-2" title={row.summary || undefined} data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
+                        <span class="break-words line-clamp-2" title={row.summary.slice(0, 240) || undefined} data-testid="roam-question-summary">{row.summary.slice(0, 240) || $t('roam.questions.no_text')}</span>
                       </button>
                     </li>
                   {/each}
