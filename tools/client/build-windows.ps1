@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$version = if ($env:APP_VERSION) { $env:APP_VERSION.TrimStart('v') } else { '0.1.0' }
+$version = if ($env:APP_VERSION) { $env:APP_VERSION.TrimStart('v') } else { '0.1.3' }
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid Windows version' }
 $work = Join-Path $root "tmp/client-windows/$Architecture"
 $npmCache = Join-Path $work 'npm-cache'

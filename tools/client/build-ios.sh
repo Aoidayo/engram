@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
-APP_VERSION=${APP_VERSION:-0.1.0}
+APP_VERSION=${APP_VERSION:-0.1.3}
 APP_VERSION=${APP_VERSION#v}
 APP_BUILD_VERSION=${APP_BUILD_VERSION:-3}
 case "${1:-simulator}" in
@@ -29,8 +29,8 @@ sysroot=$(xcrun --sdk "$sdk" --show-sdk-path)
 GOOS=ios GOARCH=arm64 CGO_ENABLED=1 SDKROOT="$sysroot" \
   CC="$(xcrun --sdk "$sdk" -f clang) -target $triple -isysroot $sysroot" \
   go build -tags engramclient -buildmode=c-archive -trimpath \
-  -ldflags "-s -w -X main.version=${APP_VERSION:-0.1.0}" -o "$work/libengram.a" ./cmd/engram
-export TAURI_CONFIG="{\"version\":\"${APP_VERSION:-0.1.0}\",\"bundle\":{\"iOS\":{\"bundleVersion\":\"${APP_BUILD_VERSION:-1}\"}}}"
+  -ldflags "-s -w -X main.version=${APP_VERSION:-0.1.3}" -o "$work/libengram.a" ./cmd/engram
+export TAURI_CONFIG="{\"version\":\"${APP_VERSION:-0.1.3}\",\"bundle\":{\"iOS\":{\"bundleVersion\":\"${APP_BUILD_VERSION:-1}\"}}}"
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 cd src-tauri
 if [ "$target" = aarch64 ]; then

@@ -1,6 +1,6 @@
 {
   "name": "engram-frontend",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "packageManager": "npm@12.2.1",

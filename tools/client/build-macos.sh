@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 root="$PWD"
-version="${APP_VERSION:-0.1.0}"
+version="${APP_VERSION:-0.1.3}"
 version="${version#v}"
 build_version="${APP_BUILD_VERSION:-${GITHUB_RUN_NUMBER:-3}}"
 if [ "$(uname -m)" != arm64 ]; then
