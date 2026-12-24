@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, onMount, tick } from 'svelte';
+  import { getContext, onMount, tick, untrack } from 'svelte';
   import { get } from 'svelte/store';
   import { READING_FOCUS, type SetReadingFocus } from '../components/shell/reading-focus';
   import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags, X } from '@lucide/svelte';
@@ -87,6 +87,7 @@
   let questionRows = $state<QuestionRow[]>([]);
   let jumpNumber = $state<number | undefined>();
   let questionsRequest = 0;
+  let questionList = $state<HTMLUListElement>();
   const maxTags = 50;
   let order = $state<Order>(DEFAULT_ORDER);
   let decksLoading = $state(true);
@@ -747,6 +748,23 @@
     document.querySelector<HTMLElement>('[data-testid="roam-questions"]')?.focus();
   }
 
+  $effect(() => {
+    const page = Math.floor(cursor / perPage);
+    if (questionsOpen && page !== untrack(() => questionsPage)) {
+      void untrack(() => loadQuestions(page));
+    }
+  });
+
+  $effect(() => {
+    void [cursor, questionRows];
+    const active = questionList?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (!questionList || !active) return;
+    const item = active.getBoundingClientRect();
+    const list = questionList.getBoundingClientRect();
+    if (item.top < list.top) questionList.scrollTop += item.top - list.top;
+    else if (item.bottom > list.bottom) questionList.scrollTop += item.bottom - list.bottom;
+  });
+
   function jumpToQuestion(index: number, previewCard?: DeckPreviewCard): void {
     if (!window.matchMedia('(min-width: 64rem)').matches) questionsOpen = false;
     goTo(index, previewCard);
@@ -890,7 +908,7 @@
   }
 
   function canDrag() {
-    return !!card && cardShown && !cardLoading && !questionsOpen && !tagsOpen && !imagePreview && !checkingAnswer && !preparedAnswer?.requested;
+    return !!card && cardShown && !cardLoading && !tagsOpen && !imagePreview && !checkingAnswer && !preparedAnswer?.requested;
   }
 
   function cancelCardMotion(): void {
@@ -1355,10 +1373,14 @@
   }
 
   function onFrameKey(message: CardFrameKey): void {
-    if (!card || cardLoading || questionsOpen || imagePreview || message.alt || message.ctrl || message.meta || message.shift) return;
+    if (!card || cardLoading || imagePreview || message.alt || message.ctrl || message.meta || message.shift) return;
     const focused = document.activeElement;
     // Untrusted card scripts can send messages even when their iframe does not have the keyboard.
     if (!(focused instanceof HTMLIFrameElement) || !focused.hasAttribute('data-card-frame')) return;
+    if (questionsOpen && message.key === 'Escape') {
+      closeQuestions();
+      return;
+    }
     if (focusMode && message.key === 'Escape') {
       setFocusMode(false);
       return;
@@ -1462,7 +1484,7 @@
 
 <!-- The reading seat is capped to the viewport so long cards scroll inside the frame and the
      previous/next positions and the action bar never jump with the content height. -->
-<Page class="{questionsOpen ? 'max-w-[96rem]' : ''} flex h-[calc(100dvh-var(--app-header-h,0px))] min-h-[34rem] flex-col overflow-x-clip pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
+<Page class="flex h-[calc(100dvh-var(--app-header-h,0px))] min-h-[34rem] flex-col pb-0 {focusMode ? 'pt-0 sm:pt-0' : ''}">
   {#if focusMode}
     <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-reading-stage px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
@@ -1550,7 +1572,7 @@
     </p>
   {/if}
 
-  <div class="relative flex min-h-0 min-w-0 flex-1 gap-4">
+  <div class="relative flex min-h-0 min-w-0 flex-1">
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     {#if decksLoading || (cardLoading && !card)}
       <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
@@ -1633,7 +1655,7 @@
                   }
                 }}
                 onimage={(image) => {
-                  if (!waiting && !cardLoading && !tagsOpen && !questionsOpen && !imagePreview) imagePreview = image;
+                  if (!waiting && !cardLoading && !tagsOpen && !imagePreview) imagePreview = image;
                 }}
                 onshown={() => { if (framedCard) (slot.answer ? answerShown : frameShown)(framedCard); }}
               />
@@ -1721,21 +1743,22 @@
   {/if}
     {#if questionsOpen}
       <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
-        class="absolute inset-y-0 right-0 z-30 flex w-full max-w-80 flex-col overflow-y-auto rounded-xl border border-border bg-popover p-4 shadow-lg lg:relative lg:inset-auto lg:w-72 lg:shrink-0 lg:shadow-none xl:w-80">
-        <div class="mb-3 flex shrink-0 items-center justify-between gap-2">
-          <h2 id="roam-question-title" class="font-semibold">{$t('roam.questions.open')}</h2>
-          <Button variant="ghost" size="icon" label={$t('roam.questions.close')} testId="roam-questions-close" onclick={closeQuestions}>
+        class="question-directory absolute top-0 z-[45] flex max-h-[min(100%,65dvh)] w-full max-w-56 flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-sm">
+        <div class="flex min-h-12 shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-3">
+          <h2 id="roam-question-title" class="min-w-0 flex-1 text-sm font-semibold">{$t('roam.questions.open')}</h2>
+          <span class="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground" aria-live="polite">{progressLabel}</span>
+          <Button variant="ghost" size="icon" class="size-7" label={$t('roam.questions.close')} testId="roam-questions-close" onclick={closeQuestions}>
             <X class="size-4" aria-hidden="true" />
           </Button>
         </div>
-        <form class="mb-3 flex flex-wrap items-center gap-2" onsubmit={(event) => {
+        <form class="flex shrink-0 items-center gap-2 px-3 py-2" onsubmit={(event) => {
           event.preventDefault();
           if (validJump && jumpNumber !== undefined) jumpToQuestion(jumpNumber - 1);
         }}>
-          <label class="text-sm text-muted-foreground" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
+          <label class="sr-only" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
           <input id="roam-question-number" type="number" min="1" max={total ?? 1} step="1"
-            class="field-input w-24 tabular-nums" bind:value={jumpNumber} data-testid="roam-question-number" />
-          <Button size="sm" type="submit" disabled={!validJump} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
+            class="field-input min-w-0 flex-1 tabular-nums" bind:value={jumpNumber} data-testid="roam-question-number" />
+          <Button size="sm" type="submit" disabled={!validJump || cardLoading} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
         </form>
         {#if questionsLoading}
           <Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} />
@@ -1743,10 +1766,10 @@
           <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
           <Button size="sm" variant="outline" onclick={() => void loadQuestions(questionsPage)}>{$t('common.retry')}</Button>
         {:else}
-          <ul aria-label={$t('roam.questions.open')} class="min-h-0 flex-1 divide-y divide-border overflow-y-auto rounded-md border border-border bg-muted/20">
+          <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
             {#each questionRows as row (row.index)}
               <li>
-                <button type="button" class="flex w-full items-start gap-3 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-selected focus-visible:outline-none aria-[current=true]:bg-selected"
+                <button type="button" class="relative flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-selected aria-[current=true]:text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-current before:opacity-0 aria-[current=true]:before:opacity-100"
                   data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
                   onclick={() => jumpToQuestion(row.index, row.card)}>
                   <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{formatNumber(row.index + 1, $localeStore)}</span>
@@ -1757,15 +1780,15 @@
           </ul>
         {/if}
         {#if questionPageCount > 1}
-          <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <Button size="sm" variant="outline" disabled={questionsPage === 0} testId="roam-question-prev-page" onclick={() => void loadQuestions(questionsPage - 1)}>
-              <ChevronLeft class="size-4" aria-hidden="true" />{$t('notes.prev_page')}
+          <div class="flex shrink-0 items-center justify-between gap-1 border-t border-border px-2 py-1.5">
+            <Button size="icon" variant="ghost" class="size-7" label={$t('notes.prev_page')} disabled={questionsPage === 0} testId="roam-question-prev-page" onclick={() => void loadQuestions(questionsPage - 1)}>
+              <ChevronLeft class="size-4" aria-hidden="true" />
             </Button>
             <span class="text-xs tabular-nums text-muted-foreground">
               {$t('deck.preview.position', { current: formatNumber(questionsPage + 1, $localeStore), total: formatNumber(questionPageCount, $localeStore) })}
             </span>
-            <Button size="sm" variant="outline" disabled={questionsPage + 1 >= questionPageCount} testId="roam-question-next-page" onclick={() => void loadQuestions(questionsPage + 1)}>
-              {$t('notes.next_page')}<ChevronRight class="size-4" aria-hidden="true" />
+            <Button size="icon" variant="ghost" class="size-7" label={$t('notes.next_page')} disabled={questionsPage + 1 >= questionPageCount} testId="roam-question-next-page" onclick={() => void loadQuestions(questionsPage + 1)}>
+              <ChevronRight class="size-4" aria-hidden="true" />
             </Button>
           </div>
         {/if}
@@ -1799,3 +1822,16 @@
 {#if imagePreview}
   <RoamImagePreview image={imagePreview} onClose={() => (imagePreview = null)} />
 {/if}
+
+<style>
+  .question-directory {
+    right: 0;
+  }
+
+  @media (min-width: 64rem) {
+    .question-directory {
+      /* Use the space outside the centered stage without clipping the directory at the window edge. */
+      right: clamp(-14.5rem, calc((100% + var(--app-sidebar-w, 0px) - 100vw) / 2 + 1rem), 0px);
+    }
+  }
+</style>

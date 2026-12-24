@@ -526,9 +526,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   the card, and its top bar displays the deck and cursor. Selecting the initial deck or opening
   a deck-scoped roaming link enters full screen by default. The deck picker is available when
   no deck is selected. Exiting full screen records `focus=0` in the address so reloads and
-  editor visits preserve that choice. The Question directory opens beside the card on wide
-  screens and overlays the reading area on narrow screens. It uses the same card order and
-  preview pages as navigation and renders only the extracted question text.
+  editor visits preserve that choice. The Question directory uses the right margin when space
+  allows and overlays part of the reading area when space is limited. It leaves the reading
+  layout in place and uses the card order and preview pages from navigation.
   An image preview request comes from the visible sandbox and
   opens an image-only dialog. The parent accepts signed frame-media URLs and external
   HTTPS image URLs. It never inserts card markup into the dialog.

@@ -650,7 +650,7 @@ test('roaming starts the sandbox in parallel and shows one card before the backg
 
 
 test('the side directory follows custom question order and keeps the active card visible', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1800, height: 900 });
   await signIn(page);
   const created = await api(page, 'POST', '/api/v1/decks', { name: 'Question preview deck' });
   expect(created.status).toBe(201);
@@ -674,6 +674,9 @@ test('the side directory follows custom question order and keeps the active card
   expect(moved.status).toBe(204);
   await page.goto(`/roam?deck=${id}&tag=included&order=custom`);
   const card = page.getByTestId('roam-card');
+  const controls = page.getByTestId('roam-controls');
+  await expect(card).toBeVisible();
+  const [cardBefore, controlsBefore] = await Promise.all([card.boundingBox(), controls.boundingBox()]);
   await page.getByTestId('roam-questions').click({ timeout: 4000 });
   const picker = page.getByTestId('roam-questions-drawer');
   await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 3');
@@ -681,6 +684,8 @@ test('the side directory follows custom question order and keeps the active card
   await expect(card).toBeVisible();
   const [cardBox, directoryBox] = await Promise.all([card.boundingBox(), picker.boundingBox()]);
   expect(directoryBox!.x).toBeGreaterThanOrEqual(cardBox!.x + cardBox!.width);
+  expect(cardBox).toEqual(cardBefore);
+  expect(await controls.boundingBox()).toEqual(controlsBefore);
   await expect(picker.getByTestId('roam-question-prev-page')).toBeDisabled();
   await expect(picker).not.toContainText('Hidden answer');
   await expect(picker.locator('strong, iframe')).toHaveCount(0);
@@ -693,6 +698,13 @@ test('the side directory follows custom question order and keeps the active card
   await picker.getByTestId('roam-questions-close').click();
   await expect(picker).toHaveCount(0);
   await expect(page.getByTestId('roam-questions')).toBeFocused();
+  await page.setViewportSize({ width: 900, height: 800 });
+  const narrowCard = await card.boundingBox();
+  await page.getByTestId('roam-questions').click();
+  await expect(picker).toBeVisible();
+  expect(await card.boundingBox()).toEqual(narrowCard);
+  await picker.getByTestId('roam-question-21').click();
+  await expect(picker).toHaveCount(0);
 });
 
 test('full-screen switching keeps the toolbar and old card stable while the next sandbox boots', async ({ page }) => {
