@@ -696,6 +696,13 @@ test('the floating directory follows custom question order without moving the re
   await expect(card).toBeVisible();
   const [cardBox, directoryBox] = await Promise.all([card.boundingBox(), picker.boundingBox()]);
   expect(directoryBox!.x).toBeGreaterThanOrEqual(cardBox!.x + cardBox!.width);
+  expect(directoryBox!.width).toBeCloseTo(320, 0);
+  expect(directoryBox!.x + directoryBox!.width).toBeLessThan(1800);
+  await page.setViewportSize({ width: 1700, height: 900 });
+  await expect.poll(async () => (await picker.boundingBox())?.width).toBeLessThan(320);
+  const resizedDirectory = (await picker.boundingBox())!;
+  expect(resizedDirectory.x + resizedDirectory.width).toBeLessThan(1700);
+  await page.setViewportSize({ width: 1800, height: 900 });
   const [wideExit, wideToggle] = await Promise.all([
     page.getByTestId('roam-focus-exit').boundingBox(), page.getByTestId('roam-questions').boundingBox(),
   ]);

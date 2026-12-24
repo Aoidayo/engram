@@ -526,8 +526,8 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   the card, and its top bar displays the deck and cursor. Selecting the initial deck or opening
   a deck-scoped roaming link enters full screen by default. The deck picker is available when
   no deck is selected. Exiting full screen records `focus=0` in the address so reloads and
-  editor visits preserve that choice. The Question directory uses the right margin when space
-  allows. The directory button sits to the right of the button that enters or exits full
+  editor visits preserve that choice. The Question directory uses the available right margin
+  up to 20 rem. The directory button sits to the right of the button that enters or exits full
   screen. When the side margin is too narrow, the directory opens below its button with
   their right edges aligned. Narrow windows show the directory icon alone. The panel leaves
   the reading layout in place.

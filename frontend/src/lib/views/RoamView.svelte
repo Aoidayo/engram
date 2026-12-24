@@ -93,6 +93,7 @@
   let directoryOffsets: number[] | undefined;
   let questionList = $state<HTMLUListElement>();
   let readingStage = $state<HTMLDivElement>();
+  let directoryMargin = $state(0);
   let directoryBesideCard = $state(false);
   const maxTags = 50;
   let order = $state<Order>(DEFAULT_ORDER);
@@ -794,6 +795,7 @@
     function measure() {
       const margin = document.documentElement.clientWidth - stage!.getBoundingClientRect().right;
       const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      directoryMargin = margin;
       directoryBesideCard = margin >= 14.5 * rem;
     }
     const observer = new ResizeObserver(measure);
@@ -1494,7 +1496,7 @@
 
 {#snippet directoryPanel(placement: 'beside' | 'popover')}
   <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
-        data-placement={placement}
+        data-placement={placement} style:--roam-directory-margin={placement === 'beside' ? directoryMargin + 'px' : undefined}
         class="question-directory absolute z-[35] flex flex-col overflow-hidden border border-border bg-popover text-popover-foreground">
         <div class="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-3.5">
           <List class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1917,7 +1919,7 @@
   .question-directory[data-placement="beside"] {
     inset-block-start: 0.25rem;
     inset-inline-start: calc(100% + 0.625rem);
-    width: 13rem;
+    width: min(20rem, calc(var(--roam-directory-margin) - 1.5rem));
     max-height: min(calc(100% - 0.25rem), 65dvh);
     border-radius: 0.75rem;
   }
