@@ -649,7 +649,7 @@ test('roaming starts the sandbox in parallel and shows one card before the backg
 });
 
 
-test('the side directory follows custom question order and keeps the active card visible', async ({ page }) => {
+test('the floating directory follows custom question order without moving the reading layout', async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 900 });
   await signIn(page);
   const created = await api(page, 'POST', '/api/v1/decks', { name: 'Question preview deck' });
@@ -677,6 +677,9 @@ test('the side directory follows custom question order and keeps the active card
   const controls = page.getByTestId('roam-controls');
   await expect(card).toBeVisible();
   const [cardBefore, controlsBefore] = await Promise.all([card.boundingBox(), controls.boundingBox()]);
+  expect(controlsBefore!.y).toBeGreaterThanOrEqual(cardBefore!.y + cardBefore!.height);
+  expect(controlsBefore!.y + controlsBefore!.height).toBeGreaterThan(850);
+  expect(Math.abs(controlsBefore!.x + controlsBefore!.width / 2 - cardBefore!.x - cardBefore!.width / 2)).toBeLessThan(1);
   await page.getByTestId('roam-questions').click({ timeout: 4000 });
   const picker = page.getByTestId('roam-questions-drawer');
   await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 3');
@@ -698,13 +701,22 @@ test('the side directory follows custom question order and keeps the active card
   await picker.getByTestId('roam-questions-close').click();
   await expect(picker).toHaveCount(0);
   await expect(page.getByTestId('roam-questions')).toBeFocused();
-  await page.setViewportSize({ width: 900, height: 800 });
-  const narrowCard = await card.boundingBox();
+  await page.setViewportSize({ width: 440, height: 800 });
+  const [narrowCard, narrowControls] = await Promise.all([card.boundingBox(), controls.boundingBox()]);
+  expect(narrowCard!.width).toBeGreaterThan(340);
+  expect(narrowControls!.y).toBeGreaterThanOrEqual(narrowCard!.y + narrowCard!.height);
+  expect(narrowControls!.y + narrowControls!.height).toBeLessThanOrEqual(801);
   await page.getByTestId('roam-questions').click();
   await expect(picker).toBeVisible();
   expect(await card.boundingBox()).toEqual(narrowCard);
+  expect(await controls.boundingBox()).toEqual(narrowControls);
+  const narrowDirectory = (await picker.boundingBox())!;
+  expect(narrowDirectory.x + narrowDirectory.width).toBeLessThanOrEqual(440);
+  expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(narrowControls!.y);
+  await expect(page.getByTestId('roam-flip')).toBeInViewport();
   await picker.getByTestId('roam-question-21').click();
   await expect(picker).toHaveCount(0);
+  await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 22');
 });
 
 test('full-screen switching keeps the toolbar and old card stable while the next sandbox boots', async ({ page }) => {

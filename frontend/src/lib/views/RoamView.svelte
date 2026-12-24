@@ -1572,8 +1572,7 @@
     </p>
   {/if}
 
-  <div class="relative flex min-h-0 min-w-0 flex-1">
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
     {#if decksLoading || (cardLoading && !card)}
       <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
     {:else if decksFailed || cardFailed}
@@ -1706,44 +1705,9 @@
         {/if}
       </div>
     {/if}
-  </div>
-
-  {#if !cardFailed && (retainedProgress !== null || (total ?? 0) > 0)}
-    <div class="relative z-40 -mx-4 mt-3 shrink-0 border-t border-border bg-reading-stage px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
-      {#if swipe}
-        <div class="pointer-events-none absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium shadow-sm {swipe.armed ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-reading-card text-muted-foreground'}"
-          data-testid="roam-swipe-hint" data-armed={swipe.armed} aria-hidden="true">
-          {#if swipe.direction === 1}<ChevronLeft class="size-4" />{:else}<ChevronRight class="size-4" />{/if}
-          {$t(swipe.armed ? 'roam.drag.release' : 'roam.drag.continue')}
-        </div>
-      {/if}
-      {#if !focusMode}
-        <p class="mb-2 text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{retainedProgress ?? progressLabel}</p>
-      {/if}
-      <div class="flex flex-wrap items-center justify-center gap-2">
-        <Button type="button" variant="outline" size="lg" testId="roam-prev" disabled={cardLoading || cursor === 0} class={cursor > 0 ? stableLoadingControl : undefined} onclick={() => move(-1)}>
-          <ChevronLeft class="size-4" aria-hidden="true" />
-          {$t('roam.previous')}
-        </Button>
-        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading || checkingAnswer} class={stableLoadingControl} onclick={flipCard}>
-          <RotateCw class="size-4" aria-hidden="true" />
-          {$t('roam.flip')}
-        </Button>
-        <Button type="button" variant="outline" size="lg" testId="roam-next" disabled={cardLoading || cursor >= (total ?? 0) - 1} class={cursor < (total ?? 0) - 1 ? stableLoadingControl : undefined} onclick={() => move(1)}>
-          {$t('roam.next')}
-          <ChevronRight class="size-4" aria-hidden="true" />
-        </Button>
-      </div>
-      <p class="mt-2 text-center text-xs text-muted-foreground">
-        {$t(allDragAreas
-          ? (canEdit ? 'roam.shortcuts.with_edit' : 'roam.shortcuts')
-          : (canEdit ? 'roam.shortcuts.edge.with_edit' : 'roam.shortcuts.edge'))}
-      </p>
-    </div>
-  {/if}
     {#if questionsOpen}
       <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
-        class="question-directory absolute top-0 z-[45] flex max-h-[min(100%,65dvh)] w-full max-w-56 flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-sm">
+        class="question-directory absolute top-0 z-[35] flex max-h-full w-full max-w-[26rem] lg:max-h-[min(100%,65dvh)] lg:max-w-56 flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-sm">
         <div class="flex min-h-12 shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-3">
           <h2 id="roam-question-title" class="min-w-0 flex-1 text-sm font-semibold">{$t('roam.questions.open')}</h2>
           <span class="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground" aria-live="polite">{progressLabel}</span>
@@ -1795,6 +1759,40 @@
       </aside>
     {/if}
   </div>
+
+  {#if !cardFailed && (retainedProgress !== null || (total ?? 0) > 0)}
+    <div class="relative z-40 -mx-4 mt-3 shrink-0 border-t border-border bg-reading-stage px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-8" data-testid="roam-controls">
+      {#if swipe}
+        <div class="pointer-events-none absolute bottom-full left-1/2 mb-2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium shadow-sm {swipe.armed ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-reading-card text-muted-foreground'}"
+          data-testid="roam-swipe-hint" data-armed={swipe.armed} aria-hidden="true">
+          {#if swipe.direction === 1}<ChevronLeft class="size-4" />{:else}<ChevronRight class="size-4" />{/if}
+          {$t(swipe.armed ? 'roam.drag.release' : 'roam.drag.continue')}
+        </div>
+      {/if}
+      {#if !focusMode}
+        <p class="mb-2 text-center text-xs text-muted-foreground tabular-nums" aria-live="polite">{retainedProgress ?? progressLabel}</p>
+      {/if}
+      <div class="flex flex-wrap items-center justify-center gap-2">
+        <Button type="button" variant="outline" size="lg" testId="roam-prev" disabled={cardLoading || cursor === 0} class={cursor > 0 ? stableLoadingControl : undefined} onclick={() => move(-1)}>
+          <ChevronLeft class="size-4" aria-hidden="true" />
+          {$t('roam.previous')}
+        </Button>
+        <Button type="button" variant="primary" size="lg" testId="roam-flip" disabled={!card || cardLoading || checkingAnswer} class={stableLoadingControl} onclick={flipCard}>
+          <RotateCw class="size-4" aria-hidden="true" />
+          {$t('roam.flip')}
+        </Button>
+        <Button type="button" variant="outline" size="lg" testId="roam-next" disabled={cardLoading || cursor >= (total ?? 0) - 1} class={cursor < (total ?? 0) - 1 ? stableLoadingControl : undefined} onclick={() => move(1)}>
+          {$t('roam.next')}
+          <ChevronRight class="size-4" aria-hidden="true" />
+        </Button>
+      </div>
+      <p class="mt-2 text-center text-xs text-muted-foreground">
+        {$t(allDragAreas
+          ? (canEdit ? 'roam.shortcuts.with_edit' : 'roam.shortcuts')
+          : (canEdit ? 'roam.shortcuts.edge.with_edit' : 'roam.shortcuts.edge'))}
+      </p>
+    </div>
+  {/if}
 </Page>
 
 <Dialog bind:open={tagsOpen} title={$t('deck.tag_roam.open')} description={$t('deck.tag_roam.description')} testId="roam-tags-dialog">
