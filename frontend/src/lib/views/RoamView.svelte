@@ -1655,7 +1655,7 @@
     </p>
   {/if}
 
-  <div bind:this={readingStage} class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+  <div bind:this={readingStage} class="relative flex min-h-0 min-w-0 flex-1 flex-col [--roam-card-inset:1rem] sm:[--roam-card-inset:1.5rem]">
     {#if decksLoading || (cardLoading && !card)}
       <Skeleton testId="roam-loading" label={$t('common.loading')} lines={5} />
     {:else if decksFailed || cardFailed}
@@ -1672,7 +1672,7 @@
     {/if}
     {#if frameSlots.length}
       <div bind:this={cardSurface} class:hidden={!card || decksLoading}
-        class="relative mx-auto my-auto flex min-h-0 w-[calc(100%_-_2rem)] max-w-6xl flex-1 flex-col sm:w-[calc(100%_-_3rem)]"
+        class="relative mx-auto my-auto flex min-h-0 w-[calc(100%_-_2_*_var(--roam-card-inset))] max-w-6xl flex-1 flex-col"
         data-testid={card ? 'roam-card' : undefined} aria-busy={cardLoading || !cardShown || checkingAnswer || !!preparedAnswer?.requested}>
         {#if swipe && card && !neighborFrame}
           <div class="reading-card pointer-events-none absolute inset-0 flex w-full flex-col overflow-hidden p-5 sm:p-6 {swipe.armed ? 'z-30 ring-2 ring-primary/50' : 'z-10'}"
@@ -1841,10 +1841,10 @@
           event.preventDefault();
           if (validJump && jumpNumber !== undefined) jumpToQuestion(jumpNumber - 1);
         }}>
-          <label class="me-auto text-xs text-muted-foreground" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
+          <label class="me-auto min-w-0 truncate text-xs text-muted-foreground" for="roam-question-number">{$t('deck.preview.jump.label')}</label>
           <input id="roam-question-number" type="number" min="1" max={total ?? 1} step="1"
             class="field-input h-7 w-16 min-w-0 px-2 text-xs tabular-nums" bind:value={jumpNumber} data-testid="roam-question-number" />
-          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" type="submit" disabled={!validJump || cardLoading} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
+          <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" type="submit" disabled={!validJump || cardLoading} testId="roam-question-jump">{$t('roam.questions.jump')}</Button>
         </form>
       </aside>
     {/if}
@@ -1921,10 +1921,10 @@
   }
 
   .question-directory[data-placement="popover"] {
-    inset-block-start: 0;
-    inset-inline-start: 0;
-    width: min(calc(100% - 1rem), 22rem);
-    max-height: min(100%, 56dvh);
+    inset-block-start: 0.5rem;
+    inset-inline-start: var(--roam-card-inset);
+    width: min(16rem, calc(50% - var(--roam-card-inset) - 0.75rem));
+    max-height: min(calc(100% - 1rem), 56dvh);
     border-radius: 0.875rem;
     box-shadow: var(--shadow-xl);
   }

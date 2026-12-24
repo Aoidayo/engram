@@ -710,10 +710,15 @@ test('the floating directory follows custom question order without moving the re
   await expect(picker).toHaveCount(0);
   await expect(page.getByTestId('roam-questions')).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 800 });
-  const compactCard = await card.boundingBox();
+  const [compactCard, compactControls] = await Promise.all([card.boundingBox(), controls.boundingBox()]);
   await page.getByTestId('roam-questions-mobile').click();
   await expect(picker).toHaveAttribute('data-placement', 'popover');
+  const compactDirectory = (await picker.boundingBox())!;
+  expect(compactDirectory.x).toBeCloseTo(compactCard!.x, 0);
+  expect(compactDirectory.x + compactDirectory.width).toBeLessThan(compactCard!.x + compactCard!.width / 2);
+  expect(compactDirectory.y + compactDirectory.height).toBeLessThanOrEqual(compactControls!.y);
   expect(await card.boundingBox()).toEqual(compactCard);
+  expect(await controls.boundingBox()).toEqual(compactControls);
   await page.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
   await page.setViewportSize({ width: 440, height: 800 });
@@ -727,7 +732,8 @@ test('the floating directory follows custom question order without moving the re
   expect(await card.boundingBox()).toEqual(narrowCard);
   expect(await controls.boundingBox()).toEqual(narrowControls);
   const narrowDirectory = (await picker.boundingBox())!;
-  expect(narrowDirectory.x + narrowDirectory.width).toBeLessThanOrEqual(440);
+  expect(narrowDirectory.x).toBeCloseTo(narrowCard!.x, 0);
+  expect(narrowDirectory.x + narrowDirectory.width).toBeLessThan(narrowCard!.x + narrowCard!.width / 2);
   expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(narrowControls!.y);
   const toggleBox = (await mobileToggle.boundingBox())!;
   expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(narrowDirectory.y);
