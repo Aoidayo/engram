@@ -98,6 +98,20 @@ func Submit(ctx context.Context, tx *gorm.DB, in SubmitInput) (SubmitResult, err
 		now = time.Now()
 	}
 	now = now.UTC()
+	if in.ReviewPublicID != "" {
+		var existing store.Review
+		err := tx.WithContext(ctx).Where("public_id = ? AND card_id = ? AND user_id = ?", in.ReviewPublicID, in.CardID, in.UserID).Take(&existing).Error
+		if err == nil {
+			state, stateErr := loadStateForUpdate(ctx, tx, in.CardID, in.UserID)
+			if stateErr != nil || state == nil {
+				return SubmitResult{}, stateErr
+			}
+			return SubmitResult{State: *state, ReviewID: existing.ID}, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return SubmitResult{}, err
+		}
+	}
 
 	// 1. Fetch the current state and take a row lock (SQLite has no FOR UPDATE; it serialises on a single write connection, see Open).
 	cur, err := loadStateForUpdate(ctx, tx, in.CardID, in.UserID)
