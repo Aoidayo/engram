@@ -528,8 +528,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   no deck is selected. Exiting full screen records `focus=0` in the address so reloads and
   editor visits preserve that choice. The Question directory uses the right margin when space
   allows. The directory button sits to the right of the button that enters or exits full
-  screen. When the side margin is too narrow, the directory aligns with the card's left edge
-  and stops before the card's center line. The panel leaves the reading layout in place.
+  screen. When the side margin is too narrow, the directory opens below its button with
+  their right edges aligned. Narrow windows show the directory icon alone. The panel leaves
+  the reading layout in place.
   It groups the filtered questions with the same tag hierarchy as Deck Q&A and keeps the roaming order
   within each section. One scrollable directory contains all sections. The Directory order
   traverses the same tag sections and uses the deck's custom card order within each section.
