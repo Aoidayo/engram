@@ -28,7 +28,7 @@
    * Every incoming message is accepted only from this component's own iframe and every field is validated, because the
    * frame may report anything a card's script asks it to.
    */
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { cardImageURL, type CardImage } from '../card-image';
   import { appVersion } from '../version';
 
@@ -126,6 +126,8 @@
   let ready = $state(false);
   const previewImages = $derived(!!onimage);
   let height = $state(0);
+  let showTimeout: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => { if (showTimeout) clearTimeout(showTimeout); });
   // The number of the latest show sent. Not state: only the `shown` report compares against it.
   let showSeq = 0;
 
@@ -134,7 +136,17 @@
     const win = iframe?.contentWindow;
     if (!win || !ready || preloadOnly) return;
     showSeq += 1;
+    const pendingSeq = showSeq;
     shown = false;
+    if (showTimeout) clearTimeout(showTimeout);
+    showTimeout = setTimeout(() => {
+      // A broken image or a browser message race must not leave the reviewer blocked forever.
+      // The iframe still owns the HTML and can finish rendering after this fallback.
+      if (!shown && showSeq === pendingSeq) {
+        shown = true;
+        if (!height && iframe?.clientHeight) height = iframe.clientHeight;
+      }
+    }, 3000);
     // The tag list usually comes from Svelte state, which is a proxy, and postMessage cannot clone a proxy
     // (DataCloneError): the show would never arrive. A snapshot is the plain value of the same list.
     win.postMessage(
@@ -244,6 +256,8 @@
       case 'shown': {
         // A report for an older show means a newer face is still rendering.
         if (data.seq !== showSeq) return;
+        if (showTimeout) clearTimeout(showTimeout);
+        showTimeout = undefined;
         shown = true;
         if (playbackPaused) stopPlayback();
         const answerTop =
