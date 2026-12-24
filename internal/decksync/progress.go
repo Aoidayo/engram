@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -264,27 +265,35 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 				return err
 			}
 		}
-		common := 0
-		for common < len(p.Reviews) && common < len(l.Reviews) && p.Reviews[common].PublicID == l.Reviews[common].PublicID {
-			common++
+		remoteIDs := make(map[string]bool, len(p.Reviews))
+		for _, review := range p.Reviews {
+			remoteIDs[review.PublicID] = true
 		}
-		if b.Protocol >= 2 {
-			for _, review := range l.Reviews[:common] {
-				if err := ackLocalReview(db, b.Key, review.PublicID); err != nil {
-					return err
+		localNew := make([]store.Review, 0, len(l.Reviews))
+		for _, review := range l.Reviews {
+			if remoteIDs[review.PublicID] {
+				if b.Protocol >= 2 {
+					if err := ackLocalReview(db, b.Key, review.PublicID); err != nil {
+						return err
+					}
 				}
+				continue
 			}
+			localNew = append(localNew, review)
 		}
-		if common < min(len(l.Reviews), len(p.Reviews)) {
-			out.Conflicts++
-			continue
-		}
-		if len(l.Reviews) > common {
-			if l.State.Version != p.State.Version+len(l.Reviews)-common {
+		sort.SliceStable(localNew, func(i, j int) bool {
+			left, right := localNew[i].ReviewedAt.UTC(), localNew[j].ReviewedAt.UTC()
+			if left.Equal(right) {
+				return localNew[i].PublicID < localNew[j].PublicID
+			}
+			return left.Before(right)
+		})
+		if len(localNew) > 0 {
+			if l.State.Version < p.State.Version+len(localNew) {
 				out.Conflicts++
 				continue
 			}
-			for j, v := range l.Reviews[common:] {
+			for j, v := range localNew {
 				var a Answer
 				if e = db.Take(&a, "event = ?", v.PublicID).Error; e != nil {
 					out.Conflicts++
@@ -309,6 +318,7 @@ func progress(r remote, db *gorm.DB, user, deck uint64, b *binding, source []Pro
 			}
 			continue
 		}
+		common := len(p.Reviews)
 		if !initial && (l.State.Version > p.State.Version || len(p.Reviews) > common && p.State.Version <= l.State.Version) {
 			out.Conflicts++
 			continue
