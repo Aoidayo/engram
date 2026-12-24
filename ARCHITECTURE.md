@@ -527,9 +527,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   a deck-scoped roaming link enters full screen by default. The deck picker is available when
   no deck is selected. Exiting full screen records `focus=0` in the address so reloads and
   editor visits preserve that choice. The Question directory uses the right margin when space
-  allows. When the side margin is too narrow, the top-left toolbar opens a panel aligned
-  with the card's left edge and bounded by the card's center line. The panel leaves the
-  reading layout in place. It groups the filtered
+  allows. The standard toolbar places the directory button to the right of the full-screen
+  button. When the side margin is too narrow, the directory aligns with the card's left edge
+  and stops before the card's center line. The panel leaves the reading layout in place. It groups the filtered
   questions with the same tag hierarchy as Deck Q&A and keeps the roaming order
   within each section. One scrollable directory contains all sections. The Directory order
   traverses the same tag sections and uses the deck's custom card order within each section.

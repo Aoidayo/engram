@@ -1500,13 +1500,6 @@
   </Button>
 {/snippet}
 
-{#snippet compactHeading()}
-  <div class="flex items-center gap-3">
-    {#if card}{@render directoryToggle('sm')}{/if}
-    <h1 class="text-2xl font-semibold tracking-tight text-foreground" data-testid="roam-title">{$t('nav.roam')}</h1>
-  </div>
-  <p class="mt-1 text-sm text-muted-foreground">{$t('roam.hint')}</p>
-{/snippet}
 
 {#snippet cardHeading(faceCard: DeckPreviewCard | undefined, active: boolean, showingBack: boolean)}
   <div
@@ -1592,8 +1585,7 @@
       </Button>
     </header>
   {:else}
-    <PageHeader title={$t('nav.roam')} description={$t('roam.hint')} testId="roam-title"
-      heading={directoryBesideCard ? undefined : compactHeading}>
+    <PageHeader title={$t('nav.roam')} description={$t('roam.hint')} testId="roam-title">
       {#snippet actions()}
         {#if !decksLoading && decks.length > 0}
           <Select
@@ -1627,11 +1619,13 @@
           />
           {#if !desktop && total !== null}{@render downloadButton()}{/if}
           {#if card}
-            {#if directoryBesideCard}{@render directoryToggle('md')}{/if}
-            <Button type="button" variant="outline" size="md" disabled={cardLoading} class={stableLoadingControl} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
-              <Maximize2 class="size-4" aria-hidden="true" />
-              {$t('roam.focus.enter')}
-            </Button>
+            <div class="ms-auto flex shrink-0 items-center gap-2">
+              <Button type="button" variant="outline" size="md" disabled={cardLoading} class={stableLoadingControl} testId="roam-focus-enter" onclick={() => setFocusMode(true)}>
+                <Maximize2 class="size-4" aria-hidden="true" />
+                {$t('roam.focus.enter')}
+              </Button>
+              {@render directoryToggle('md')}
+            </div>
           {/if}
         {/if}
       {/snippet}

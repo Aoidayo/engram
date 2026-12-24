@@ -747,6 +747,17 @@ test('the floating directory follows custom question order without moving the re
   await page.goto(`/roam?deck=${id}&tag=included&focus=0`);
   const question = page.frameLocator('iframe[data-side="question"]:visible').locator('#qa');
   await expect(question).toHaveText('Question 3');
+  const fullScreen = page.getByTestId('roam-focus-enter');
+  for (const width of [1800, 440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const directory = page.getByTestId(width === 1800 ? 'roam-questions' : 'roam-questions-mobile');
+    await expect(directory).toBeVisible();
+    const [fullScreenBox, directoryButtonBox] = await Promise.all([fullScreen.boundingBox(), directory.boundingBox()]);
+    expect(directoryButtonBox!.x).toBeGreaterThan(fullScreenBox!.x + fullScreenBox!.width);
+    expect(directoryButtonBox!.y).toBeCloseTo(fullScreenBox!.y, 0);
+    expect(directoryButtonBox!.x + directoryButtonBox!.width).toBeLessThanOrEqual(width);
+  }
+  await page.setViewportSize({ width: 1800, height: 900 });
   await page.getByTestId('roam-next').click();
   await expect(question).toHaveText('Question 22');
 
