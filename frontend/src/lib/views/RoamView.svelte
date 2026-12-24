@@ -2,7 +2,7 @@
   import { getContext, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { READING_FOCUS, type SetReadingFocus } from '../components/shell/reading-focus';
-  import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Search, Tags, X } from '@lucide/svelte';
+  import { Check, ChevronDown, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Search, Tags, X } from '@lucide/svelte';
   import { apiClient } from '../api';
   import { desktop } from '../client-sync';
   import { authStore } from '../auth';
@@ -36,6 +36,7 @@
   import Skeleton from '../components/ui/Skeleton.svelte';
 
   type QuestionSection = { id: string; label: string; depth: number; rows: { index: number; summary: string }[] };
+  type QuestionBranch = QuestionSection & { children: QuestionBranch[] };
   type RememberedFace = { card: DeckPreviewCard; index: number; ready: boolean };
   const CHECKED_BACK_CSS = `${REVIEW_BACK_CSS}
     .answer-breakdown li[data-correct]::after { margin-inline-start: .5em; font-weight: 700; }
@@ -91,12 +92,24 @@
   let questionQuery = $state('');
   let questionSearchInput = $state<HTMLInputElement>();
   const questionKeyword = $derived(questionQuery.trim().toLowerCase());
-  const visibleQuestionSections = $derived(questionKeyword
-    ? questionSections.map(section => ({
-      ...section,
-      rows: section.rows.filter(row => row.summary.toLowerCase().includes(questionKeyword)),
-    })).filter(section => section.rows.length > 0)
-    : questionSections);
+  let collapsedQuestionBranches = $state<Set<string>>(new Set());
+  const questionTree = $derived.by(() => {
+    const roots: QuestionBranch[] = [];
+    const ancestors: QuestionBranch[] = [];
+    for (const section of questionSections) {
+      const branch: QuestionBranch = {
+        ...section,
+        rows: questionKeyword
+          ? section.rows.filter(row => row.summary.toLowerCase().includes(questionKeyword))
+          : section.rows,
+        children: [],
+      };
+      const parent = ancestors[section.depth - 1];
+      (parent?.children ?? roots).push(branch);
+      ancestors[section.depth] = branch;
+    }
+    return questionKeyword ? pruneQuestionTree(roots) : roots;
+  });
   let jumpNumber = $state<number | undefined>();
   let questionsRequest: AbortController | undefined;
   let directoryRequest: AbortController | undefined;
@@ -251,6 +264,7 @@
     directoryRequest?.abort();
     directoryOffsets = undefined;
     questionSections = [];
+    collapsedQuestionBranches = new Set();
     clearWarmCard();
     pages = new Map();
     sequence = null;
@@ -447,6 +461,7 @@
     directoryRequest?.abort();
     directoryOffsets = undefined;
     questionSections = [];
+    collapsedQuestionBranches = new Set();
     questionsOpen = false;
     imagePreview = null;
     retainedProgress = null;
@@ -709,6 +724,20 @@
     }
   }
 
+  function pruneQuestionTree(branches: QuestionBranch[]): QuestionBranch[] {
+    return branches.flatMap(branch => {
+      const children = pruneQuestionTree(branch.children);
+      return branch.rows.length || children.length ? [{ ...branch, children }] : [];
+    });
+  }
+
+  function toggleQuestionBranch(id: string): void {
+    const next = new Set(collapsedQuestionBranches);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    collapsedQuestionBranches = next;
+  }
+
   function openQuestions(): void {
     if (questionsOpen) {
       closeQuestions();
@@ -830,7 +859,7 @@
   });
 
   $effect(() => {
-    void [cursor, visibleQuestionSections];
+    void [cursor, questionTree, collapsedQuestionBranches];
     const active = questionList?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!questionList || !active) return;
     const item = active.getBoundingClientRect();
@@ -1513,6 +1542,49 @@
   });
 </script>
 
+{#snippet questionBranches(branches: QuestionBranch[])}
+  {#each branches as branch (branch.id)}
+    {@const expanded = !!questionKeyword || !collapsedQuestionBranches.has(branch.id)}
+    {@const label = branch.label || $t('deck.qa.untagged')}
+    <li>
+      {#if questionKeyword}
+        <div class="flex items-center gap-1.5 px-1.5 py-1 text-[13px] font-semibold leading-5 wrap-anywhere"
+          data-testid="roam-question-category">
+          <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {label}
+        </div>
+      {:else}
+        <button type="button" aria-expanded={expanded} data-testid="roam-question-category"
+          class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] font-semibold leading-5 wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          onclick={() => toggleQuestionBranch(branch.id)}>
+          {#if expanded}
+            <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {:else}
+            <ChevronRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {/if}
+          {label}
+        </button>
+      {/if}
+      {#if expanded}
+        <ul class="ms-3 space-y-0.5 border-s border-border/75 ps-2">
+          {#each branch.rows as row (row.index)}
+            {@const summary = row.summary.slice(0, 240)}
+            <li>
+              <button type="button"
+                class="w-full rounded-md px-2 py-1 text-left text-[13px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-muted aria-[current=true]:font-semibold aria-[current=true]:text-foreground"
+                data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
+                onclick={() => jumpToQuestion(row.index)}>
+                <span class="line-clamp-2 wrap-anywhere" title={summary || undefined} data-testid="roam-question-summary">{summary || $t('roam.questions.no_text')}</span>
+              </button>
+            </li>
+          {/each}
+          {@render questionBranches(branch.children)}
+        </ul>
+      {/if}
+    </li>
+  {/each}
+{/snippet}
+
 {#snippet directoryPanel(placement: 'beside' | 'popover')}
   <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
         data-placement={placement} style:--roam-directory-margin={placement === 'beside' ? directoryMargin + 'px' : undefined}
@@ -1545,36 +1617,11 @@
             <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
             <Button size="sm" variant="outline" onclick={() => void loadQuestions()}>{$t('common.retry')}</Button>
           </div>
-        {:else if questionKeyword && visibleQuestionSections.length === 0}
+        {:else if questionKeyword && questionTree.length === 0}
           <p class="px-3 py-4 text-sm text-muted-foreground" role="status">{$t('roam.questions.search_empty')}</p>
         {:else}
-          <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-2 overflow-y-auto overscroll-contain px-2.5 py-2.5">
-            {#each visibleQuestionSections as section (section.id)}
-              {@const first = section.rows[0]}
-              <li style:padding-inline-start={`${Math.min(section.depth, 6) * 0.6}rem`}>
-                {#if first}
-                  <button type="button" data-testid="roam-question-category" disabled={cardLoading}
-                    class="w-full rounded-md px-2 py-1 text-left text-[13px] font-semibold leading-5 wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-                    class:text-brand={section.rows.some(row => row.index === cursor)}
-                    onclick={() => jumpToQuestion(first.index)}>
-                    {section.label || $t('deck.qa.untagged')}
-                  </button>
-                {:else}
-                  <span class="block px-2 py-1 text-[13px] font-semibold leading-5 wrap-anywhere" data-testid="roam-question-category">{section.label}</span>
-                {/if}
-                <ul class="ms-2 space-y-0.5 border-s border-border/75 ps-1.5">
-                  {#each section.rows as row (row.index)}
-                    <li>
-                      <button type="button" class="directory-question relative w-full rounded-md px-2 py-1.5 text-left text-[13px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-brand-soft aria-[current=true]:font-medium aria-[current=true]:text-brand"
-                        data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
-                        onclick={() => jumpToQuestion(row.index)}>
-                        <span class="break-words line-clamp-2" title={row.summary.slice(0, 240) || undefined} data-testid="roam-question-summary">{row.summary.slice(0, 240) || $t('roam.questions.no_text')}</span>
-                      </button>
-                    </li>
-                  {/each}
-                </ul>
-              </li>
-            {/each}
+          <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-1.5 overflow-y-auto overscroll-contain px-2.5 py-2.5">
+            {@render questionBranches(questionTree)}
           </ul>
         {/if}
         <form class="flex shrink-0 items-center gap-2 border-t border-border/70 px-3.5 py-2" onsubmit={(event) => {
@@ -1967,13 +2014,4 @@
     box-shadow: var(--shadow-xl);
   }
 
-  .directory-question[aria-current="true"]::before {
-    content: "";
-    position: absolute;
-    inset-block: 0.375rem;
-    inset-inline-start: 0;
-    width: 2px;
-    border-radius: 1px;
-    background: currentColor;
-  }
 </style>
