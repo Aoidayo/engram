@@ -692,7 +692,13 @@ test('the floating directory follows custom question order without moving the re
   await expect(picker.getByTestId('roam-question-2')).toHaveText('Question 22');
   await expect(picker.getByTestId('roam-question-category')).toHaveText(['A Storage', 'Pages', 'Z Logs', 'Redo']);
   await expect(picker.getByTestId('roam-question-summary')).toHaveCount(23);
-  await expect(picker.getByTestId('roam-question-1')).toHaveAttribute('aria-current', 'true');
+  const currentQuestion = picker.getByTestId('roam-question-1');
+  await expect(currentQuestion).toHaveAttribute('aria-current', 'true');
+  const currentCategory = picker.getByRole('button', { name: 'Pages', exact: true });
+  await currentCategory.hover();
+  await expect(currentCategory).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  const [categoryRow, questionRow] = await Promise.all([currentCategory.boundingBox(), currentQuestion.boundingBox()]);
+  expect(questionRow!.y).toBeGreaterThan(categoryRow!.y + categoryRow!.height);
   await expect(card).toBeVisible();
   const [cardBox, directoryBox] = await Promise.all([card.boundingBox(), picker.boundingBox()]);
   expect(directoryBox!.x).toBeGreaterThanOrEqual(cardBox!.x + cardBox!.width);

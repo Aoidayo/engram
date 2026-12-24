@@ -1555,18 +1555,18 @@
         </div>
       {:else}
         <button type="button" aria-expanded={expanded} data-testid="roam-question-category"
-          class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] font-semibold leading-5 wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+          class="group flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] font-semibold leading-5 wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
           onclick={() => toggleQuestionBranch(branch.id)}>
           {#if expanded}
-            <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <ChevronDown class="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-brand" aria-hidden="true" />
           {:else}
-            <ChevronRight class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-brand" aria-hidden="true" />
           {/if}
           {label}
         </button>
       {/if}
       {#if expanded}
-        <ul class="ms-3 space-y-0.5 border-s border-border/75 ps-2">
+        <ul class="ms-3 mt-1 space-y-0.5 border-s border-border/75 ps-2">
           {#each branch.rows as row (row.index)}
             {@const summary = row.summary.slice(0, 240)}
             <li>
