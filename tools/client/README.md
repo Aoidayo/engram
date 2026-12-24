@@ -29,6 +29,24 @@ npm --prefix frontend ci
 .\tools\client\build-windows.ps1 -Package
 ```
 
+## Windows frontend hot reload
+
+Keep the Windows client running so its Go server continues using the local
+library. Find its IPv4 loopback port and start Vite from the checkout root:
+
+```powershell
+Get-Process Engram | ForEach-Object { Get-NetTCPConnection -OwningProcess $_.Id -State Listen } |
+    Where-Object LocalAddress -eq '127.0.0.1' | Select-Object OwningProcess,LocalPort
+$env:ENGRAM_CLIENT_PORT = 'CHANGE_ME'
+node frontend/node_modules/vite/bin/vite.js frontend --config frontend/vite.client.config.ts
+```
+
+Open [the development frontend](http://127.0.0.1:5173) in Edge and sign in
+with the local client account. Vite updates the application interface on
+save. Changes in circular route imports can trigger a full page reload.
+The running client serves the API, media and sandboxed card and editor
+frames. Rebuild the client when changing its Go code or the frame runtimes.
+
 ## Wails client storage
 
 The Wails Windows client stores its database, media, local client configuration
