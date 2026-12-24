@@ -528,7 +528,9 @@ rules as a timer round), and lists the history with `GET /api/v1/admin/jobs`.
   no deck is selected. Exiting full screen records `focus=0` in the address so reloads and
   editor visits preserve that choice. The Question directory uses the right margin when space
   allows and overlays part of the reading area when space is limited. It leaves the reading
-  layout in place and uses the card order and preview pages from navigation.
+  layout in place. A bottom toggle opens it on narrow screens. It groups the filtered
+  questions with the same tag hierarchy as Deck Q&A and keeps the roaming order
+  within each section. One scrollable directory contains all sections.
   An image preview request comes from the visible sandbox and
   opens an image-only dialog. The parent accepts signed frame-media URLs and external
   HTTPS image URLs. It never inserts card markup into the dialog.

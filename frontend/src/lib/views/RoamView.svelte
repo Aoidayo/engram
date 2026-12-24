@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { getContext, onMount, tick, untrack } from 'svelte';
+  import { getContext, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { READING_FOCUS, type SetReadingFocus } from '../components/shell/reading-focus';
   import { Check, ChevronLeft, ChevronRight, Compass, Download, Layers, List, LoaderCircle, Maximize2, Minimize2, Pencil, RotateCw, Tags, X } from '@lucide/svelte';
   import { apiClient } from '../api';
   import { desktop } from '../client-sync';
+  import { authStore } from '../auth';
+  import { qaSections } from '../deck-qa';
+  import { readTagOrder, tagOrderStorageKey } from '../tag-order';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
   import { readingFaceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
@@ -30,7 +33,7 @@
   import Skeleton from '../components/ui/Skeleton.svelte';
 
   type Order = 'created' | 'random' | 'custom';
-  type QuestionRow = { index: number; card: DeckPreviewCard; summary: string };
+  type QuestionSection = { id: string; label: string; depth: number; rows: { index: number; summary: string }[] };
   type RememberedFace = { card: DeckPreviewCard; index: number; ready: boolean };
   const CHECKED_BACK_CSS = `${REVIEW_BACK_CSS}
     .answer-breakdown li[data-correct]::after { margin-inline-start: .5em; font-weight: 700; }
@@ -83,10 +86,9 @@
   let imagePreview = $state<CardImage | null>(null);
   let questionsLoading = $state(false);
   let questionsFailed = $state(false);
-  let questionsPage = $state(0);
-  let questionRows = $state<QuestionRow[]>([]);
+  let questionSections = $state<QuestionSection[]>([]);
   let jumpNumber = $state<number | undefined>();
-  let questionsRequest = 0;
+  let questionsRequest: AbortController | undefined;
   let questionList = $state<HTMLUListElement>();
   const maxTags = 50;
   let order = $state<Order>(DEFAULT_ORDER);
@@ -182,7 +184,6 @@
     current: formatNumber(total === 0 ? 0 : cursor + 1, $localeStore),
     total: formatNumber(total, $localeStore),
   }));
-  const questionPageCount = $derived(Math.ceil((total ?? 0) / perPage));
   const validJump = $derived(jumpNumber !== undefined && Number.isInteger(jumpNumber) && jumpNumber >= 1 && jumpNumber <= (total ?? 0));
   const stableLoadingControl = $derived(cardLoading && card ? 'disabled:opacity-100' : undefined);
   const canOpenQuestions = $derived(!!card && !cardLoading && (total ?? 0) > 0);
@@ -234,7 +235,8 @@
     recent = null;
     questionsOpen = false;
     imagePreview = null;
-    questionsRequest++;
+    questionsRequest?.abort();
+    questionSections = [];
     clearWarmCard();
     pages = new Map();
     sequence = null;
@@ -423,7 +425,8 @@
     pendingCard = null;
     recent = null;
     clearWarmCard();
-    questionsRequest++;
+    questionsRequest?.abort();
+    questionSections = [];
     questionsOpen = false;
     imagePreview = null;
     retainedProgress = null;
@@ -676,87 +679,86 @@
   }
 
   function openQuestions(): void {
-    if (!canOpenQuestions) return;
     if (questionsOpen) {
-      questionsOpen = false;
+      closeQuestions();
       return;
     }
+    if (!canOpenQuestions) return;
     questionsOpen = true;
     jumpNumber = cursor + 1;
-    void loadQuestions(Math.floor(cursor / perPage));
+    if (!questionSections.length) void loadQuestions();
   }
 
-  async function loadQuestions(page: number): Promise<void> {
+  async function loadQuestions(): Promise<void> {
+    if (!deckId || !total) return;
+    questionsRequest?.abort();
+    const request = new AbortController();
+    questionsRequest = request;
+    const { signal } = request;
     const count = total;
-    if (count === null || count <= 0 || page < 0 || page >= Math.ceil(count / perPage)) return;
-    const token = ++questionsRequest;
     const deck = deckId;
     const mode = order;
     const tags = selectedTags;
-    const cache = pages;
-    const start = page * perPage;
-    questionsPage = page;
+    const downloaded = downloadedPages;
+    const batchSize = perPage * 5;
     questionsLoading = true;
     questionsFailed = false;
-    questionRows = [];
-
-    const groups = new Map<number, { index: number; offset: number }[]>();
-    for (let index = start; index < Math.min(start + perPage, count); index++) {
-      const offset = position(index, count, mode);
-      if (offset === undefined) continue;
-      const batch = Math.floor(offset / perPage) + 1;
-      const entries = groups.get(batch) ?? [];
-      entries.push({ index, offset });
-      groups.set(batch, entries);
-    }
-    const current = () => !disposed && questionsOpen && token === questionsRequest && cache === pages;
+    const tagOrder = apiClient.getDeckTags(deck, signal).then(({ tags }) => tags.map(({ tag }) => tag)).catch(() => []);
     try {
-      const rows: QuestionRow[] = [];
-      const batches = [...groups.entries()];
-      // Random order can scatter one preview page across the deck. Read isolated cards
-      // individually where possible instead of downloading an entire batch for each.
-      for (let start = 0; start < batches.length; start += 4) {
-        await Promise.all(batches.slice(start, start + 4).map(async ([batch, entries]) => {
-          const offset = entries[0]!.offset;
-          let single = mode === 'random' && entries.length === 1 &&
-            !downloadedPages.has(batch) && !cache.has(batch) && !inFlightPages.get(cache)?.has(batch)
-            ? await readSingle(deck, mode, tags, offset)
-            : null;
-          if (single && single.page !== offset + 1) single = null;
-          if (!current()) return;
-          const result = single ?? await readPage(deck, mode, tags, batch, cache);
-          if (!current()) return;
-          if (result.total !== count) throw new Error('Roaming question scope changed');
-          for (const entry of entries) {
-            const card = result.cards[single ? 0 : entry.offset % perPage];
-            if (!card) throw new Error('Missing roaming question');
-            rows.push({ index: entry.index, card, summary: htmlToText(card.front.html).slice(0, 240) });
-          }
-        }));
-        if (!current()) return;
+      const cards: DeckPreviewCard[] = [];
+      if (downloaded.size === Math.ceil(count / perPage)) {
+        for (let page = 1; page <= downloaded.size; page++) {
+          cards.push(...(downloaded.get(page)?.cards ?? []));
+        }
       }
-      questionRows = rows.sort((a, b) => a.index - b.index);
+      if (cards.length !== count) {
+        cards.length = 0;
+        for (let page = 1; page <= Math.ceil(count / batchSize); page++) {
+          const result = await apiClient.deckPreviewCards(deck, {
+            page, perPage: batchSize, sort: mode === 'custom' ? 'custom' : 'created', tags,
+          }, { frame: true, signal });
+          if (signal.aborted) return;
+          if (result.total !== count) throw new Error('Roaming question scope changed');
+          cards.push(...result.cards);
+        }
+      }
+      if (cards.length !== count) throw new Error('Missing roaming questions');
+      const defaultOrder = await tagOrder;
+      if (signal.aborted) return;
+      const savedOrder = readTagOrder(tagOrderStorageKey(get(authStore).user?.id, deck));
+      const positions = new Map<string, number>();
+      const orderedCards: DeckPreviewCard[] = [];
+      for (let index = 0; index < count; index++) {
+        const offset = position(index, count, mode);
+        const candidate = offset === undefined ? undefined : cards[offset];
+        if (!candidate) throw new Error('Missing roaming question position');
+        positions.set(candidate.card_id, index);
+        orderedCards.push(candidate);
+      }
+      questionSections = qaSections(orderedCards, [...new Set([...savedOrder, ...defaultOrder])])
+        .map(({ id, label, depth, cards }) => ({
+          id, label, depth,
+          rows: cards.map(({ card, question }) => ({ index: positions.get(card.card_id)!, summary: question.slice(0, 240) })),
+        }));
     } catch {
-      if (current()) questionsFailed = true;
+      if (!signal.aborted) questionsFailed = true;
     } finally {
-      if (current()) questionsLoading = false;
+      if (questionsRequest === request) {
+        questionsRequest = undefined;
+        questionsLoading = false;
+      }
     }
   }
 
   function closeQuestions(): void {
     questionsOpen = false;
-    document.querySelector<HTMLElement>('[data-testid="roam-questions"]')?.focus();
+    questionsRequest?.abort();
+    const trigger = window.matchMedia('(min-width: 64rem)').matches ? 'roam-questions' : 'roam-questions-mobile';
+    document.querySelector<HTMLElement>(`[data-testid="${trigger}"]`)?.focus();
   }
 
   $effect(() => {
-    const page = Math.floor(cursor / perPage);
-    if (questionsOpen && page !== untrack(() => questionsPage)) {
-      void untrack(() => loadQuestions(page));
-    }
-  });
-
-  $effect(() => {
-    void [cursor, questionRows];
+    void [cursor, questionSections];
     const active = questionList?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!questionList || !active) return;
     const item = active.getBoundingClientRect();
@@ -765,10 +767,11 @@
     else if (item.bottom > list.bottom) questionList.scrollTop += item.bottom - list.bottom;
   });
 
-  function jumpToQuestion(index: number, previewCard?: DeckPreviewCard): void {
-    if (!window.matchMedia('(min-width: 64rem)').matches) questionsOpen = false;
-    goTo(index, previewCard);
+  function jumpToQuestion(index: number): void {
+    if (!window.matchMedia('(min-width: 64rem)').matches) closeQuestions();
+    goTo(index);
   }
+
 
   function currentBookmark(index = cursor): RoamBookmark {
     return { index, seed: randomSeed, pool: shufflePool, card: returnCard };
@@ -1410,6 +1413,7 @@
       document.removeEventListener('visibilitychange', checkDownloadedRevision);
       revisionRequest?.abort();
       disposed = true;
+      questionsRequest?.abort();
       clearDrag();
       cancelCardMotion();
       downloadRequest?.abort();
@@ -1495,7 +1499,7 @@
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
       {#if !desktop && total !== null}{@render downloadButton()}{/if}
-      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions"
+      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} class="hidden lg:inline-flex {stableLoadingControl ?? ''}" testId="roam-questions"
         ariaExpanded={questionsOpen} ariaControls="roam-question-directory" label={$t('roam.questions.open')} title={$t('roam.questions.open')} onclick={openQuestions}>
         <List class="size-4" aria-hidden="true" />
         <span class="hidden sm:inline">{$t('roam.questions.open')}</span>
@@ -1541,7 +1545,7 @@
           />
           {#if !desktop && total !== null}{@render downloadButton()}{/if}
           {#if card}
-            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class={stableLoadingControl} testId="roam-questions" ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}>
+            <Button type="button" variant="outline" size="md" disabled={!canOpenQuestions} class="hidden lg:inline-flex {stableLoadingControl ?? ''}" testId="roam-questions" ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}>
               <List class="size-4" aria-hidden="true" />
               {$t('roam.questions.open')}
             </Button>
@@ -1705,9 +1709,16 @@
         {/if}
       </div>
     {/if}
+    {#if card}
+      <Button type="button" variant="outline" size="sm" disabled={!canOpenQuestions} testId="roam-questions-mobile"
+        ariaExpanded={questionsOpen} ariaControls="roam-question-directory" onclick={openQuestions}
+        class="absolute bottom-2 left-2 z-[34] rounded-full bg-popover shadow-sm lg:hidden">
+        <List class="size-4" aria-hidden="true" />{$t('deck.qa.toc')}
+      </Button>
+    {/if}
     {#if questionsOpen}
       <aside id="roam-question-directory" data-testid="roam-questions-drawer" aria-labelledby="roam-question-title"
-        class="question-directory absolute top-0 z-[35] flex max-h-full w-full max-w-[26rem] lg:max-h-[min(100%,65dvh)] lg:max-w-56 flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-sm">
+        class="question-directory absolute bottom-12 left-2 z-[35] flex max-h-[min(calc(100%-3.5rem),65dvh)] w-[calc(100%-1rem)] max-w-[26rem] flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-sm lg:top-0 lg:bottom-auto lg:left-auto lg:max-h-[min(100%,65dvh)] lg:max-w-56">
         <div class="flex min-h-12 shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-3">
           <h2 id="roam-question-title" class="min-w-0 flex-1 text-sm font-semibold">{$t('roam.questions.open')}</h2>
           <span class="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground" aria-live="polite">{progressLabel}</span>
@@ -1728,33 +1739,36 @@
           <Skeleton testId="roam-questions-loading" label={$t('common.loading')} lines={5} />
         {:else if questionsFailed}
           <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
-          <Button size="sm" variant="outline" onclick={() => void loadQuestions(questionsPage)}>{$t('common.retry')}</Button>
+          <Button size="sm" variant="outline" onclick={() => void loadQuestions()}>{$t('common.retry')}</Button>
         {:else}
           <ul bind:this={questionList} aria-label={$t('roam.questions.open')} class="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain px-2 pb-2">
-            {#each questionRows as row (row.index)}
-              <li>
-                <button type="button" class="relative flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-selected aria-[current=true]:text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-current before:opacity-0 aria-[current=true]:before:opacity-100"
-                  data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
-                  onclick={() => jumpToQuestion(row.index, row.card)}>
-                  <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{formatNumber(row.index + 1, $localeStore)}</span>
-                  <span class="min-w-0 break-words line-clamp-3 font-medium" data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
-                </button>
+            {#each questionSections as section (section.id)}
+              {@const first = section.rows[0]}
+              <li style:padding-inline-start={`${Math.min(section.depth, 6) * 0.6}rem`}>
+                {#if first}
+                  <button type="button" data-testid="roam-question-category" disabled={cardLoading}
+                    class="w-full rounded-md px-2 py-1.5 text-left text-sm font-semibold wrap-anywhere hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                    class:text-brand={section.rows.some(row => row.index === cursor)}
+                    onclick={() => jumpToQuestion(first.index)}>
+                    {section.label || $t('deck.qa.untagged')}
+                  </button>
+                {:else}
+                  <span class="block px-2 py-1.5 text-sm font-semibold wrap-anywhere" data-testid="roam-question-category">{section.label}</span>
+                {/if}
+                <ul class="space-y-0.5 ps-3">
+                  {#each section.rows as row (row.index)}
+                    <li>
+                      <button type="button" class="w-full rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:font-semibold aria-[current=true]:text-brand"
+                        data-testid={`roam-question-${row.index + 1}`} disabled={cardLoading} aria-current={row.index === cursor ? 'true' : undefined}
+                        onclick={() => jumpToQuestion(row.index)}>
+                        <span class="break-words line-clamp-3" data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
               </li>
             {/each}
           </ul>
-        {/if}
-        {#if questionPageCount > 1}
-          <div class="flex shrink-0 items-center justify-between gap-1 border-t border-border px-2 py-1.5">
-            <Button size="icon" variant="ghost" class="size-7" label={$t('notes.prev_page')} disabled={questionsPage === 0} testId="roam-question-prev-page" onclick={() => void loadQuestions(questionsPage - 1)}>
-              <ChevronLeft class="size-4" aria-hidden="true" />
-            </Button>
-            <span class="text-xs tabular-nums text-muted-foreground">
-              {$t('deck.preview.position', { current: formatNumber(questionsPage + 1, $localeStore), total: formatNumber(questionPageCount, $localeStore) })}
-            </span>
-            <Button size="icon" variant="ghost" class="size-7" label={$t('notes.next_page')} disabled={questionsPage + 1 >= questionPageCount} testId="roam-question-next-page" onclick={() => void loadQuestions(questionsPage + 1)}>
-              <ChevronRight class="size-4" aria-hidden="true" />
-            </Button>
-          </div>
         {/if}
       </aside>
     {/if}
@@ -1822,10 +1836,6 @@
 {/if}
 
 <style>
-  .question-directory {
-    right: 0;
-  }
-
   @media (min-width: 64rem) {
     .question-directory {
       /* Use the space outside the centered stage without clipping the directory at the window edge. */

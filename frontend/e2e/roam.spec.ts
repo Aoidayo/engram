@@ -661,7 +661,7 @@ test('the floating directory follows custom question order without moving the re
     notes: Array.from({ length: 24 }, (_, i) => ({
       note_type: (type.json as { id: string }).id,
       fields: { front: `<strong>Question ${i + 1}</strong>`, back: `Hidden answer ${i + 1}` },
-      tags: i === 0 ? [] : ['included'],
+      tags: i === 0 ? [] : ['included', i < 20 ? 'A Storage::Pages' : 'Z Logs::Redo'],
     })),
   });
   expect(notes.json).toMatchObject({ created: 24 });
@@ -683,17 +683,18 @@ test('the floating directory follows custom question order without moving the re
   await page.getByTestId('roam-questions').click({ timeout: 4000 });
   const picker = page.getByTestId('roam-questions-drawer');
   await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 3');
+  await expect(picker.getByTestId('roam-question-category')).toHaveText(['A Storage', 'Pages', 'Z Logs', 'Redo']);
+  await expect(picker.getByTestId('roam-question-summary')).toHaveCount(23);
   await expect(picker.getByTestId('roam-question-1')).toHaveAttribute('aria-current', 'true');
   await expect(card).toBeVisible();
   const [cardBox, directoryBox] = await Promise.all([card.boundingBox(), picker.boundingBox()]);
   expect(directoryBox!.x).toBeGreaterThanOrEqual(cardBox!.x + cardBox!.width);
   expect(cardBox).toEqual(cardBefore);
   expect(await controls.boundingBox()).toEqual(controlsBefore);
-  await expect(picker.getByTestId('roam-question-prev-page')).toBeDisabled();
+  await expect(picker.getByTestId('roam-question-prev-page')).toHaveCount(0);
+  await expect(picker.getByTestId('roam-question-next-page')).toHaveCount(0);
   await expect(picker).not.toContainText('Hidden answer');
   await expect(picker.locator('strong, iframe')).toHaveCount(0);
-  await picker.getByTestId('roam-question-next-page').click();
-  await expect(picker.getByTestId('roam-question-summary').first()).toHaveText('Question 22');
   await picker.getByTestId('roam-question-22').click();
   await expect(page.frameLocator('iframe[data-side="question"]:visible').locator('#qa')).toHaveText('Question 23');
   await expect(page).toHaveURL((url) => url.searchParams.get('tag') === 'included' && url.searchParams.get('at') === '22');
@@ -706,13 +707,16 @@ test('the floating directory follows custom question order without moving the re
   expect(narrowCard!.width).toBeGreaterThan(340);
   expect(narrowControls!.y).toBeGreaterThanOrEqual(narrowCard!.y + narrowCard!.height);
   expect(narrowControls!.y + narrowControls!.height).toBeLessThanOrEqual(801);
-  await page.getByTestId('roam-questions').click();
+  const mobileToggle = page.getByTestId('roam-questions-mobile');
+  await mobileToggle.click();
   await expect(picker).toBeVisible();
   expect(await card.boundingBox()).toEqual(narrowCard);
   expect(await controls.boundingBox()).toEqual(narrowControls);
   const narrowDirectory = (await picker.boundingBox())!;
   expect(narrowDirectory.x + narrowDirectory.width).toBeLessThanOrEqual(440);
   expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(narrowControls!.y);
+  const toggleBox = (await mobileToggle.boundingBox())!;
+  expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(toggleBox.y);
   await expect(page.getByTestId('roam-flip')).toBeInViewport();
   await picker.getByTestId('roam-question-21').click();
   await expect(picker).toHaveCount(0);
