@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { Popover } from 'bits-ui';
   import { localeStore, t } from '../i18n';
   import { formatMegabytes } from '../format';
@@ -26,7 +26,7 @@
   import SelectionBar from '../components/ui/SelectionBar.svelte';
   import PackageExportOptions from '../components/PackageExportOptions.svelte';
   import DeckProgressBar from '../components/DeckProgressBar.svelte';
-  import { listClasses, selectionBarButton } from '../components/ui/variants';
+  import { buttonVariants, listClasses, selectionBarButton } from '../components/ui/variants';
   import { Check, ChevronDown, CirclePause, CirclePlay, Download, Layers, LogOut, Plus, RefreshCw, Trash2, Upload, X } from '@lucide/svelte';
   import { deckActionKind, presetSelectOptions } from '../labels';
   import EmptyState from '../components/ui/EmptyState.svelte';
@@ -36,7 +36,21 @@
   let error = $state<ApiClientError | Error | null>(null);
   let decks = $state<Deck[]>([]);
   let localDecksLoaded = $state(false);
-  let conflictTarget = $state<{ deck?: string }>();
+  let conflictTarget = $state<{ deck?: string; deckName?: string; triggerID: string }>();
+  let returnConflictFocus = $state<string>();
+
+  function closeConflicts() {
+    returnConflictFocus = conflictTarget?.triggerID;
+    conflictTarget = undefined;
+  }
+
+  $effect(() => {
+    const id = returnConflictFocus;
+    if (!id || conflictTarget || loading) return;
+    returnConflictFocus = undefined;
+    // A successful resolution refreshes the deck rows, replacing the trigger element.
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-testid="${CSS.escape(id)}"]`)?.focus());
+  });
   const localDeckIDs = $derived(localDecksLoaded ? new Set(decks.map((deck) => deck.id)) : undefined);
   const replicaByLocalID = $derived(new Map($replicaDecks.map(deck => [deck.local_id, deck])));
   const showSyncActions = $derived(decks.some(deck => replicaByLocalID.has(deck.id)));
@@ -480,7 +494,8 @@
       {#if isDesktopClient()}
         <ClientSync refresh={fetchDecks} {localDeckIDs} />
       {:else}
-        <Button variant="outline" size="lg" testId="server-sync-conflicts" onclick={() => { conflictTarget = {}; }}>
+        <Button variant="outline" size="lg" testId="server-sync-conflicts"
+          onclick={() => { conflictTarget = { triggerID: 'server-sync-conflicts' }; }}>
           {$t('sync_conflict.title')}
         </Button>
       {/if}
@@ -632,6 +647,7 @@
                 </Popover.Trigger>
                 <Popover.Portal>
                   <Popover.Content side="bottom" align="start" sideOffset={5} collisionPadding={12}
+                    onCloseAutoFocus={event => { if (conflictTarget) event.preventDefault(); }}
                     aria-label={$t('client.sync_details')}
                     data-testid={`deck-sync-details-${deck.id}`}
                     class="z-50 w-max max-w-[min(21rem,calc(100vw-1.5rem))] rounded-lg border border-border bg-popover px-3 py-2 text-xs text-muted-foreground shadow-lg shadow-black/10 outline-hidden duration-100 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[side=bottom]:slide-in-from-top-1 data-[side=top]:slide-in-from-bottom-1">
@@ -672,10 +688,11 @@
                         </dd>
                       {/each}
                     </dl>
-                    <Button size="sm" variant="outline" class="mt-3" testId={`deck-sync-conflicts-${deck.id}`}
-                      onclick={() => { conflictTarget = { deck: replica.id }; }}>
+                    <Popover.Close class={buttonVariants({ size: 'sm', variant: 'outline', class: 'mt-3' })}
+                      data-testid={`deck-sync-conflicts-${deck.id}`}
+                      onclick={() => { conflictTarget = { deck: replica.id, deckName: deck.name, triggerID: `deck-sync-status-${deck.id}` }; }}>
                       {$t('sync_conflict.title')}
-                    </Button>
+                    </Popover.Close>
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>
@@ -795,7 +812,7 @@
 </Page>
 
 {#if conflictTarget}
-  <SyncConflicts deck={conflictTarget.deck} onclose={() => { conflictTarget = undefined; }}
+  <SyncConflicts deck={conflictTarget.deck} deckName={conflictTarget.deckName} onclose={closeConflicts}
     onresolved={() => { window.dispatchEvent(new Event('engram:replica-updated')); }} />
 {/if}
 
