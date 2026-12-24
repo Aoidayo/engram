@@ -1725,7 +1725,7 @@
   </div>
 </Dialog>
 
-<Dialog bind:open={questionsOpen} title={$t('roam.questions.open')} description={$t('roam.questions.hint')} testId="roam-questions-dialog">
+<Dialog bind:open={questionsOpen} title={$t('roam.questions.open')} description={$t('roam.questions.hint')} class="max-w-md" testId="roam-questions-dialog">
   <form class="mb-3 flex flex-wrap items-center gap-2" onsubmit={(event) => {
     event.preventDefault();
     if (validJump && jumpNumber !== undefined) jumpToQuestion(jumpNumber - 1);
@@ -1741,14 +1741,14 @@
     <p role="alert" class="mb-2 text-sm text-destructive-foreground">{$t('roam.questions.failed')}</p>
     <Button size="sm" variant="outline" onclick={() => void loadQuestions(questionsPage)}>{$t('common.retry')}</Button>
   {:else}
-    <ul class="max-h-72 divide-y divide-border overflow-y-auto rounded-md border border-border">
+    <ul aria-label={$t('roam.questions.open')} class="max-h-[min(70vh,38rem)] divide-y divide-border overflow-y-auto rounded-md border border-border bg-muted/20">
       {#each questionRows as row (row.index)}
         <li>
           <button type="button" class="flex w-full items-start gap-3 px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-selected focus-visible:outline-none aria-[current=true]:bg-selected"
             data-testid={`roam-question-${row.index + 1}`} aria-current={row.index === cursor ? 'true' : undefined}
             onclick={() => jumpToQuestion(row.index, row.card)}>
             <span class="shrink-0 text-xs tabular-nums text-muted-foreground">{formatNumber(row.index + 1, $localeStore)}</span>
-            <span class="min-w-0 break-words line-clamp-2" data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
+            <span class="min-w-0 break-words line-clamp-3 font-medium" data-testid="roam-question-summary">{row.summary || $t('roam.questions.no_text')}</span>
           </button>
         </li>
       {/each}
