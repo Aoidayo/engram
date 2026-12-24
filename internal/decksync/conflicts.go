@@ -147,6 +147,12 @@ func (c Client) ListConflicts(ctx context.Context, q Request) ([]ConflictView, e
 		if _, err := r.get(conflictPath(q.Deck)+"/"+row.Entity+"/"+row.EntityID, &remote); err != nil {
 			return nil, err
 		}
+		if matchesReviewedPayload(local.Payload, remote.Payload) {
+			if err := db.Where("binding_key = ? AND entity = ? AND entity_id = ?", link.Key, row.Entity, row.EntityID).Delete(&syncConflict{}).Error; err != nil {
+				return nil, err
+			}
+			continue
+		}
 		view := ConflictView{
 			ID: row.resolutionID(), Entity: row.Entity, EntityID: row.EntityID,
 			LocalVersion: local.Version, LocalPayload: string(local.Payload),
