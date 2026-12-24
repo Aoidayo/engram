@@ -24,6 +24,11 @@ func optimiseDB(t *testing.T) *gorm.DB {
 	if err := store.AutoMigrate(context.Background(), db); err != nil {
 		t.Fatalf("AutoMigrate: %v", err)
 	}
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
 	return db
 }
 
