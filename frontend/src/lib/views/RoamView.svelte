@@ -1570,19 +1570,18 @@
     <header class="sticky top-[var(--app-titlebar-h,0px)] z-20 -mx-4 mb-4 flex items-center gap-3 border-b border-border bg-reading-stage px-4 py-2.5 sm:-mx-8 sm:px-8"
       data-testid="roam-focus-header">
       <h1 class="sr-only">{$t('nav.roam')}</h1>
-      {#if !directoryBesideCard}{@render directoryToggle('sm')}{/if}
       <div class="flex-1" aria-hidden="true"></div>
       {#if retainedProgress || progressLabel}
         <p class="shrink-0 rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground tabular-nums" aria-live="polite"
           data-testid="roam-focus-progress">{retainedProgress ?? progressLabel}</p>
       {/if}
       {#if !desktop && total !== null}{@render downloadButton()}{/if}
-      {#if directoryBesideCard}{@render directoryToggle('sm')}{/if}
       <Button type="button" variant="outline" size="sm" testId="roam-focus-exit" label={$t('roam.focus.exit')} title={$t('roam.focus.exit')}
         onclick={() => setFocusMode(false)}>
         <Minimize2 class="size-4" aria-hidden="true" />
         <span class="hidden sm:inline">{$t('roam.focus.exit')}</span>
       </Button>
+      {@render directoryToggle('sm')}
     </header>
   {:else}
     <PageHeader title={$t('nav.roam')} description={$t('roam.hint')} testId="roam-title">

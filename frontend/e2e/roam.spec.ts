@@ -696,6 +696,11 @@ test('the floating directory follows custom question order without moving the re
   await expect(card).toBeVisible();
   const [cardBox, directoryBox] = await Promise.all([card.boundingBox(), picker.boundingBox()]);
   expect(directoryBox!.x).toBeGreaterThanOrEqual(cardBox!.x + cardBox!.width);
+  const [wideExit, wideToggle] = await Promise.all([
+    page.getByTestId('roam-focus-exit').boundingBox(), page.getByTestId('roam-questions').boundingBox(),
+  ]);
+  expect(wideToggle!.x).toBeGreaterThan(wideExit!.x + wideExit!.width);
+  expect(wideToggle!.y).toBeCloseTo(wideExit!.y, 0);
   expect(cardBox).toEqual(cardBefore);
   expect(await controls.boundingBox()).toEqual(controlsBefore);
   await expect(picker.getByTestId('roam-question-prev-page')).toHaveCount(0);
@@ -737,7 +742,10 @@ test('the floating directory follows custom question order without moving the re
   expect(narrowDirectory.y + narrowDirectory.height).toBeLessThanOrEqual(narrowControls!.y);
   const toggleBox = (await mobileToggle.boundingBox())!;
   expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(narrowDirectory.y);
-  expect(toggleBox.x).toBeLessThan(48);
+  const focusExit = (await page.getByTestId('roam-focus-exit').boundingBox())!;
+  expect(toggleBox.x).toBeGreaterThan(focusExit.x + focusExit.width);
+  expect(toggleBox.y).toBeCloseTo(focusExit.y, 0);
+  expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(440);
   await expect(page.getByTestId('roam-flip')).toBeInViewport();
   await picker.getByTestId('roam-question-21').click();
   await expect(picker).toHaveCount(0);
