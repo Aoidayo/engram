@@ -7,7 +7,7 @@
   import { desktop } from '../client-sync';
   import { authStore } from '../auth';
   import { qaSections, qaTagSections } from '../deck-qa';
-  import { readTagOrder, tagOrderStorageKey } from '../tag-order';
+  import { loadTagOrder } from '../tag-order';
   import type { Deck, DeckPreviewCard, DeckPreviewCardsResponse, DeckTag, GradedAnswer, PreviewAnswerResponse } from '../api';
   import type { CardImage } from '../card-image';
   import { readingFaceStyle, REVIEW_BACK_CSS, REVIEW_FRONT_CSS } from '../card-frame';
@@ -362,6 +362,17 @@
       if (!disposed && request === tagsRequest) tagsFailed = true;
     } finally {
       if (!disposed && request === tagsRequest) tagsLoading = false;
+    }
+  }
+
+  function refreshTagOrder(): void {
+    if (order === 'directory') {
+      const bookmark = currentBookmark();
+      resetSession({ ...bookmark, card: card?.card_id });
+      void show(bookmark.index);
+    } else {
+      questionsRequest?.abort();
+      questionSections = [];
     }
   }
 
@@ -776,18 +787,19 @@
   }
 
   async function readCompactDirectory(deck: string, mode: Order, tags: string[], signal: AbortSignal) {
-    const [outline, defaultTags] = await Promise.all([
+    const [outline, defaultTags, saved] = await Promise.all([
       apiClient.deckPreviewOutline(deck, contentOrder(mode), tags, signal),
       apiClient.getDeckTags(deck, signal).then(({ tags }) => tags.map(({ tag }) => tag)).catch(() => []),
+      loadTagOrder(deck, get(authStore).user?.id, signal),
     ]);
     signal.throwIfAborted();
-    const saved = readTagOrder(tagOrderStorageKey(get(authStore).user?.id, deck));
+
     const cards = Array.from({ length: outline.tags.length }, (_, index) => {
       const offset = mode === 'directory' ? index : position(index, outline.tags.length, mode)!;
       return { index, offset, tags: outline.tags[offset] ?? [] };
     });
     const offsets: number[] = [];
-    const sections = qaTagSections(cards, [...new Set([...saved, ...defaultTags])], card => card.tags)
+    const sections = qaTagSections(cards, [...new Set([...saved.tags, ...defaultTags])], card => card.tags)
       .map(({ id, label, depth, cards }) => ({
         id, label, depth,
         rows: cards.flatMap(({ index, offset }, cardIndex) => {
@@ -852,9 +864,9 @@
       }
     }
     if (cards.length !== count) throw new Error('Missing roaming questions');
-    const defaultOrder = await tagOrder;
+    const [defaultOrder, custom] = await Promise.all([tagOrder, loadTagOrder(deck, get(authStore).user?.id, signal)]);
     signal.throwIfAborted();
-    const savedOrder = readTagOrder(tagOrderStorageKey(get(authStore).user?.id, deck));
+
     const positions = new Map<string, number>();
     const orderedCards: DeckPreviewCard[] = [];
     for (let index = 0; index < count; index++) {
@@ -865,7 +877,7 @@
       orderedCards.push(candidate);
     }
     const offsets: number[] = [];
-    const sections = qaSections(orderedCards, [...new Set([...savedOrder, ...defaultOrder])])
+    const sections = qaSections(orderedCards, [...new Set([...custom.tags, ...defaultOrder])])
       .map(({ id, label, depth, cards }) => ({
         id, label, depth,
         rows: cards.map(({ card, question }) => {
@@ -2110,7 +2122,7 @@
   {:else if deckTags.length === 0}
     <p class="text-sm text-muted-foreground">{$t('deck.tag_review.empty')}</p>
   {:else}
-    <TagTree {deckId} tags={deckTags} selected={draftTags} max={maxTags} onchange={(next) => (draftTags = next)} />
+    <TagTree {deckId} tags={deckTags} selected={draftTags} max={maxTags} onreorder={refreshTagOrder} onchange={(next) => (draftTags = next)} />
   {/if}
   {#if draftTags.length >= maxTags}
     <p class="mt-3 text-xs text-muted-foreground">{$t('deck.tag_roam.limit', { count: maxTags })}</p>

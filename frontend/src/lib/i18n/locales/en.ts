@@ -163,7 +163,7 @@ export const en: LocaleCatalog = {
   'tags.sort_hint': 'Drag the handle or use ↑ / ↓ while it is focused. Only tags under the same parent can be reordered.',
   'tags.sort_handle': 'Reorder {tag}',
   'tags.sort_moved': 'Moved {tag} to position {position} of {total}.',
-  'tags.sort_error': 'Could not save the tag order in this browser.',
+  'tags.sort_error': 'Could not save the deck tag order.',
   'tags.suggestions': 'Tag suggestions',
   'tags.path_hint': 'Use :: to separate levels, for example InnoDB::Pages::Page directory.',
   'notes.tag_placeholder': 'Filter by tag...',
@@ -2464,4 +2464,5 @@ export const en: LocaleCatalog = {
   'settings.roam.directory': 'Directory mode',
   'settings.roam.directory.detailed': 'Detailed',
   'settings.roam.directory.compact': 'Compact',
+  'tags.order_conflict': 'The local and server tag orders both changed.',
 };

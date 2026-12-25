@@ -163,7 +163,7 @@ export const zhCN: LocaleCatalog = {
   'tags.sort_hint': '拖动手柄，或选中手柄后按 ↑ / ↓。只能调整同一父级下的标签。',
   'tags.sort_handle': '调整 {tag} 的顺序',
   'tags.sort_moved': '已将 {tag} 移至同级的第 {position} 位，共 {total} 项。',
-  'tags.sort_error': '无法在当前浏览器保存标签顺序。',
+  'tags.sort_error': '无法保存卡组标签顺序。',
   'tags.suggestions': '标签建议',
   'tags.path_hint': '用 :: 分隔层级，例如 InnoDB存储结构::页::页目录。',
   'notes.tag_placeholder': '过滤标签...',
@@ -2463,4 +2463,5 @@ export const zhCN: LocaleCatalog = {
   'settings.roam.directory': '目录模式',
   'settings.roam.directory.detailed': '详细模式',
   'settings.roam.directory.compact': '简略模式',
+  'tags.order_conflict': '本地与服务器的标签顺序都已更改。',
 };

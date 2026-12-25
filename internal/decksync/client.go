@@ -79,7 +79,7 @@ func (c Client) LocalSyncVersions(ctx context.Context, user string) (map[string]
 		LocalSyncVersion
 	}
 	err := c.DB.WithContext(ctx).Table("decks").
-		Select("decks.public_id AS local_id, COALESCE(content.seq, 0) AS content, COALESCE(progress.seq, 0) AS progress").
+		Select("decks.public_id AS local_id, (COALESCE(content.seq, 0) + COALESCE(decks.tag_order_version, 0)) AS content, COALESCE(progress.seq, 0) AS progress").
 		Joins("JOIN users ON users.id = decks.owner_user_id AND users.public_id = ?", user).
 		Joins("LEFT JOIN sync_streams AS content ON content.deck_id = decks.id AND content.stream = ? AND content.user_id = 0", store.SyncStreamContent).
 		Joins("LEFT JOIN sync_streams AS progress ON progress.deck_id = decks.id AND progress.stream = ? AND progress.user_id = users.id", store.SyncStreamProgress).
@@ -297,6 +297,13 @@ func (c Client) Run(ctx context.Context, q Request) (out Result, err error) {
 	if q.BoundOnly && link.LocalID == "" {
 		return out, ErrReplicaUnavailable
 	}
+	// Tag order is shared deck metadata and uses its own version check. Older servers can
+	// continue to sync card content without knowing about the metadata endpoint.
+	defer func() {
+		if err == nil && !out.Legacy && link.LocalID != "" && (out.Status == "downloaded" || out.Status == "synced") {
+			err = syncDeckTagOrder(ctx, r, db, user.ID, q.Deck, link.LocalID, &out)
+		}
+	}()
 	path := "/decks/" + q.Deck
 	if link.LocalID != "" && (out.Legacy || (!link.Native && protocol < 2)) {
 		out.Status = "legacy"

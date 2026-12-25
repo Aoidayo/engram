@@ -1,14 +1,16 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { ChevronDown, ChevronRight, GripVertical } from '@lucide/svelte';
-  import type { DeckTag } from '../api';
+  import { apiClient, ApiClientError, type DeckTag, type DeckTagOrder } from '../api';
   import { t } from '../i18n';
   import { authStore } from '../auth';
-  import { readTagOrder, tagOrderStorageKey } from '../tag-order';
+  import { loadTagOrder } from '../tag-order';
+  import { requestSync } from '../client-sync';
+  import Button from './ui/Button.svelte';
   import { moveNoteInList, type NotePlacement } from '../note-order';
   import Checkbox from './ui/Checkbox.svelte';
 
-  let { deckId, tags, selected, onchange, max, single = false, testId }: {
+  let { deckId, tags, selected, onchange, max, single = false, testId, onreorder }: {
     deckId: string;
     tags: DeckTag[];
     selected: string[];
@@ -16,6 +18,7 @@
     max?: number;
     single?: boolean;
     testId?: string;
+    onreorder?: () => void;
   } = $props();
 
   function ancestorPaths(path: string): string[] {
@@ -25,23 +28,30 @@
 
   // Reopening a picker should make a previously selected descendant visible.
   let expanded = $state<string[]>(untrack(() => [...new Set(selected.flatMap(ancestorPaths))]));
-  const storageKey = $derived(tagOrderStorageKey($authStore.user?.id, deckId));
-  let saved = $state<string[]>([]);
+  let order = $state<DeckTagOrder>();
+  const saved = $derived(order?.tags ?? []);
+  const canReorder = $derived(!!order?.can_edit && !order.conflict);
+  let saving = $state(false);
   let saveFailed = $state(false);
   let dragging = $state<string | null>(null);
   let marker = $state<{ tag: string; placement: NotePlacement } | null>(null);
   let announcement = $state<{ tag: string; position: number; total: number } | null>(null);
 
   $effect(() => {
-    const key = storageKey;
-    saved = readTagOrder(key);
+    const id = deckId;
+    const user = $authStore.user?.id;
+    const request = new AbortController();
+    order = undefined;
     saveFailed = false;
     resetDrag();
-    function onStorage(event: StorageEvent) {
-      if (event.key === key || event.key === null) saved = readTagOrder(key);
+    if (id && user) {
+      void loadTagOrder(id, user, request.signal).then(result => {
+        if (!request.signal.aborted) order = result;
+      }).catch(() => {
+        if (!request.signal.aborted) saveFailed = true;
+      });
     }
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return () => request.abort();
   });
 
   const ranks = $derived(new Map(saved.map((tag, index) => [tag, index])));
@@ -88,22 +98,44 @@
     return moveNoteInList(groups.get(item.parent) ?? [], source, target, placement);
   }
 
-  function saveMove(source: string, target: string, placement: NotePlacement) {
+  async function saveMove(source: string, target: string, placement: NotePlacement) {
     const ordered = siblingMove(source, target, placement);
-    if (!ordered || !storageKey) return false;
+    if (!ordered || !canReorder) return false;
     const siblings = new Set(ordered.map((item) => item.tag));
     // Keep preferences in other groups; discard removed paths and append unranked tags after saved siblings.
     const next = [...saved.filter((tag) => !siblings.has(tag) && byPath.has(tag)), ...ordered.map((item) => item.tag)];
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      saveFailed = true;
-      return false;
-    }
-    saved = next;
-    saveFailed = false;
+    if (!await saveOrder(next)) return false;
     announcement = { tag: source, position: ordered.findIndex((item) => item.tag === source) + 1, total: ordered.length };
     return true;
+  }
+
+  async function saveOrder(tags?: string[], resolve?: 'local' | 'remote'): Promise<boolean> {
+    if (!order || saving) return false;
+    const id = deckId;
+    saving = true;
+    saveFailed = false;
+    try {
+      const result = await apiClient.putDeckTagOrder(id, {
+        tags, expected_version: order.version, expected_remote_version: order.conflict?.version, resolve,
+      });
+      if (id === deckId) {
+        order = result;
+        onreorder?.();
+      }
+      requestSync();
+      return true;
+    } catch (error) {
+      if (id === deckId) {
+        saveFailed = true;
+        if (error instanceof ApiClientError && error.status === 409) {
+          const latest = await apiClient.getDeckTagOrder(id).catch(() => undefined);
+          if (latest && id === deckId) order = latest;
+        }
+      }
+      return false;
+    } finally {
+      saving = false;
+    }
   }
 
   function resetDrag() {
@@ -113,7 +145,7 @@
 
   function startDrag(event: DragEvent, path: string) {
     const transfer = event.dataTransfer;
-    if (!transfer || !storageKey) {
+    if (!transfer || !canReorder || saving) {
       event.preventDefault();
       return;
     }
@@ -155,7 +187,7 @@
     event.preventDefault();
     const source = dragging;
     resetDrag();
-    saveMove(source, target, placementAt(event));
+    void saveMove(source, target, placementAt(event));
   }
 
   async function keyboardMove(event: KeyboardEvent, path: string) {
@@ -167,7 +199,7 @@
     const up = event.key === 'ArrowUp';
     const target = siblings[siblings.findIndex((entry) => entry.tag === path) + (up ? -1 : 1)];
     const handle = event.currentTarget as HTMLElement;
-    if (target && saveMove(path, target.tag, up ? 'before' : 'after')) {
+    if (target && await saveMove(path, target.tag, up ? 'before' : 'after')) {
       await tick();
       handle.focus();
     }
@@ -178,8 +210,17 @@
   }
 </script>
 
-{#if storageKey && [...groups.values()].some((siblings) => siblings.length > 1)}
+{#if canReorder && [...groups.values()].some((siblings) => siblings.length > 1)}
   <p class="mb-2 text-xs text-muted-foreground">{$t('tags.sort_hint')}</p>
+{/if}
+{#if order?.conflict && order.can_edit}
+  <div class="mb-2 space-y-2 text-xs text-muted-foreground">
+    <p role="status">{$t('tags.order_conflict')}</p>
+    <div class="flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={saving} onclick={() => void saveOrder(undefined, 'local')}>{$t('sync_conflict.keep_local')}</Button>
+      <Button size="sm" variant="outline" disabled={saving} onclick={() => void saveOrder(undefined, 'remote')}>{$t('sync_conflict.keep_remote')}</Button>
+    </div>
+  </div>
 {/if}
 {#if saveFailed}<p role="alert" class="mb-2 text-xs text-destructive-foreground">{$t('tags.sort_error')}</p>{/if}
 <p aria-live="polite" class="sr-only">
@@ -198,7 +239,7 @@
       ondragleave={(event) => dragLeave(event, item.tag)}
       ondrop={(event) => drop(event, item.tag)}
     >
-      {#if storageKey && (groups.get(item.parent)?.length ?? 0) > 1}
+      {#if canReorder && (groups.get(item.parent)?.length ?? 0) > 1}
         <button
           type="button"
           draggable="true"

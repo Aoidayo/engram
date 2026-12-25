@@ -3,6 +3,7 @@ import {
   type Deck,
   type DecksResponse,
   type RoamDecksResponse,
+  type DeckTagOrder,
   type DeckTagsResponse,
   type DeckQueueCountsResponse,
   type DeckPauseStatus,
@@ -1009,6 +1010,17 @@ export class ApiClient {
   }
 
   /** List a deck's tags with their note counts (GET /api/v1/decks/:id/tags), for choosing review by tag. */
+  async getDeckTagOrder(deckId: string, signal?: AbortSignal): Promise<DeckTagOrder> {
+    return this.request<DeckTagOrder>(`/api/v1/decks/${encodeURIComponent(deckId)}/tag-order`, { signal, cache: 'no-store' });
+  }
+
+  async putDeckTagOrder(deckId: string, order: { tags?: string[]; expected_version: number; expected_remote_version?: number; resolve?: 'local' | 'remote' }, signal?: AbortSignal): Promise<DeckTagOrder> {
+    if (!this.csrfToken) await this.getSession();
+    return this.request<DeckTagOrder>(`/api/v1/decks/${encodeURIComponent(deckId)}/tag-order`, {
+      method: 'PUT', body: JSON.stringify(order), signal,
+    });
+  }
+
   async getDeckTags(deckId: string, signal?: AbortSignal): Promise<DeckTagsResponse> {
     return this.request<DeckTagsResponse>(`/api/v1/decks/${encodeURIComponent(String(deckId))}/tags`, { signal });
   }

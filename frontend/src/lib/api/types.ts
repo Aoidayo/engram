@@ -1140,6 +1140,13 @@ export interface DeckTag {
   notes: number;
 }
 
+export interface DeckTagOrder {
+  tags: string[];
+  version: number;
+  can_edit: boolean;
+  conflict?: { tags: string[]; version: number };
+}
+
 export interface DeckTagsResponse {
   tags: DeckTag[];
 }

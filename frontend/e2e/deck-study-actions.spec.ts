@@ -256,8 +256,15 @@ test('dragging reorders sibling tags only and shares the saved order across pick
   await handle(second).press('ArrowUp');
   await expectOrder(list, [third, second, first]);
 
-  // Dismissing the picker does not discard order; it is separate from filter selection.
+  const saved = await api(page, 'GET', '/api/v1' + main.path + '/tag-order');
+  expect(saved.status).toBe(200);
+  expect(saved.json).toMatchObject({ tags: [third, second, first], version: 2 });
   await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('engram:tag-order:v1:')) localStorage.removeItem(key);
+    }
+  });
   await page.reload();
   await page.getByTestId('deck-tag-list-open').click();
   await openBranches(list);

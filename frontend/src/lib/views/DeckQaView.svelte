@@ -18,12 +18,12 @@
   import { qaSections } from '../deck-qa';
   import { t } from '../i18n';
   import { routeStore } from '../router';
-  import { readTagOrder, tagOrderStorageKey } from '../tag-order';
+  import { loadTagOrder } from '../tag-order';
 
   const perPage = 40;
   const deckId = $derived($routeStore.params.id || '');
   const deckPath = $derived(`/decks/${encodeURIComponent(deckId)}`);
-  const storageKey = $derived(tagOrderStorageKey($authStore.user?.id, deckId));
+
   const setShellFocus = getContext<SetReadingFocus | undefined>(READING_FOCUS);
   function focusPreferenceKey(id: string) {
     return `engram:qa-focus:v1:${encodeURIComponent(id)}`;
@@ -46,7 +46,7 @@
   let title = $state('');
   let cards = $state<DeckPreviewCard[]>([]);
   const readyAnswers = new SvelteSet<string>();
-  let savedOrder = $state<string[]>([]);
+
   let defaultOrder = $state<string[]>([]);
   let loading = $state(true);
   let failed = $state(false);
@@ -63,13 +63,11 @@
   let activeSection = $state('');
   let bottomSpace = $state(0);
   let anchor: { id: string; scrollY: number } | null = null;
-  const sections = $derived(qaSections(cards, [...new Set([...savedOrder, ...defaultOrder])]));
+  const sections = $derived(qaSections(cards, defaultOrder));
   const activeIndex = $derived(sections.findIndex(({ id }) => id === activeSection));
   const everyAnswerOpen = $derived(cards.length > 0 && cards.every(({ card_id }) => overrides[card_id] ?? expandedAll));
 
-  function onStorage(event: StorageEvent) {
-    if (event.key === storageKey || event.key === null) savedOrder = readTagOrder(storageKey);
-  }
+
 
   $effect(() => {
     const desktop = window.matchMedia('(min-width: 64rem)');
@@ -80,7 +78,7 @@
   });
 
   $effect(() => {
-    savedOrder = readTagOrder(storageKey);
+
   });
 
   $effect(() => {
@@ -116,9 +114,9 @@
         for (const card of data.cards) collected.set(card.card_id, card);
         if (data.cards.length === 0 || page * data.per_page >= data.total) break;
       }
-      const order = await tagOrder;
+      const [order, custom] = await Promise.all([tagOrder, loadTagOrder(id, $authStore.user?.id, signal)]);
       if (signal.aborted) return;
-      defaultOrder = order;
+      defaultOrder = [...new Set([...custom.tags, ...order])];
       cards = [...collected.values()];
     } catch {
       if (!signal.aborted) failed = true;
@@ -306,7 +304,7 @@
   }
 </script>
 
-<svelte:window onstorage={onStorage} onhashchange={jumpToHash} onscroll={releaseBottomSpace} onkeydown={onWindowKey} />
+<svelte:window onhashchange={jumpToHash} onscroll={releaseBottomSpace} onkeydown={onWindowKey} />
 
 {#snippet tocPanel(overlay: boolean)}
   <aside id="qa-toc-panel" hidden={!tocVisible || !sections.length} aria-labelledby="qa-toc-heading"

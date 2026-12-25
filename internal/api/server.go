@@ -187,6 +187,8 @@ func (a *API) Register(r gin.IRouter) {
 	// Leave share: revoke your own grant row on this deck; a separate matter from deleting the deck, hence its own path.
 	v1.DELETE("/decks/:id/membership", a.authn.RequireScope(store.ScopeWrite), a.leaveDeck)
 	v1.GET("/decks/:id/notes", a.authn.RequireScope(store.ScopeRead), a.listNotes)
+	v1.GET("/decks/:id/tag-order", a.authn.RequireScope(store.ScopeRead), a.getDeckTagOrder)
+	v1.PUT("/decks/:id/tag-order", a.authn.RequireScope(store.ScopeWrite), a.putDeckTagOrder)
 	v1.GET("/decks/:id/tags", a.authn.RequireScope(store.ScopeRead), a.listDeckTags)
 	// Note type metadata: the stock definitions a type can be created from, and the answer controls
 	// with their roles. Both are static, so they need the read scope but no role on any deck.

@@ -136,8 +136,13 @@ type Deck struct {
 	// Autoplay controls whether a card face starts its audio tags without a click. It is a deck-wide presentation
 	// setting, so the column carries the database default true and is a pointer: a non-pointer bool with a default tag
 	// would silently drop an explicit false on every write.
-	Autoplay  *bool     `gorm:"not null;default:true" json:"autoplay"`
-	CreatedAt time.Time `gorm:"not null" json:"created_at"`
+	TagOrderJSON          string    `gorm:"column:tag_order_json;type:text" json:"-"`
+	TagOrderVersion       uint64    `json:"-"`
+	TagOrderRemoteVersion uint64    `json:"-"`
+	TagOrderSyncedVersion uint64    `json:"-"`
+	TagOrderConflictJSON  string    `gorm:"column:tag_order_conflict_json;type:text" json:"-"`
+	Autoplay              *bool     `gorm:"not null;default:true" json:"autoplay"`
+	CreatedAt             time.Time `gorm:"not null" json:"created_at"`
 }
 
 func (Deck) TableName() string { return "decks" }
